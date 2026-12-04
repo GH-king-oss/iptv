@@ -8,7 +8,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
-import androidx.media3.exoplayer.DefaultBandwidthMeter
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -128,7 +128,7 @@ class Media3Engine(context: Context) : PlayerEngine {
             }
         }
         val measuredKbps = bandwidthMeter.bitrateEstimate.takeIf { it > 0 }?.div(1000)
-        val bitrate = measuredKbps ?: declaredBitrate.takeIf { it > 0 }?.div(1000)
+        val bitrate = measuredKbps ?: declaredBitrate.takeIf { it > 0 }?.div(1000)?.toLong()
         if (width <= 0 && height <= 0 && channels == 0 && bitrate == null) return null
         return StreamInfo(
             quality = StreamInfo.qualityFor(width, height),
