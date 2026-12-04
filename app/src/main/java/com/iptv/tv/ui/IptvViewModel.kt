@@ -18,6 +18,7 @@ import com.iptv.tv.data.SourceKind
 import com.iptv.tv.util.dayOffset
 import com.iptv.tv.util.fmtDateApi
 import com.iptv.tv.util.startOfToday
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,6 +27,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -255,7 +257,8 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
                         com.iptv.tv.data.PlaylistParser.parse(it, "默认直播源")
                     }
                 } else {
-                    loadSource(active)
+                    // 远程源是同步下载，必须放 IO 线程（主线程联网会抛 NetworkOnMainThreadException）。
+                    withContext(Dispatchers.IO) { loadSource(active) }
                 }
                 _channels.value = list
                 rebuildGroups()
@@ -461,7 +464,8 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             val api = _epgApis.value.firstOrNull() ?: return@launch
-            epgRepo.loadChannelDay(api, channel.name, date).onSuccess { list ->
+            // 同步请求放 IO 线程（主线程联网会抛 NetworkOnMainThreadException）。
+            withContext(Dispatchers.IO) { epgRepo.loadChannelDay(api, channel.name, date) }.onSuccess { list ->
                 _epg.update { it + (channel.id to list) }
             }
         }
@@ -474,7 +478,8 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
                 onDone("先在 EPG 设置里加一个 XMLTV 地址")
                 return@launch
             }
-            epgRepo.loadXmltv(src.url).onSuccess { map ->
+            // 同步下载必须放 IO 线程：在主线程联网会抛 NetworkOnMainThreadException。
+            withContext(Dispatchers.IO) { epgRepo.loadXmltv(src.url) }.onSuccess { map ->
                 xmltvCache = map
                 viewModelScope.launch { store.setEpgLastUpdate(System.currentTimeMillis()) }
                 onDone("节目单已更新：${map.size} 个频道")
