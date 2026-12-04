@@ -1,0 +1,152 @@
+package com.iptv.tv.player
+
+import android.content.Context
+import android.view.View
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultBandwidthMeter
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import com.iptv.tv.data.AspectMode
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
+
+/**
+ * Media3 引擎（默认）：ExoPlayer 1.11.1，4K 硬解（设备支持时自动用 MediaCodec 硬解）。
+ * 码率用 DefaultBandwidthMeter 实测；分辨率/帧率/声道从当前轨道里读。
+ */
+class Media3Engine(context: Context) : PlayerEngine {
+    override val name: String = "Media3"
+
+    private val bandwidthMeter = DefaultBandwidthMeter.Builder(context).build()
+    private val okHttpClient = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .build()
+    private val dataSourceFactory = DefaultDataSource.Factory(
+        context,
+        // 注意：Factory 没有 (Call.Factory, TransferListener) 双参构造，
+        // 码率表要走 setTransferListener（1.11.1 实测 AAR 核对过）
+        OkHttpDataSource.Factory(okHttpClient).setTransferListener(bandwidthMeter),
+    )
+    private val player: ExoPlayer = ExoPlayer.Builder(context)
+        .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+        .setBandwidthMeter(bandwidthMeter)
+        .build()
+
+    private var playerView: PlayerView? = null
+    private var onError: ((String) -> Unit)? = null
+    private var lastVideoSize: VideoSize? = null
+    private var aspect: AspectMode = AspectMode.AUTO
+
+    private val listener = object : Player.Listener {
+        override fun onVideoSizeChanged(videoSize: VideoSize) {
+            lastVideoSize = videoSize
+        }
+
+        override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+            onError?.invoke(error.message ?: "播放错误")
+        }
+    }
+
+    init {
+        player.addListener(listener)
+        player.playWhenReady = true
+    }
+
+    override fun createView(context: Context): View =
+        PlayerView(context).also {
+            it.player = player
+            it.useController = false // 遥控 UI 由 App 自己的信息条/控制条负责
+            it.setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+            applyAspect(it)
+            playerView = it
+        }
+
+    override fun load(url: String) {
+        player.setMediaItem(MediaItem.fromUri(url))
+        player.prepare()
+        player.play()
+    }
+
+    override fun play() {
+        player.play()
+    }
+
+    override fun pause() {
+        player.pause()
+    }
+
+    override fun seekTo(positionMs: Long) {
+        player.seekTo(positionMs)
+    }
+
+    override fun setAspect(mode: AspectMode) {
+        aspect = mode
+        playerView?.let { applyAspect(it) }
+    }
+
+    private fun applyAspect(view: PlayerView) {
+        view.resizeMode = when (aspect) {
+            AspectMode.AUTO -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+            AspectMode.FILL_16_9 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+            AspectMode.RATIO_4_3 -> AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH
+            AspectMode.ORIGINAL -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+        }
+    }
+
+    override fun streamInfo(): StreamInfo? {
+        // 优先从当前轨道读（有声明的码率/帧率/声道），再用实测码率与画面尺寸补。
+        var width = lastVideoSize?.width ?: 0
+        var height = lastVideoSize?.height ?: 0
+        var fps: Float? = null
+        var channels = 0
+        var declaredBitrate = 0
+        var videoCodec: String? = null
+        var audioCodec: String? = null
+        for (group in player.currentTracks.groups) {
+            if (!group.isSelected) continue
+            val format = group.getTrackFormat(0)
+            when (group.type) {
+                C.TRACK_TYPE_VIDEO -> {
+                    if (format.width > 0) width = format.width
+                    if (format.height > 0) height = format.height
+                    if (format.frameRate > 0) fps = format.frameRate
+                    if (format.bitrate > 0) declaredBitrate = format.bitrate
+                    videoCodec = format.sampleMimeType?.substringAfterLast("/")
+                }
+                C.TRACK_TYPE_AUDIO -> {
+                    channels = format.channelCount
+                    audioCodec = format.sampleMimeType?.substringAfterLast("/")
+                }
+            }
+        }
+        val measuredKbps = bandwidthMeter.bitrateEstimate.takeIf { it > 0 }?.div(1000)
+        val bitrate = measuredKbps ?: declaredBitrate.takeIf { it > 0 }?.div(1000)
+        if (width <= 0 && height <= 0 && channels == 0 && bitrate == null) return null
+        return StreamInfo(
+            quality = StreamInfo.qualityFor(width, height),
+            audio = StreamInfo.audioFor(channels),
+            bitrateKbps = bitrate,
+            fps = fps,
+            videoCodec = videoCodec,
+            audioCodec = audioCodec,
+            engineName = name,
+        )
+    }
+
+    override fun release() {
+        player.removeListener(listener)
+        player.release()
+    }
+
+    override fun setOnError(onError: (String) -> Unit) {
+        this.onError = onError
+    }
+}
