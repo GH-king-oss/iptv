@@ -174,7 +174,9 @@ class MainActivity : ComponentActivity() {
             }
 
             // 失败要完整显示（Toast 会截断还一闪而过）：居中弹窗常驻，截图就能反馈。
-            if (status != null && status!!.contains("失败")) {
+            // 只有直播源失败才弹窗（没频道就没法看）；节目单更新失败不致命（按频道接口仍可用），
+            // 用 Toast 提示就行，别每次打开都挡住画面。
+            if (status != null && status!!.contains("直播源加载失败")) {
                 Box(
                     Modifier
                         .fillMaxSize()
