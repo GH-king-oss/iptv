@@ -33,8 +33,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.tv.foundation.lazy.list.TvLazyColumn
-import androidx.tv.foundation.lazy.list.items
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.tv.material3.Text
 import kotlinx.coroutines.launch
 import com.iptv.tv.BuildConfig
@@ -373,7 +373,7 @@ private fun ChannelManagePanel(vm: IptvViewModel) {
     if (favChannels.isEmpty()) {
         Text(text = "还没有收藏的频道", color = IptvColors.Dim, fontSize = 18.sp)
     } else {
-        TvLazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(favChannels, key = { it.id }) { ch ->
                 Row(
                     Modifier.fillMaxWidth(),
@@ -437,7 +437,7 @@ fun SourcesScreen(vm: IptvViewModel) {
                     )
                 }
             } else {
-                TvLazyColumn(
+                LazyColumn(
                     Modifier
                         .fillMaxWidth()
                         .weight(1f)
@@ -618,7 +618,7 @@ fun EpgSettingsScreen(vm: IptvViewModel) {
                 Spacer(Modifier.weight(1f))
                 Text(text = fmtClock(nowMillis), color = Color.White, fontSize = 26.sp)
             }
-            TvLazyColumn(
+            LazyColumn(
                 Modifier
                     .fillMaxWidth()
                     .weight(1f)
