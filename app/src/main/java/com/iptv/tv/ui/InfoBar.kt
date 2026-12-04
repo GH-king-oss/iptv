@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import com.iptv.tv.player.PlayerState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -137,6 +138,8 @@ fun InfoBar(
     channel: Channel?,
     logo: String?,
     info: StreamInfo?,
+    playerState: PlayerState,
+    lastError: String?,
     nowMillis: Long,
     epg: List<Programme>,
     stripFocusRequester: FocusRequester,
@@ -182,6 +185,16 @@ fun InfoBar(
             }
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                // 播放状态常驻显示：卡在哪一步一眼能看到（加载中 / 缓冲中 / 播放中 / 错误）。
+                Chip(
+                    when (playerState) {
+                        PlayerState.IDLE -> "空闲"
+                        PlayerState.LOADING -> "加载中"
+                        PlayerState.PLAYING -> "播放中"
+                        PlayerState.BUFFERING -> "缓冲中"
+                        PlayerState.ERROR -> "错误"
+                    },
+                )
                 info?.quality?.let { Chip(it) }
                 info?.audio?.let { Chip(it) }
                 info?.bitrateKbps?.let { Chip("${it / 1000.0} Mbps") }
@@ -189,6 +202,17 @@ fun InfoBar(
                 info?.videoCodec?.let { Chip(it.uppercase()) }
                 info?.engineName?.let { Chip(it) }
                 if (channel.urls.size > 1) Chip("线路 ${channel.urls.size} 条")
+            }
+            // 最近一次播放器报错原文：没画面没声音时，这里就是原因。
+            lastError?.let {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = it,
+                    color = Color(0xFFFF8A80),
+                    fontSize = 17.sp,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
             if (now != null) {
                 Spacer(Modifier.height(14.dp))
