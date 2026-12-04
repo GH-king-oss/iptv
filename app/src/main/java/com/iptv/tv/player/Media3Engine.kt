@@ -51,7 +51,10 @@ class Media3Engine(context: Context) : PlayerEngine {
         }
 
         override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-            onError?.invoke(error.message ?: "播放错误")
+            // 只报 "Source error" 没法定位：把底层原因和错误码也带上。
+            val cause = error.cause
+            val detail = if (cause != null) "${cause::class.java.simpleName}: ${cause.message}" else ""
+            onError?.invoke("${error.message ?: "播放错误"}: $detail (code=${error.errorCode})")
         }
     }
 
