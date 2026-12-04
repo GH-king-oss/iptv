@@ -1,0 +1,224 @@
+package com.iptv.tv.ui
+
+import android.os.Bundle
+import android.view.KeyEvent
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.viewinterop.AndroidView
+import com.iptv.tv.data.Engine
+import com.iptv.tv.player.Media3Engine
+import com.iptv.tv.player.MpvEngine
+import com.iptv.tv.player.PlayerController
+
+/**
+ * 单 Activity：视频永远在最底层播，菜单/节目单/设置都盖在上面。
+ * 遥控：
+ * - 菜单键 / OK：调出分类菜单（视频继续播）；菜单最下面是设置（齿轮）
+ * - 返回：全屏先回菜单，再返回退出
+ * - 数字键：按号跳台；上下键：顺序换台；长按 OK：收藏/取消收藏
+ * - 频道列表里按右键：打开完整节目单页
+ * - 齿轮键：直接进设置
+ */
+class MainActivity : ComponentActivity() {
+
+    private val vm: IptvViewModel by viewModels()
+
+    private lateinit var controller: PlayerController
+    private val stripFocusRequester = androidx.compose.ui.focus.FocusRequester()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        controller = PlayerController(
+            applicationContext,
+            vm.viewModelScope,
+            engineFactory = { kind ->
+                when (kind) {
+                    PlayerController.EngineKind.MEDIA3 -> Media3Engine(applicationContext)
+                    PlayerController.EngineKind.MPV -> MpvEngine(applicationContext)
+                }
+            },
+        )
+        vm.onPlayRequest = { channel, line ->
+            controller.autoReconnect = vm.autoReconnect.value
+            controller.play(channel.urls.getOrNull(line) ?: channel.urls.first())
+        }
+        vm.onEngineChange = { engine ->
+            controller.switchEngine(
+                if (engine == Engine.MEDIA3) PlayerController.EngineKind.MEDIA3
+                else PlayerController.EngineKind.MPV
+            )
+        }
+        vm.onAspectChange = { aspect -> controller.setAspect(aspect) }
+        controller.setAspect(vm.aspect.value)
+
+        intent.getStringExtra("jump_channel_id")?.let { id ->
+            // 预约通知点进来：切到对应频道（频道加载完后在内容里处理）
+            pendingJumpChannelId = id
+        }
+
+        setContent {
+            val engine by vm.engine.collectAsState()
+            val screen by vm.screen.collectAsState()
+            val status by vm.status.collectAsState()
+            val due by vm.dueReservation.collectAsState()
+            val infoVisible by vm.infoBarVisible.collectAsState()
+            val current by vm.current.collectAsState()
+            val info by controller.info.collectAsState()
+            val playerState by controller.state.collectAsState()
+            val nowMillis by vm.nowMillis.collectAsState()
+            val epgMap by vm.epg.collectAsState()
+            val currentLine by vm.currentLine.collectAsState()
+
+            // 预约跳台：频道列表就绪后执行一次
+            val channels by vm.channels.collectAsState()
+            if (pendingJumpChannelId != null) {
+                channels.firstOrNull { it.id == pendingJumpChannelId }?.let {
+                    pendingJumpChannelId = null
+                    vm.switchChannel(it)
+                }
+            }
+
+            Box(Modifier.fillMaxSize()) {
+                // 视频层：引擎切换时整个 AndroidView 重建
+                key(engine) {
+                    AndroidView(
+                        factory = { controller.currentView(it) },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+
+                when (screen) {
+                    Screen.PLAYER -> {
+                        if (infoVisible) {
+                            InfoBar(
+                                channel = current,
+                                logo = current?.let { vm.logoFor(it) },
+                                info = info,
+                                nowMillis = nowMillis,
+                                epg = epgMap[current?.id].orEmpty(),
+                                stripFocusRequester = stripFocusRequester,
+                                onProgrammeList = { current?.let { vm.openProgramme(it) } },
+                                onCycleLine = {
+                                    val ch = current ?: return@InfoBar
+                                    vm.switchLine((currentLine + 1) % ch.urls.size)
+                                },
+                                onTogglePlay = { controller.togglePause() },
+                                onCycleAspect = {
+                                    val next = when (vm.aspect.value) {
+                                        com.iptv.tv.data.AspectMode.AUTO -> com.iptv.tv.data.AspectMode.FILL_16_9
+                                        com.iptv.tv.data.AspectMode.FILL_16_9 -> com.iptv.tv.data.AspectMode.RATIO_4_3
+                                        com.iptv.tv.data.AspectMode.RATIO_4_3 -> com.iptv.tv.data.AspectMode.ORIGINAL
+                                        com.iptv.tv.data.AspectMode.ORIGINAL -> com.iptv.tv.data.AspectMode.AUTO
+                                    }
+                                    vm.setAspect(next)
+                                },
+                                onToggleEngine = {
+                                    vm.setEngine(
+                                        if (vm.engine.value == Engine.MEDIA3) Engine.MPV else Engine.MEDIA3
+                                    )
+                                },
+                                onOpenSettings = { vm.goTo(Screen.SETTINGS) },
+                            )
+                        }
+                        if (playerState == com.iptv.tv.player.PlayerState.ERROR) {
+                            ErrorHint(
+                                onRetry = { current?.let { vm.switchChannel(it, currentLine) } },
+                                onOpenSources = { vm.goTo(Screen.SOURCES) },
+                            )
+                        }
+                    }
+                    Screen.MENU -> HomeScreen(vm = vm)
+                    Screen.EPG -> EpgTimelineScreen(vm = vm)
+                    Screen.PROGRAMME -> ProgrammeListScreen(vm = vm)
+                    Screen.DETAIL -> ProgrammeDetailScreen(vm = vm)
+                    Screen.SETTINGS -> SettingsScreen(vm = vm)
+                    Screen.SOURCES -> SourcesScreen(vm = vm)
+                    Screen.EPG_SETTINGS -> EpgSettingsScreen(vm = vm)
+                }
+
+                val digit by vm.digitBuffer.collectAsState()
+                if (digit.isNotEmpty()) {
+                    DigitHint(number = digit)
+                }
+
+                if (due != null) {
+                    ReservationDialog(
+                        reservation = due!!,
+                        onJump = { vm.jumpToReservation(due!!) },
+                        onDismiss = { vm.dismissDueReservation() },
+                    )
+                }
+            }
+
+            if (status != null) {
+                Toast.makeText(this@MainActivity, status, Toast.LENGTH_SHORT).show()
+                vm.clearStatus()
+            }
+        }
+    }
+
+    private var pendingJumpChannelId: String? = null
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        return when (keyCode) {
+            KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_INFO -> {
+                if (vm.screen.value == Screen.PLAYER) vm.openMenu() else vm.closeMenu()
+                true
+            }
+            KeyEvent.KEYCODE_SETTINGS -> {
+                vm.goTo(Screen.SETTINGS)
+                true
+            }
+            KeyEvent.KEYCODE_BACK -> {
+                if (vm.back()) true else super.onKeyDown(keyCode, event)
+            }
+            KeyEvent.KEYCODE_CHANNEL_UP -> {
+                vm.nextChannel()
+                true
+            }
+            KeyEvent.KEYCODE_CHANNEL_DOWN -> {
+                vm.prevChannel()
+                true
+            }
+            KeyEvent.KEYCODE_DPAD_DOWN -> {
+                // 播放画面按“下”：信息条在就把焦点落到播放器控制条上
+                if (vm.screen.value == Screen.PLAYER && vm.infoBarVisible.value) {
+                    stripFocusRequester.requestFocus()
+                    true
+                } else {
+                    super.onKeyDown(keyCode, event)
+                }
+            }
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                // OK：播放画面调出菜单；菜单/列表里的确认由焦点组件自己处理
+                if (vm.screen.value == Screen.PLAYER && !vm.menuOpen.value) {
+                    vm.openMenu()
+                    true
+                } else {
+                    super.onKeyDown(keyCode, event)
+                }
+            }
+            KeyEvent.KEYCODE_0, KeyEvent.KEYCODE_1, KeyEvent.KEYCODE_2,
+            KeyEvent.KEYCODE_3, KeyEvent.KEYCODE_4, KeyEvent.KEYCODE_5,
+            KeyEvent.KEYCODE_6, KeyEvent.KEYCODE_7, KeyEvent.KEYCODE_8,
+            KeyEvent.KEYCODE_9 -> {
+                vm.digitPressed(keyCode - KeyEvent.KEYCODE_0)
+                true
+            }
+            else -> super.onKeyDown(keyCode, event)
+        }
+    }
+
+    override fun onDestroy() {
+        controller.release()
+        super.onDestroy()
+    }
+}
