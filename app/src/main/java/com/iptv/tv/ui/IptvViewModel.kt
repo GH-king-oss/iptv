@@ -254,12 +254,14 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 _channels.value = list
                 rebuildGroups()
-                val lastId = store.lastChannelId.first()
+                // 上次频道从 DataStore 读：读失败也不影响列表展示，只是不自动续播。
+                val lastId = runCatching { store.lastChannelId.first() }.getOrNull()
                 val last = list.firstOrNull { it.id == lastId }
                 val first = if (_autoResume.value) last ?: list.firstOrNull() else list.firstOrNull()
                 if (first != null) switchChannel(first, 0, showInfo = false)
             } catch (e: Exception) {
-                _status.value = "直播源加载失败：${e.message}"
+                // 完整异常链（类名 + 消息 + 原因）：Toast 会截断，见 MainActivity 的错误弹窗。
+                _status.value = "直播源加载失败：${e::class.java.name}: ${e.message} | cause: ${e.cause}"
             } finally {
                 _loadingPlaylist.value = false
             }
