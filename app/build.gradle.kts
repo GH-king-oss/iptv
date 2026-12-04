@@ -34,7 +34,12 @@ android {
         }
     }
 
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        // SettingsScreens 用 BuildConfig.VERSION_NAME 显示版本号；
+        // AGP 8 默认不生成 BuildConfig，必须显式打开。
+        buildConfig = true
+    }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
