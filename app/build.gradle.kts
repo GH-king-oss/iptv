@@ -6,7 +6,9 @@ plugins {
 
 android {
     namespace = "com.iptv.tv"
-    compileSdk = 35
+    // Media3 1.11.1 要求 compileSdk 36（checkDebugAarMetadata 会拦 35），
+    // targetSdk 保持 34 不变——编译版本和运行行为是两回事。
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.iptv.tv"
