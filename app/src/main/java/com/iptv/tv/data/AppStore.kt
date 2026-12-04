@@ -1,0 +1,230 @@
+package com.iptv.tv.data
+
+import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
+
+private val Context.dataStore by preferencesDataStore(name = "iptv_settings")
+
+/**
+ * 持久化：上次频道、收藏、源列表、EPG 设置、播放设置、预约。
+ * 源列表与预约以 JSON 字符串存（DataStore Preferences 没有对象类型）。
+ */
+class AppStore(private val context: Context) {
+
+    companion object {
+        private val LAST_CHANNEL = stringPreferencesKey("last_channel_id")
+        private val FAVORITES = stringSetPreferencesKey("favorites")
+        private val PLAYLIST_SOURCES = stringPreferencesKey("playlist_sources_json")
+        private val EPG_SOURCES = stringPreferencesKey("epg_sources_json")
+        private val EPG_API_SOURCES = stringPreferencesKey("epg_api_sources_json")
+        private val EPG_ID_MAP = stringPreferencesKey("epg_id_map_json")
+        private val ENGINE = stringPreferencesKey("engine")
+        private val ASPECT = stringPreferencesKey("aspect")
+        private val AUTO_RESUME = booleanPreferencesKey("auto_resume_last")
+        private val DIGIT_SWITCH = booleanPreferencesKey("digit_switch")
+        private val AUTO_RECONNECT = booleanPreferencesKey("auto_reconnect")
+        private val BACK_TO_PREV = booleanPreferencesKey("back_to_prev")
+        private val EPG_RETENTION_DAYS = longPreferencesKey("epg_retention_days")
+        private val EPG_LAST_UPDATE = longPreferencesKey("epg_last_update")
+        private val EPG_UPDATE_ON_START = booleanPreferencesKey("epg_update_on_start")
+        private val EPG_UPDATE_ON_CHANGE = booleanPreferencesKey("epg_update_on_change")
+        private val RESERVATIONS = stringPreferencesKey("reservations_json")
+        private val ACTIVE_PLAYLIST_ID = stringPreferencesKey("active_playlist_id")
+        private val ACTIVE_EPG_ID = stringPreferencesKey("active_epg_id")
+        private val LOGO_DIR = stringPreferencesKey("logo_dir")
+    }
+
+    // 默认源：112114 按频道接口（已验证）+ evorit 全量 XMLTV（1410 频道，无湖南都市）。
+    private fun defaultEpgApis() = listOf(
+        EpgApiSource(
+            id = "epg112114",
+            name = "112114 接口",
+            urlTemplate = "https://epg.112114.xyz/?ch={name}&date={date}",
+        )
+    )
+
+    private fun defaultEpgSources() = listOf(
+        SourceEntry(
+            id = "evorit", name = "evorit t.xml.gz",
+            url = "https://epg.112114.xyz/pp.xml", kind = SourceKind.EPG_XMLTV,
+        )
+    )
+
+    val lastChannelId: Flow<String?> =
+        context.dataStore.data.map { it[LAST_CHANNEL] }
+
+    val favorites: Flow<Set<String>> =
+        context.dataStore.data.map { it[FAVORITES] ?: emptySet() }
+
+    val engine: Flow<Engine> = context.dataStore.data.map {
+        runCatching { Engine.valueOf(it[ENGINE] ?: "MEDIA3") }.getOrDefault(Engine.MEDIA3)
+    }
+
+    val aspect: Flow<AspectMode> = context.dataStore.data.map {
+        runCatching { AspectMode.valueOf(it[ASPECT] ?: "AUTO") }.getOrDefault(AspectMode.AUTO)
+    }
+
+    val autoResume: Flow<Boolean> = context.dataStore.data.map { it[AUTO_RESUME] ?: true }
+    val digitSwitch: Flow<Boolean> = context.dataStore.data.map { it[DIGIT_SWITCH] ?: true }
+    val autoReconnect: Flow<Boolean> = context.dataStore.data.map { it[AUTO_RECONNECT] ?: true }
+    val backToPrev: Flow<Boolean> = context.dataStore.data.map { it[BACK_TO_PREV] ?: true }
+    val epgRetentionDays: Flow<Long> = context.dataStore.data.map { it[EPG_RETENTION_DAYS] ?: 7L }
+    val epgLastUpdate: Flow<Long> = context.dataStore.data.map { it[EPG_LAST_UPDATE] ?: 0L }
+    val epgUpdateOnStart: Flow<Boolean> = context.dataStore.data.map { it[EPG_UPDATE_ON_START] ?: true }
+    val epgUpdateOnChange: Flow<Boolean> = context.dataStore.data.map { it[EPG_UPDATE_ON_CHANGE] ?: true }
+    val logoDir: Flow<String?> = context.dataStore.data.map { it[LOGO_DIR] }
+
+    suspend fun playlistSources(): List<SourceEntry> {
+        val json = context.dataStore.data.first()[PLAYLIST_SOURCES] ?: return emptyList()
+        return decodeSources(json)
+    }
+
+    suspend fun epgSources(): List<SourceEntry> {
+        val json = context.dataStore.data.first()[EPG_SOURCES] ?: return defaultEpgSources()
+        return decodeSources(json)
+    }
+
+    suspend fun epgApiSources(): List<EpgApiSource> {
+        val json = context.dataStore.data.first()[EPG_API_SOURCES] ?: return defaultEpgApis()
+        val arr = JSONArray(json)
+        return List(arr.length()) { i ->
+            val o = arr.getJSONObject(i)
+            EpgApiSource(o.getString("id"), o.getString("name"), o.getString("url"))
+        }
+    }
+
+    suspend fun epgIdMap(): Map<String, String> {
+        val json = context.dataStore.data.first()[EPG_ID_MAP] ?: return mapOf("湖南卫视" to "39")
+        val o = JSONObject(json)
+        return o.keys().asSequence().associateWith { o.getString(it) }
+    }
+
+    suspend fun reservations(): List<Reservation> {
+        val json = context.dataStore.data.first()[RESERVATIONS] ?: return emptyList()
+        val arr = JSONArray(json)
+        return List(arr.length()) { i ->
+            val o = arr.getJSONObject(i)
+            Reservation(o.getString("channelId"), o.getString("channelName"), o.getString("title"), o.getLong("start"))
+        }
+    }
+
+    suspend fun setLastChannel(id: String) = context.dataStore.edit { it[LAST_CHANNEL] = id }
+    suspend fun setEngine(e: Engine) = context.dataStore.edit { it[ENGINE] = e.name }
+    suspend fun setAspect(a: AspectMode) = context.dataStore.edit { it[ASPECT] = a.name }
+    suspend fun setAutoResume(v: Boolean) = context.dataStore.edit { it[AUTO_RESUME] = v }
+    suspend fun setDigitSwitch(v: Boolean) = context.dataStore.edit { it[DIGIT_SWITCH] = v }
+    suspend fun setAutoReconnect(v: Boolean) = context.dataStore.edit { it[AUTO_RECONNECT] = v }
+    suspend fun setBackToPrev(v: Boolean) = context.dataStore.edit { it[BACK_TO_PREV] = v }
+    suspend fun setEpgRetentionDays(v: Long) = context.dataStore.edit { it[EPG_RETENTION_DAYS] = v }
+    suspend fun setEpgUpdateOnStart(v: Boolean) = context.dataStore.edit { it[EPG_UPDATE_ON_START] = v }
+    suspend fun setEpgUpdateOnChange(v: Boolean) = context.dataStore.edit { it[EPG_UPDATE_ON_CHANGE] = v }
+    suspend fun setEpgLastUpdate(v: Long) = context.dataStore.edit { it[EPG_LAST_UPDATE] = v }
+    suspend fun setLogoDir(v: String) = context.dataStore.edit { it[LOGO_DIR] = v }
+    suspend fun setActivePlaylistId(id: String) = context.dataStore.edit { it[ACTIVE_PLAYLIST_ID] = id }
+    suspend fun setActiveEpgId(id: String) = context.dataStore.edit { it[ACTIVE_EPG_ID] = id }
+
+    suspend fun toggleFavorite(channelId: String) {
+        context.dataStore.edit { prefs ->
+            val cur = (prefs[FAVORITES] ?: emptySet()).toMutableSet()
+            if (channelId in cur) cur.remove(channelId) else cur.add(channelId)
+            prefs[FAVORITES] = cur
+        }
+    }
+
+    suspend fun savePlaylistSources(list: List<SourceEntry>) =
+        context.dataStore.edit { it[PLAYLIST_SOURCES] = encodeSources(list) }
+
+    suspend fun saveEpgSources(list: List<SourceEntry>) =
+        context.dataStore.edit { it[EPG_SOURCES] = encodeSources(list) }
+
+    suspend fun saveEpgApiSources(list: List<EpgApiSource>) {
+        val arr = JSONArray()
+        list.forEach { arr.put(JSONObject().put("id", it.id).put("name", it.name).put("url", it.urlTemplate)) }
+        context.dataStore.edit { it[EPG_API_SOURCES] = arr.toString() }
+    }
+
+    suspend fun saveEpgIdMap(map: Map<String, String>) {
+        val o = JSONObject()
+        map.forEach { (k, v) -> o.put(k, v) }
+        context.dataStore.edit { it[EPG_ID_MAP] = o.toString() }
+    }
+
+    suspend fun saveReservations(list: List<Reservation>) {
+        val arr = JSONArray()
+        list.forEach {
+            arr.put(
+                JSONObject().put("channelId", it.channelId).put("channelName", it.channelName)
+                    .put("title", it.title).put("start", it.startMillis)
+            )
+        }
+        context.dataStore.edit { it[RESERVATIONS] = arr.toString() }
+    }
+
+    /** 设置备份：导出全部设置为一个 JSON 文本；导入时按原样恢复。 */
+    suspend fun exportBackup(): String {
+        val prefs = context.dataStore.data.first()
+        val o = JSONObject()
+        prefs.asMap().forEach { (k, v) -> o.put(k.name, v.toString()) }
+        return o.toString(2)
+    }
+
+    suspend fun importBackup(json: String) {
+        val o = JSONObject(json)
+        context.dataStore.edit { prefs ->
+            o.keys().forEach { key ->
+                val v = o.getString(key)
+                when (key) {
+                    "last_channel_id" -> prefs[LAST_CHANNEL] = v
+                    "engine" -> prefs[ENGINE] = v
+                    "aspect" -> prefs[ASPECT] = v
+                    "auto_resume_last" -> prefs[AUTO_RESUME] = v.toBoolean()
+                    "digit_switch" -> prefs[DIGIT_SWITCH] = v.toBoolean()
+                    "auto_reconnect" -> prefs[AUTO_RECONNECT] = v.toBoolean()
+                    "back_to_prev" -> prefs[BACK_TO_PREV] = v.toBoolean()
+                    "epg_retention_days" -> prefs[EPG_RETENTION_DAYS] = v.toLongOrNull() ?: 7L
+                    "epg_update_on_start" -> prefs[EPG_UPDATE_ON_START] = v.toBoolean()
+                    "epg_update_on_change" -> prefs[EPG_UPDATE_ON_CHANGE] = v.toBoolean()
+                    "playlist_sources_json" -> prefs[PLAYLIST_SOURCES] = v
+                    "epg_sources_json" -> prefs[EPG_SOURCES] = v
+                    "epg_api_sources_json" -> prefs[EPG_API_SOURCES] = v
+                    "epg_id_map_json" -> prefs[EPG_ID_MAP] = v
+                    "reservations_json" -> prefs[RESERVATIONS] = v
+                }
+            }
+        }
+    }
+
+    private fun encodeSources(list: List<SourceEntry>): String {
+        val arr = JSONArray()
+        list.forEach {
+            arr.put(
+                JSONObject().put("id", it.id).put("name", it.name).put("url", it.url)
+                    .put("kind", it.kind.name).put("channelCount", it.channelCount)
+                    .put("enabled", it.enabled)
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun decodeSources(json: String): List<SourceEntry> {
+        val arr = JSONArray(json)
+        return List(arr.length()) { i ->
+            val o = arr.getJSONObject(i)
+            SourceEntry(
+                o.getString("id"), o.getString("name"), o.getString("url"),
+                SourceKind.valueOf(o.optString("kind", "PLAYLIST")),
+                o.optInt("channelCount", 0), o.optBoolean("enabled", true),
+            )
+        }
+    }
+}
