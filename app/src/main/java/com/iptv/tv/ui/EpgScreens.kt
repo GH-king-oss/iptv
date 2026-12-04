@@ -28,8 +28,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.tv.foundation.lazy.list.TvLazyColumn
-import androidx.tv.foundation.lazy.list.items
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.tv.material3.Text
 import com.iptv.tv.data.Programme
 import com.iptv.tv.theme.IptvColors
@@ -169,7 +169,7 @@ fun EpgTimelineScreen(vm: IptvViewModel) {
             if (programmes.isEmpty()) {
                 EmptyEpgHint(channel?.name)
             } else {
-                TvLazyColumn(
+                LazyColumn(
                     Modifier
                         .fillMaxWidth()
                         .weight(1f)
@@ -202,7 +202,7 @@ fun ProgrammeListScreen(vm: IptvViewModel) {
             if (programmes.isEmpty()) {
                 EmptyEpgHint(channel?.name)
             } else {
-                TvLazyColumn(
+                LazyColumn(
                     Modifier
                         .fillMaxWidth()
                         .weight(1f)
