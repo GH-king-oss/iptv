@@ -84,6 +84,10 @@ class PlayerController(
     private val _state = MutableStateFlow(PlayerState.IDLE)
     val state: StateFlow<PlayerState> = _state.asStateFlow()
 
+    /** 最近一次播放器报错原文（重连时也保留，方便在信息条里看到底卡在哪一步）。 */
+    private val _lastError = MutableStateFlow<String?>(null)
+    val lastError: StateFlow<String?> = _lastError.asStateFlow()
+
     private val _info = MutableStateFlow<StreamInfo?>(null)
     val info: StateFlow<StreamInfo?> = _info.asStateFlow()
 
@@ -119,6 +123,7 @@ class PlayerController(
         ensureEngine()
         reconnectJob?.cancel()
         reconnectTries = 0
+        _lastError.value = null
         currentUrl = url
         _state.value = PlayerState.LOADING
         engine?.load(url)
@@ -157,6 +162,7 @@ class PlayerController(
     }
 
     private fun onEngineError(msg: String) {
+        _lastError.value = msg
         if (!autoReconnect || currentUrl == null) {
             _state.value = PlayerState.ERROR
             return
