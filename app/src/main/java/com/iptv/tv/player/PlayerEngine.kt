@@ -1,0 +1,198 @@
+package com.iptv.tv.player
+
+import android.content.Context
+import android.view.View
+import com.iptv.tv.data.AspectMode
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+/** 实时识别的播放信息：测不到的那一项就是 null，UI 上不显示那一项。 */
+data class StreamInfo(
+    val quality: String? = null,   // 标清 / HD / FHD / 4K（按分辨率）
+    val audio: String? = null,     // 立体声 / 单声道 / 5.1
+    val bitrateKbps: Long? = null, // 实时测到的码率；测不到不显示
+    val fps: Float? = null,
+    val videoCodec: String? = null,
+    val audioCodec: String? = null,
+    val engineName: String = "",
+) {
+    companion object {
+        fun qualityFor(width: Int, height: Int): String? = when {
+            width <= 0 || height <= 0 -> null
+            height >= 2160 || width >= 3840 -> "4K"
+            height >= 1080 || width >= 1920 -> "FHD"
+            height >= 720 || width >= 1280 -> "HD"
+            else -> "标清"
+        }
+
+        fun audioFor(channelCount: Int): String? = when (channelCount) {
+            0 -> null
+            1 -> "单声道"
+            2 -> "立体声"
+            6 -> "5.1"
+            8 -> "7.1"
+            else -> "$channelCount 声道"
+        }
+    }
+}
+
+enum class PlayerState { IDLE, LOADING, PLAYING, BUFFERING, ERROR }
+
+/**
+ * 播放器引擎边界：Media3 与 mpv 都实现这个接口，UI 不直接碰引擎。
+ * 哪个引擎效果好由用户在设置里切换（Media3 默认、可切 mpv，都是最新版内核）。
+ */
+interface PlayerEngine {
+    val name: String
+    fun createView(context: Context): View
+    fun load(url: String)
+    fun play()
+    fun pause()
+    fun seekTo(positionMs: Long)
+    fun setAspect(mode: AspectMode)
+    fun streamInfo(): StreamInfo?
+    fun release()
+    /** 引擎自己判断“播不下去”（如持续卡住、报错）时回调，由 Controller 决定重连。 */
+    fun setOnError(onError: (String) -> Unit)
+}
+
+/**
+ * 控制器：管当前引擎、断网自动重连、播放状态。
+ * 重连策略：网闪断后 1s、2s、5s 退避重试，最多 5 次；再失败就停在 ERROR，等用户手动换台/换线路。
+ * 不自动换线路（用户已定）：失败只重试同一条线路。
+ */
+class PlayerController(
+    private val context: Context,
+    private val scope: CoroutineScope,
+    private val engineFactory: (EngineKind) -> PlayerEngine,
+) {
+    enum class EngineKind { MEDIA3, MPV }
+
+    private var engine: PlayerEngine? = null
+    private var cachedView: View? = null
+    private var currentKind: EngineKind = EngineKind.MEDIA3
+    private var currentUrl: String? = null
+    private var reconnectJob: Job? = null
+    private var infoJob: Job? = null
+    private var reconnectTries = 0
+
+    private val _state = MutableStateFlow(PlayerState.IDLE)
+    val state: StateFlow<PlayerState> = _state.asStateFlow()
+
+    private val _info = MutableStateFlow<StreamInfo?>(null)
+    val info: StateFlow<StreamInfo?> = _info.asStateFlow()
+
+    var autoReconnect: Boolean = true
+
+    /** 建引擎并立刻建好画面 View（还没贴上窗口也行）；贴上窗口时画面再接管。 */
+    private fun ensureEngine() {
+        if (engine == null) {
+            engine = engineFactory(currentKind).also {
+                it.setOnError { msg -> onEngineError(msg) }
+            }
+            cachedView = engine!!.createView(context)
+        }
+    }
+
+    fun currentView(context: Context): View {
+        ensureEngine()
+        return cachedView!!
+    }
+
+    fun switchEngine(kind: EngineKind) {
+        if (kind == currentKind && engine != null) return
+        val url = currentUrl
+        engine?.release()
+        engine = null
+        cachedView = null
+        currentKind = kind
+        currentUrl = null
+        if (url != null) play(url)
+    }
+
+    fun play(url: String) {
+        ensureEngine()
+        reconnectJob?.cancel()
+        reconnectTries = 0
+        currentUrl = url
+        _state.value = PlayerState.LOADING
+        engine?.load(url)
+        engine?.play()
+        startInfoTicker()
+    }
+
+    fun pause() {
+        engine?.pause()
+        paused = true
+        _state.value = PlayerState.IDLE
+    }
+
+    /** 直播暂停 / 继续（继续就是重播同一条线路）。 */
+    private var paused = false
+    fun togglePause() {
+        if (paused) {
+            paused = false
+            currentUrl?.let { play(it) }
+        } else {
+            pause()
+        }
+    }
+
+    fun setAspect(mode: AspectMode) {
+        engine?.setAspect(mode)
+    }
+
+    fun onPlaying() {
+        _state.value = PlayerState.PLAYING
+        reconnectTries = 0
+    }
+
+    fun onBuffering() {
+        if (_state.value == PlayerState.PLAYING) _state.value = PlayerState.BUFFERING
+    }
+
+    private fun onEngineError(msg: String) {
+        if (!autoReconnect || currentUrl == null) {
+            _state.value = PlayerState.ERROR
+            return
+        }
+        if (reconnectTries >= 5) {
+            _state.value = PlayerState.ERROR
+            return
+        }
+        reconnectTries++
+        val waitMs = when (reconnectTries) {
+            1 -> 1_000L
+            2 -> 2_000L
+            else -> 5_000L
+        }
+        _state.value = PlayerState.BUFFERING
+        reconnectJob = scope.launch {
+            delay(waitMs)
+            currentUrl?.let { engine?.load(it); engine?.play() }
+        }
+    }
+
+    private fun startInfoTicker() {
+        infoJob?.cancel()
+        infoJob = scope.launch {
+            while (true) {
+                _info.value = engine?.streamInfo()
+                delay(1_000)
+            }
+        }
+    }
+
+    fun release() {
+        reconnectJob?.cancel()
+        infoJob?.cancel()
+        engine?.release()
+        engine = null
+        cachedView = null
+    }
+}
