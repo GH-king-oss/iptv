@@ -44,7 +44,7 @@ object PlaylistParser {
             if (key !in merged) {
                 number += 1
                 meta[key] = Channel(
-                    id = key, number = number, name = name, group = group,
+                    id = key, number = number, name = name, group = group ?: "",
                     urls = emptyList(),
                 )
                 merged[key] = mutableListOf()
@@ -85,7 +85,7 @@ object PlaylistParser {
             if (key !in merged) {
                 number += 1
                 merged[key] = Channel(
-                    id = key, number = number, name = name, group = group,
+                    id = key, number = number, name = name, group = group ?: "",
                     urls = emptyList(), logo = logo, tvgId = pendingTvgId,
                     catchupSource = pendingCatchup, catchupDays = pendingCatchupDays,
                 )
