@@ -38,8 +38,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.tv.foundation.lazy.list.TvLazyColumn
-import androidx.tv.foundation.lazy.list.items
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.tv.material3.Text
 import com.iptv.tv.data.Channel
 import com.iptv.tv.theme.IptvColors
@@ -101,7 +101,7 @@ fun HomeScreen(vm: IptvViewModel) {
             ) {
                 // ---- 左侧分类（开始的宽度）----
                 Column(Modifier.width(230.dp)) {
-                    TvLazyColumn(
+                    LazyColumn(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -130,7 +130,7 @@ fun HomeScreen(vm: IptvViewModel) {
                             .sheerPanel(22)
                             .padding(vertical = 12.dp, horizontal = 8.dp)
                     ) {
-                        TvLazyColumn(
+                        LazyColumn(
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             items(channels, key = { it.id }) { channel ->
