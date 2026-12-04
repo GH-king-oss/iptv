@@ -1,0 +1,193 @@
+package com.iptv.tv.player
+
+import android.content.Context
+import android.util.AttributeSet
+import android.view.View
+import com.iptv.tv.data.AspectMode
+import is.xyz.mpv.BaseMPVView
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/**
+ * mpv 引擎（可切换）：libmpv 0.1.12（io.github.abdallahmehiz:mpv-android-lib），
+ * AAR 已在 Maven Central 核实（67MB，含 arm64-v8a / armeabi-v7a 的 libmpv.so）。
+ *
+ * API 以 0.1.12 的 classes.jar 实测为准（2026-12-04 解包核对）：
+ * - 单例 MPV：create(context)、command(Array<String>)、set/getPropertyString、
+ *   attachSurface/detachSurface、destroy()；属性走 MPV.property（getPropertyString 等）。
+ * - BaseMPVView：initialize(configDir, cacheDir)、initOptions()、getMpv()。
+ * 若以后升级 mpv-android-lib 版本，只改这一个文件；Media3 仍是默认引擎，
+ * mpv 出问题不影响 App 正常播。
+ */
+class MpvEngine(private val appContext: Context) : PlayerEngine {
+    override val name: String = "mpv"
+
+    private var view: MpvView? = null
+    private var onError: ((String) -> Unit)? = null
+    private var aspect: AspectMode = AspectMode.AUTO
+    private var eofJob: Job? = null
+    private var eofReportedFor: String? = null
+    private var currentUrl: String? = null
+    private val scope = CoroutineScope(Dispatchers.Main)
+
+    /** D 斜杠焦点款同款思路：mpv 画面层就是一个 SurfaceView，选项在 initOptions 里定死。 */
+    private inner class MpvView(context: Context) : BaseMPVView(context, null as AttributeSet?) {
+        override fun initOptions() {
+            setOptionString("vo", "gpu")
+            setOptionString("gpu-context", "android")
+            setOptionString("hwdec", "mediacodec") // 4K 硬解；解不了的自动回落软解
+            setOptionString("ao", "audiotrack")
+            setOptionString("cache", "yes")
+            setOptionString("keep-open", "no")
+        }
+    }
+
+    private var surfaceReady = false
+    private var pendingUrl: String? = null
+    private var waiterJob: Job? = null
+
+    /** surface 没好之前不 loadfile（mpv 没 surface 时 loadfile 会失败）。
+     * 注意：这里故意不用重写 surfaceCreated（BaseMPVView 没把它标 open），
+     * 改用贴上窗口监听 + holder.surface.isValid 判断。 */
+    private fun flushPending() {
+        val url = pendingUrl ?: return
+        val v = view ?: return
+        if (!surfaceReady) return
+        if (v.holder.surface?.isValid != true) return
+        pendingUrl = null
+        waiterJob?.cancel()
+        v.mpv.command(arrayOf("loadfile", url, "replace"))
+        v.mpv.setPropertyString("pause", "no")
+        startEofWatch()
+    }
+
+    private fun waitForSurface() {
+        waiterJob?.cancel()
+        waiterJob = scope.launch {
+            repeat(50) { // 最多等 5 秒
+                delay(100)
+                flushPending()
+                if (pendingUrl == null) return@launch
+            }
+        }
+    }
+
+    override fun createView(context: Context): View {
+        if (view == null) {
+            view = MpvView(context).also {
+                it.initialize(
+                    context.filesDir.resolve("mpv").apply { mkdirs() }.absolutePath,
+                    context.cacheDir.resolve("mpv").apply { mkdirs() }.absolutePath,
+                )
+                it.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                    override fun onViewAttachedToWindow(v: View) {
+                        surfaceReady = true
+                        flushPending()
+                    }
+
+                    override fun onViewDetachedFromWindow(v: View) {
+                        surfaceReady = false
+                    }
+                })
+                applyAspect()
+            }
+        }
+        return view!!
+    }
+
+    override fun load(url: String) {
+        currentUrl = url
+        eofReportedFor = null
+        val v = view
+        if (v == null || !surfaceReady || v.holder.surface?.isValid != true) {
+            // View 还没贴上窗口或 surface 还没好：先记下来，等好再播
+            pendingUrl = url
+            waitForSurface()
+            return
+        }
+        v.mpv.command(arrayOf("loadfile", url, "replace"))
+        v.mpv.setPropertyString("pause", "no")
+        startEofWatch()
+    }
+
+    override fun play() {
+        view?.mpv?.setPropertyString("pause", "no")
+    }
+
+    override fun pause() {
+        view?.mpv?.setPropertyString("pause", "yes")
+    }
+
+    override fun seekTo(positionMs: Long) {
+        // 回看：时移源上按绝对时间跳（单位秒）
+        view?.mpv?.command(arrayOf("seek", (positionMs / 1000.0).toString(), "absolute"))
+    }
+
+    override fun setAspect(mode: AspectMode) {
+        aspect = mode
+        applyAspect()
+    }
+
+    private fun applyAspect() {
+        view?.mpv?.setPropertyString(
+            "video-aspect-override",
+            when (aspect) {
+                AspectMode.AUTO, AspectMode.ORIGINAL -> "-1"
+                AspectMode.FILL_16_9 -> "16:9"
+                AspectMode.RATIO_4_3 -> "4:3"
+            },
+        )
+    }
+
+    override fun streamInfo(): StreamInfo? {
+        val mpv = view?.mpv ?: return null
+        val w = mpv.getPropertyString("video-params/w")?.toIntOrNull() ?: 0
+        val h = mpv.getPropertyString("video-params/h")?.toIntOrNull() ?: 0
+        val fps = mpv.getPropertyString("video-params/fps")?.toDoubleOrNull()?.toFloat()
+        val channels = mpv.getPropertyString("audio-params/channel-count")?.toIntOrNull() ?: 0
+        val bitrate = mpv.getPropertyString("video-bitrate")?.toLongOrNull()?.div(1000)
+        val videoCodec = mpv.getPropertyString("video-codec")
+        val audioCodec = mpv.getPropertyString("audio-codec")
+        if (w <= 0 && h <= 0 && channels == 0 && bitrate == null) return null
+        return StreamInfo(
+            quality = StreamInfo.qualityFor(w, h),
+            audio = StreamInfo.audioFor(channels),
+            bitrateKbps = bitrate,
+            fps = fps,
+            videoCodec = videoCodec,
+            audioCodec = audioCodec,
+            engineName = name,
+        )
+    }
+
+    /** 播完/断流时 mpv 置 eof-reached=yes；每秒看一次，报给 Controller 做自动重连。 */
+    private fun startEofWatch() {
+        eofJob?.cancel()
+        eofJob = scope.launch {
+            while (true) {
+                delay(1_000)
+                val url = currentUrl ?: break
+                if (eofReportedFor == url) continue
+                if (view?.mpv?.getPropertyString("eof-reached") == "yes") {
+                    eofReportedFor = url
+                    onError?.invoke("mpv 播完了或断流了")
+                }
+            }
+        }
+    }
+
+    override fun release() {
+        eofJob?.cancel()
+        waiterJob?.cancel()
+        runCatching { view?.mpv?.command(arrayOf("stop")) }
+        runCatching { view?.mpv?.destroy() }
+        view = null
+    }
+
+    override fun setOnError(onError: (String) -> Unit) {
+        this.onError = onError
+    }
+}
