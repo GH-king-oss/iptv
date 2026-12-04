@@ -7,12 +7,25 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.lifecycle.viewModelScope
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.Text
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.iptv.tv.data.Engine
 import com.iptv.tv.player.Media3Engine
@@ -159,7 +172,28 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            if (status != null) {
+            // 失败要完整显示（Toast 会截断还一闪而过）：居中弹窗常驻，截图就能反馈。
+            if (status != null && status!!.contains("失败")) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.88f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth(0.82f)
+                            .background(Color.White.copy(alpha = 0.10f), RoundedCornerShape(12.dp))
+                            .padding(24.dp),
+                    ) {
+                        Text("出错了", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(12.dp))
+                        Text(status!!, color = Color.White, fontSize = 17.sp)
+                        Spacer(Modifier.height(20.dp))
+                        Button(onClick = { vm.clearStatus() }) { Text("知道了") }
+                    }
+                }
+            } else if (status != null) {
                 Toast.makeText(this@MainActivity, status, Toast.LENGTH_SHORT).show()
                 vm.clearStatus()
             }
