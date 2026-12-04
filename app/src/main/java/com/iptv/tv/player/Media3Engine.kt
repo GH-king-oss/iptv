@@ -26,14 +26,19 @@ class Media3Engine(context: Context) : PlayerEngine {
 
     private val bandwidthMeter = DefaultBandwidthMeter.Builder(context).build()
     private val okHttpClient = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
         .build()
     private val dataSourceFactory = DefaultDataSource.Factory(
         context,
         // 注意：Factory 没有 (Call.Factory, TransferListener) 双参构造，
         // 码率表要走 setTransferListener（1.11.1 实测 AAR 核对过）
-        OkHttpDataSource.Factory(okHttpClient).setTransferListener(bandwidthMeter),
+        OkHttpDataSource.Factory(okHttpClient)
+            // 运营商 CDN 常按 UA 拦请求：ExoPlayer 的默认 UA 会被当成未知客户端，
+            // 分片下不来就报 Source error；mpv 能播就是它用的另一个 UA。
+            // 这里改成常见手机浏览器 UA，并把超时放宽（这路源有时很慢）。
+            .setUserAgent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
+            .setTransferListener(bandwidthMeter),
     )
     private val player: ExoPlayer = ExoPlayer.Builder(context)
         .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
