@@ -1,0 +1,337 @@
+package com.iptv.tv.ui
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.tv.foundation.lazy.list.TvLazyColumn
+import androidx.tv.foundation.lazy.list.items
+import androidx.tv.material3.Text
+import com.iptv.tv.data.Channel
+import com.iptv.tv.theme.IptvColors
+import com.iptv.tv.theme.MenuScrim
+import com.iptv.tv.theme.cardEnter
+import com.iptv.tv.theme.dSlashFocus
+import com.iptv.tv.theme.menuEnter
+import com.iptv.tv.theme.sheerPanel
+import com.iptv.tv.util.fmtClock
+import com.iptv.tv.util.fmtDateLabel
+
+/**
+ * 主菜单（dashboard）：左侧分类 + 频道列表，视频在后面继续播。
+ * - 我的收藏置顶（有收藏时第一组就是它）
+ * - 频道之间不要横线隔离；每行带当前节目 + 进度条
+ * - 选中框是 D 斜杠焦点（白边上下 + 细青边左右），不是白色块
+ * - 字体全白；菜单与分组切换都有入场动态特效
+ * - 长按 OK：收藏 / 取消收藏；按右键：打开完整节目单
+ * - 时钟只在菜单打开时显示
+ */
+@Composable
+fun HomeScreen(vm: IptvViewModel) {
+    val groups by vm.groups.collectAsState()
+    val selectedGroup by vm.selectedGroup.collectAsState()
+    val current by vm.current.collectAsState()
+    val favorites by vm.favorites.collectAsState()
+    val nowMillis by vm.nowMillis.collectAsState()
+    val epgMap by vm.epg.collectAsState()
+    val allChannels by vm.channels.collectAsState()
+
+    val channels = remember(selectedGroup, allChannels, favorites) {
+        vm.channelsInGroup(selectedGroup)
+    }
+
+    // 切分组时，顺手把前 12 个台的节目单取回来（有缓存就不重复请求）
+    LaunchedEffect(selectedGroup) {
+        channels.take(12).forEach { vm.loadEpgFor(it, vm.epgDate.value) }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        MenuScrim()
+        // 时钟：只在菜单打开时显示
+        Row(
+            Modifier
+                .align(Alignment.TopEnd)
+                .padding(40.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(text = fmtDateLabel(nowMillis), color = IptvColors.Muted, fontSize = 20.sp)
+            Spacer(Modifier.width(12.dp))
+            Text(text = fmtClock(nowMillis), color = Color.White, fontSize = 26.sp)
+        }
+
+        AnimatedVisibility(visible = true, enter = menuEnter) {
+            Row(
+                Modifier
+                    .fillMaxHeight()
+                    .padding(top = 90.dp, bottom = 60.dp, start = 48.dp)
+            ) {
+                // ---- 左侧分类（开始的宽度）----
+                Column(Modifier.width(230.dp)) {
+                    TvLazyColumn(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        items(groups, key = { it }) { group ->
+                            CategoryRow(
+                                name = group,
+                                selected = group == selectedGroup,
+                                count = if (group == "我的收藏") favorites.size
+                                else vm.channelsInGroup(group).size,
+                                onSelect = { vm.selectGroup(group) },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    SettingsEntry(onClick = { vm.goTo(Screen.SETTINGS) })
+                }
+
+                Spacer(Modifier.width(24.dp))
+
+                // ---- 频道列表 ----
+                AnimatedVisibility(visible = true, enter = cardEnter) {
+                    Column(
+                        Modifier
+                            .width(430.dp)
+                            .fillMaxHeight()
+                            .sheerPanel(22)
+                            .padding(vertical = 12.dp, horizontal = 8.dp)
+                    ) {
+                        TvLazyColumn(
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            items(channels, key = { it.id }) { channel ->
+                                ChannelRow(
+                                    channel = channel,
+                                    logo = vm.logoFor(channel),
+                                    isCurrent = channel.id == current?.id,
+                                    isFavorite = channel.id in favorites,
+                                    nowTitle = epgMap[channel.id]
+                                        ?.firstOrNull { nowMillis in it.startMillis until it.endMillis }
+                                        ?.title,
+                                    progress = epgMap[channel.id]
+                                        ?.firstOrNull { nowMillis in it.startMillis until it.endMillis }
+                                        ?.progressAt(nowMillis) ?: 0f,
+                                    onSelect = {
+                                        vm.switchChannel(channel)
+                                        vm.closeMenu()
+                                    },
+                                    onToggleFavorite = { vm.toggleFavorite(channel) },
+                                    onOpenProgramme = { vm.openProgramme(channel) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 底部按键提示
+        Row(
+            Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = 48.dp, bottom = 24.dp),
+            horizontalArrangement = Arrangement.spacedBy(24.dp),
+        ) {
+            HintText("↑↓ 选台")
+            HintText("OK 播放")
+            HintText("长按 OK 收藏")
+            HintText("→ 节目单")
+            HintText("菜单键 退出")
+        }
+    }
+}
+
+@Composable
+private fun HintText(text: String) {
+    Text(text = text, color = IptvColors.Dim, fontSize = 15.sp)
+}
+
+@Composable
+private fun CategoryRow(
+    name: String,
+    selected: Boolean,
+    count: Int,
+    onSelect: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val isActive = selected || focused
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .focusable()
+            .onFocusChanged {
+                focused = it.isFocused
+                if (it.isFocused) onSelect()
+            }
+            .clickable { onSelect() }
+            .dSlashFocus(focused)
+            .background(
+                if (selected) Color.White.copy(alpha = 0.20f)
+                else Color.White.copy(alpha = 0.07f),
+                RoundedCornerShape(14.dp),
+            )
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = if (name == "我的收藏") "★ $name" else name,
+                color = Color.White,
+                fontSize = 22.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(text = "$count", color = IptvColors.Muted, fontSize = 16.sp)
+        }
+    }
+}
+
+@Composable
+private fun SettingsEntry(onClick: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .focusable()
+            .onFocusChanged { focused = it.isFocused }
+            .clickable { onClick() }
+            .dSlashFocus(focused)
+            .background(Color.White.copy(alpha = 0.07f), RoundedCornerShape(14.dp))
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+    ) {
+        Text(text = "⚙  设置", color = Color.White, fontSize = 22.sp)
+    }
+}
+
+@Composable
+private fun ChannelRow(
+    channel: Channel,
+    logo: String?,
+    isCurrent: Boolean,
+    isFavorite: Boolean,
+    nowTitle: String?,
+    progress: Float,
+    onSelect: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onOpenProgramme: () -> Unit,
+) {
+    var focused by remember { mutableStateOf(false) }
+    var downAt by remember { mutableStateOf(0L) }
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(isCurrent) {
+        if (isCurrent) focusRequester.requestFocus()
+    }
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .focusable()
+            .focusRequester(focusRequester)
+            .onFocusChanged { focused = it.isFocused }
+            .onPreviewKeyEvent { event ->
+                when {
+                    event.key == Key.DirectionCenter && event.type == KeyEventType.KeyDown -> {
+                        downAt = System.currentTimeMillis()
+                        false
+                    }
+                    event.key == Key.DirectionCenter && event.type == KeyEventType.KeyUp -> {
+                        if (System.currentTimeMillis() - downAt > 600) {
+                            onToggleFavorite()
+                            true
+                        } else {
+                            false // 短按：交给点击处理（播放）
+                        }
+                    }
+                    event.key == Key.DirectionRight && event.type == KeyEventType.KeyDown -> {
+                        onOpenProgramme()
+                        true
+                    }
+                    else -> false
+                }
+            }
+            .clickable { onSelect() }
+            .dSlashFocus(focused)
+            .background(
+                if (isCurrent) Color.White.copy(alpha = 0.16f) else Color.Transparent,
+                RoundedCornerShape(14.dp),
+            )
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+    ) {
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "${channel.number}",
+                    color = IptvColors.Cyan,
+                    fontSize = 18.sp,
+                    modifier = Modifier.width(52.dp),
+                )
+                ChannelLogo(logo, channel.name, 40)
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = (if (isFavorite) "★ " else "") + channel.name,
+                    color = Color.White,
+                    fontSize = 21.sp,
+                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                if (channel.urls.size > 1) {
+                    Text(text = "${channel.urls.size} 线路", color = IptvColors.Dim, fontSize = 14.sp)
+                }
+            }
+            if (nowTitle != null) {
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = nowTitle,
+                        color = IptvColors.Muted,
+                        fontSize = 15.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(start = 62.dp),
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                ProgrammeProgress(progress, Modifier.fillMaxWidth().padding(start = 62.dp))
+            }
+        }
+    }
+}
