@@ -1,0 +1,589 @@
+package com.iptv.tv.ui
+
+import android.app.Application
+import android.content.Context
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.iptv.tv.data.AppStore
+import com.iptv.tv.data.AspectMode
+import com.iptv.tv.data.Channel
+import com.iptv.tv.data.Engine
+import com.iptv.tv.data.EpgApiSource
+import com.iptv.tv.data.EpgRepository
+import com.iptv.tv.data.Programme
+import com.iptv.tv.data.Reservation
+import com.iptv.tv.data.ReservationReceiver
+import com.iptv.tv.data.SourceEntry
+import com.iptv.tv.data.SourceKind
+import com.iptv.tv.util.dayOffset
+import com.iptv.tv.util.fmtDateApi
+import com.iptv.tv.util.startOfToday
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.io.FileInputStream
+import java.util.concurrent.TimeUnit
+
+enum class Screen {
+    PLAYER, MENU, EPG, PROGRAMME, DETAIL, SETTINGS, SOURCES, EPG_SETTINGS,
+}
+
+/**
+ * 界面状态与数据：频道、节目单、预约、设置。
+ * 播放本身由 MainActivity 里的 PlayerController 管（引擎切换、断网重连），
+ * 这里只发“播这个频道第几条线路”的请求，由 Activity 接过去。
+ */
+class IptvViewModel(app: Application) : AndroidViewModel(app) {
+
+    private val store = AppStore(app)
+    private val epgRepo = EpgRepository(app)
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .build()
+
+    /** Activity 注入：真的去播（channel, 线路下标）。 */
+    var onPlayRequest: ((Channel, Int) -> Unit)? = null
+    var onEngineChange: ((Engine) -> Unit)? = null
+    var onAspectChange: ((AspectMode) -> Unit)? = null
+
+    private val _channels = MutableStateFlow<List<Channel>>(emptyList())
+    val channels: StateFlow<List<Channel>> = _channels.asStateFlow()
+
+    private val _groups = MutableStateFlow<List<String>>(emptyList())
+    val groups: StateFlow<List<String>> = _groups.asStateFlow()
+
+    private val _selectedGroup = MutableStateFlow("全部")
+    val selectedGroup: StateFlow<String> = _selectedGroup.asStateFlow()
+
+    private val _current = MutableStateFlow<Channel?>(null)
+    val current: StateFlow<Channel?> = _current.asStateFlow()
+
+    private val _currentLine = MutableStateFlow(0)
+    val currentLine: StateFlow<Int> = _currentLine.asStateFlow()
+
+    private val _favorites = MutableStateFlow<Set<String>>(emptySet())
+    val favorites: StateFlow<Set<String>> = _favorites.asStateFlow()
+
+    private val _screen = MutableStateFlow(Screen.PLAYER)
+    val screen: StateFlow<Screen> = _screen.asStateFlow()
+
+    private val _menuOpen = MutableStateFlow(false)
+    val menuOpen: StateFlow<Boolean> = _menuOpen.asStateFlow()
+
+    private val _infoBarVisible = MutableStateFlow(false)
+    val infoBarVisible: StateFlow<Boolean> = _infoBarVisible.asStateFlow()
+
+    private val _nowMillis = MutableStateFlow(System.currentTimeMillis())
+    val nowMillis: StateFlow<Long> = _nowMillis.asStateFlow()
+
+    private val _epg = MutableStateFlow<Map<String, List<Programme>>>(emptyMap())
+    val epg: StateFlow<Map<String, List<Programme>>> = _epg.asStateFlow()
+
+    private val _epgDate = MutableStateFlow(startOfToday())
+    val epgDate: StateFlow<Long> = _epgDate.asStateFlow()
+
+    private val _epgChannel = MutableStateFlow<Channel?>(null)
+    val epgChannel: StateFlow<Channel?> = _epgChannel.asStateFlow()
+
+    private val _selectedProgramme = MutableStateFlow<Programme?>(null)
+    val selectedProgramme: StateFlow<Programme?> = _selectedProgramme.asStateFlow()
+
+    private val _reservations = MutableStateFlow<List<Reservation>>(emptyList())
+    val reservations: StateFlow<List<Reservation>> = _reservations.asStateFlow()
+
+    private val _dueReservation = MutableStateFlow<Reservation?>(null)
+    val dueReservation: StateFlow<Reservation?> = _dueReservation.asStateFlow()
+
+    private val _engine = MutableStateFlow(Engine.MEDIA3)
+    val engine: StateFlow<Engine> = _engine.asStateFlow()
+
+    private val _aspect = MutableStateFlow(AspectMode.AUTO)
+    val aspect: StateFlow<AspectMode> = _aspect.asStateFlow()
+
+    private val _autoResume = MutableStateFlow(true)
+    val autoResume: StateFlow<Boolean> = _autoResume.asStateFlow()
+    private val _digitSwitch = MutableStateFlow(true)
+    val digitSwitch: StateFlow<Boolean> = _digitSwitch.asStateFlow()
+    private val _autoReconnect = MutableStateFlow(true)
+    val autoReconnect: StateFlow<Boolean> = _autoReconnect.asStateFlow()
+    private val _backToPrev = MutableStateFlow(true)
+    val backToPrev: StateFlow<Boolean> = _backToPrev.asStateFlow()
+
+    private val _playlistSources = MutableStateFlow<List<SourceEntry>>(emptyList())
+    val playlistSources: StateFlow<List<SourceEntry>> = _playlistSources.asStateFlow()
+    private val _epgSources = MutableStateFlow<List<SourceEntry>>(emptyList())
+    val epgSources: StateFlow<List<SourceEntry>> = _epgSources.asStateFlow()
+    private val _epgApis = MutableStateFlow<List<EpgApiSource>>(emptyList())
+    val epgApis: StateFlow<List<EpgApiSource>> = _epgApis.asStateFlow()
+    private val _epgLastUpdate = MutableStateFlow(0L)
+    val epgLastUpdate: StateFlow<Long> = _epgLastUpdate.asStateFlow()
+    private val _epgRetentionDays = MutableStateFlow(7L)
+    val epgRetentionDays: StateFlow<Long> = _epgRetentionDays.asStateFlow()
+    private val _epgUpdateOnStart = MutableStateFlow(true)
+    val epgUpdateOnStart: StateFlow<Boolean> = _epgUpdateOnStart.asStateFlow()
+    private val _epgUpdateOnChange = MutableStateFlow(true)
+    val epgUpdateOnChange: StateFlow<Boolean> = _epgUpdateOnChange.asStateFlow()
+    private val _epgIdMap = MutableStateFlow<Map<String, String>>(emptyMap())
+    val epgIdMap: StateFlow<Map<String, String>> = _epgIdMap.asStateFlow()
+
+    private val _logoDir = MutableStateFlow<String?>(null)
+    val logoDir: StateFlow<String?> = _logoDir.asStateFlow()
+
+    /** 台标：M3U 自带 tvg-logo 直接用；没有就按名字在 logo 文件夹里找（png/jpg/webp）。 */
+    fun logoFor(channel: Channel): String? {
+        channel.logo?.let { return it }
+        val dir = _logoDir.value ?: return null
+        return listOf("png", "jpg", "webp")
+            .map { java.io.File(dir, "${channel.name}.$it") }
+            .firstOrNull { it.exists() }?.absolutePath
+    }
+
+    private val _status = MutableStateFlow<String?>(null)
+    val status: StateFlow<String?> = _status.asStateFlow()
+
+    private val _loadingPlaylist = MutableStateFlow(false)
+    val loadingPlaylist: StateFlow<Boolean> = _loadingPlaylist.asStateFlow()
+
+    private var digitJob: Job? = null
+    private val _digitBuffer = MutableStateFlow("")
+    val digitBuffer: StateFlow<String> = _digitBuffer.asStateFlow()
+
+    private var previousChannel: Channel? = null
+    private var xmltvCache: Map<String, List<Programme>> = emptyMap()
+
+    init {
+        viewModelScope.launch {
+            store.engine.collect { _engine.value = it }
+        }
+        viewModelScope.launch {
+            store.aspect.collect { _aspect.value = it }
+        }
+        viewModelScope.launch {
+            store.autoResume.collect { _autoResume.value = it }
+        }
+        viewModelScope.launch {
+            store.digitSwitch.collect { _digitSwitch.value = it }
+        }
+        viewModelScope.launch {
+            store.autoReconnect.collect { _autoReconnect.value = it }
+        }
+        viewModelScope.launch {
+            store.backToPrev.collect { _backToPrev.value = it }
+        }
+        viewModelScope.launch {
+            store.favorites.collect { fav ->
+                _favorites.value = fav
+                rebuildGroups()
+            }
+        }
+        viewModelScope.launch {
+            store.epgLastUpdate.collect { _epgLastUpdate.value = it }
+        }
+        viewModelScope.launch {
+            store.epgRetentionDays.collect { _epgRetentionDays.value = it }
+        }
+        viewModelScope.launch {
+            store.logoDir.collect { _logoDir.value = it }
+        }
+        viewModelScope.launch {
+            store.epgUpdateOnStart.collect { _epgUpdateOnStart.value = it }
+        }
+        viewModelScope.launch {
+            store.epgUpdateOnChange.collect { _epgUpdateOnChange.value = it }
+        }
+        viewModelScope.launch {
+            _reservations.value = store.reservations()
+            _playlistSources.value = store.playlistSources()
+            _epgSources.value = store.epgSources()
+            _epgApis.value = store.epgApiSources()
+            _epgIdMap.value = store.epgIdMap()
+            epgRepo.setIdMap(_epgIdMap.value)
+            // 启动时更新全量节目单（EPG 设置里可关）
+            if (store.epgUpdateOnStart.first()) {
+                refreshXmltv { msg -> _status.value = msg }
+            }
+        }
+        // 时钟（只在菜单/节目单/信息条打开时显示，30 秒一跳够用了）
+        viewModelScope.launch {
+            while (true) {
+                _nowMillis.value = System.currentTimeMillis()
+                delay(30_000)
+            }
+        }
+        // 预约到点检查（App 在前台时弹框确认）
+        viewModelScope.launch {
+            while (true) {
+                val now = System.currentTimeMillis()
+                val due = _reservations.value.firstOrNull {
+                    it.startMillis <= now && it.startMillis > now - 5 * 60_000
+                }
+                if (due != null && _dueReservation.value?.startMillis != due.startMillis) {
+                    _dueReservation.value = due
+                }
+                delay(30_000)
+            }
+        }
+        loadPlaylist()
+    }
+
+    // ---------- 频道 ----------
+
+    /** 打开就播上次的频道；没有上次记录就播第一个台。 */
+    fun loadPlaylist() {
+        viewModelScope.launch {
+            _loadingPlaylist.value = true
+            try {
+                val sources = _playlistSources.value
+                val active = sources.firstOrNull { it.enabled }
+                val list = if (active == null) {
+                    // 内置默认源：用户 2026-12-03 发的那份直播源（278 条，8 个分组）
+                    getApplication<Application>().assets.open("default-playlist.txt").use {
+                        com.iptv.tv.data.PlaylistParser.parse(it, "默认直播源")
+                    }
+                } else {
+                    loadSource(active)
+                }
+                _channels.value = list
+                rebuildGroups()
+                val lastId = store.lastChannelId.first()
+                val last = list.firstOrNull { it.id == lastId }
+                val first = if (_autoResume.value) last ?: list.firstOrNull() else list.firstOrNull()
+                if (first != null) switchChannel(first, 0, showInfo = false)
+            } catch (e: Exception) {
+                _status.value = "直播源加载失败：${e.message}"
+            } finally {
+                _loadingPlaylist.value = false
+            }
+        }
+    }
+
+    private fun loadSource(source: SourceEntry): List<Channel> {
+        val stream = if (source.url.startsWith("http")) {
+            val req = Request.Builder().url(source.url).build()
+            val resp = http.newCall(req).execute()
+            if (!resp.isSuccessful) error("HTTP ${resp.code}")
+            resp.body!!.byteStream()
+        } else {
+            FileInputStream(File(source.url))
+        }
+        return stream.use { com.iptv.tv.data.PlaylistParser.parse(it, source.name) }
+    }
+
+    private fun rebuildGroups() {
+        val base = _channels.value.map { it.group }.distinct()
+        val groups = mutableListOf<String>()
+        if (_favorites.value.isNotEmpty()) groups += "我的收藏"
+        groups += base
+        if ("全部" !in groups) groups.add(0, "全部")
+        _groups.value = groups
+        if (_selectedGroup.value !in groups) _selectedGroup.value = groups.firstOrNull() ?: "全部"
+    }
+
+    fun channelsInGroup(group: String): List<Channel> = when (group) {
+        "全部" -> _channels.value
+        "我的收藏" -> _channels.value.filter { it.id in _favorites.value }
+        else -> _channels.value.filter { it.group == group }
+    }
+
+    fun selectGroup(group: String) {
+        _selectedGroup.value = group
+    }
+
+    fun switchChannel(channel: Channel, line: Int = 0, showInfo: Boolean = true) {
+        val prev = _current.value
+        if (prev != null && prev.id != channel.id) previousChannel = prev
+        _current.value = channel
+        _currentLine.value = line.coerceIn(0, (channel.urls.size - 1).coerceAtLeast(0))
+        viewModelScope.launch { store.setLastChannel(channel.id) }
+        onPlayRequest?.invoke(channel, _currentLine.value)
+        if (showInfo) showInfoBar()
+        loadEpgFor(channel, _epgDate.value)
+    }
+
+    fun switchToPrevious() {
+        previousChannel?.let { switchChannel(it, 0) }
+    }
+
+    fun nextChannel() {
+        val list = _channels.value
+        val idx = list.indexOf(_current.value)
+        if (list.isNotEmpty()) switchChannel(list[(idx + 1).coerceAtLeast(0) % list.size])
+    }
+
+    fun prevChannel() {
+        val list = _channels.value
+        val idx = list.indexOf(_current.value)
+        if (list.isNotEmpty()) switchChannel(list[(idx - 1 + list.size) % list.size])
+    }
+
+    fun switchLine(line: Int) {
+        val ch = _current.value ?: return
+        if (line in ch.urls.indices && line != _currentLine.value) switchChannel(ch, line)
+    }
+
+    fun toggleFavorite(channel: Channel) {
+        viewModelScope.launch {
+            store.toggleFavorite(channel.id)
+            _status.value = if (channel.id in _favorites.value) "已取消收藏 ${channel.name}" else "已收藏 ${channel.name}"
+        }
+    }
+
+    /** 数字键换台：按遥控器数字直接跳频道（1.5 秒内连按组成多位数）。 */
+    fun digitPressed(digit: Int) {
+        if (!_digitSwitch.value) return
+        digitJob?.cancel()
+        _digitBuffer.update { (it + digit).takeLast(4) }
+        digitJob = viewModelScope.launch {
+            delay(1_500)
+            val num = _digitBuffer.value.toIntOrNull()
+            _digitBuffer.value = ""
+            val target = _channels.value.firstOrNull { it.number == num }
+            if (target != null) switchChannel(target) else _status.value = "没有 $num 号频道"
+        }
+    }
+
+    // ---------- 界面 ----------
+
+    fun openMenu() {
+        _menuOpen.value = true
+        _screen.value = Screen.MENU
+    }
+
+    fun closeMenu() {
+        _menuOpen.value = false
+        _screen.value = Screen.PLAYER
+    }
+
+    fun goTo(screen: Screen) {
+        _screen.value = screen
+        if (screen != Screen.MENU) _menuOpen.value = false
+    }
+
+    fun back(): Boolean {
+        // 全屏返回先回菜单、再返回退出；菜单内返回回到播放画面。
+        return when (_screen.value) {
+            Screen.PLAYER -> {
+                if (!_menuOpen.value) {
+                    openMenu()
+                    true
+                } else {
+                    false // 交给 Activity 退出
+                }
+            }
+            Screen.MENU -> {
+                closeMenu()
+                true
+            }
+            else -> {
+                goTo(Screen.MENU)
+                _menuOpen.value = true
+                true
+            }
+        }
+    }
+
+    private var infoJob: Job? = null
+    fun showInfoBar() {
+        _infoBarVisible.value = true
+        infoJob?.cancel()
+        infoJob = viewModelScope.launch {
+            delay(5_000)
+            _infoBarVisible.value = false
+        }
+    }
+
+    fun hideInfoBar() {
+        infoJob?.cancel()
+        _infoBarVisible.value = false
+    }
+
+    fun clearStatus() {
+        _status.value = null
+    }
+
+    // ---------- 节目单 ----------
+
+    fun openEpg(channel: Channel) {
+        _epgChannel.value = channel
+        _epgDate.value = startOfToday()
+        loadEpgFor(channel, _epgDate.value)
+        goTo(Screen.EPG)
+    }
+
+    fun openProgramme(channel: Channel) {
+        _epgChannel.value = channel
+        _epgDate.value = startOfToday()
+        loadEpgFor(channel, _epgDate.value)
+        goTo(Screen.PROGRAMME)
+    }
+
+    fun changeEpgDate(days: Int) {
+        val ch = _epgChannel.value ?: return
+        _epgDate.update { dayOffset(it, days) }
+        loadEpgFor(ch, _epgDate.value)
+    }
+
+    fun openProgrammeDetail(programme: Programme) {
+        _selectedProgramme.value = programme
+        goTo(Screen.DETAIL)
+    }
+
+    /** 先查已下载的 XMLTV 全量，没有再走 112114 按频道接口（当天）。 */
+    fun loadEpgFor(channel: Channel, dateMillis: Long) {
+        viewModelScope.launch {
+            val key = epgRepo.epgKeyFor(channel)
+            val date = fmtDateApi(dateMillis)
+            xmltvCache[key]?.let { list ->
+                val day = list.filter { fmtDateApi(it.startMillis) == date }
+                if (day.isNotEmpty()) {
+                    _epg.update { it + (channel.id to day) }
+                    return@launch
+                }
+            }
+            epgRepo.cached(channel.name, date)?.let { list ->
+                _epg.update { it + (channel.id to list) }
+                return@launch
+            }
+            val api = _epgApis.value.firstOrNull() ?: return@launch
+            epgRepo.loadChannelDay(api, channel.name, date).onSuccess { list ->
+                _epg.update { it + (channel.id to list) }
+            }
+        }
+    }
+
+    /** EPG 设置页：手动更新全量 XMLTV（带大小核对，过期文件不入库）。 */
+    fun refreshXmltv(onDone: (String) -> Unit) {
+        viewModelScope.launch {
+            val src = _epgSources.value.firstOrNull { it.enabled } ?: run {
+                onDone("先在 EPG 设置里加一个 XMLTV 地址")
+                return@launch
+            }
+            epgRepo.loadXmltv(src.url).onSuccess { map ->
+                xmltvCache = map
+                viewModelScope.launch { store.setEpgLastUpdate(System.currentTimeMillis()) }
+                onDone("节目单已更新：${map.size} 个频道")
+            }.onFailure {
+                onDone("更新失败：${it.message}（按频道接口仍可用）")
+            }
+        }
+    }
+
+    fun clearEpgCache() {
+        xmltvCache = emptyMap()
+        _epg.value = emptyMap()
+        viewModelScope.launch { store.setEpgLastUpdate(0L) }
+        _status.value = "节目单缓存已清除"
+    }
+
+    // ---------- 预约 / 回看 ----------
+
+    fun addReservation(programme: Programme) {
+        val ch = _current.value ?: _epgChannel.value ?: return
+        val r = Reservation(ch.id, ch.name, programme.title, programme.startMillis)
+        viewModelScope.launch {
+            val list = (_reservations.value + r).distinctBy { it.channelId to it.startMillis }
+            _reservations.value = list
+            store.saveReservations(list)
+            ReservationReceiver.schedule(getApplication(), r)
+            _status.value = "已预约《${programme.title}》，到点提醒你"
+        }
+    }
+
+    fun cancelReservation(programme: Programme) {
+        viewModelScope.launch {
+            val list = _reservations.value.filterNot {
+                it.title == programme.title && it.startMillis == programme.startMillis
+            }
+            _reservations.value = list
+            store.saveReservations(list)
+            _status.value = "已取消预约"
+        }
+    }
+
+    fun isReserved(programme: Programme): Boolean =
+        _reservations.value.any { it.title == programme.title && it.startMillis == programme.startMillis }
+
+    fun jumpToReservation(r: Reservation) {
+        _dueReservation.value = null
+        _channels.value.firstOrNull { it.id == r.channelId }?.let { switchChannel(it) }
+    }
+
+    fun dismissDueReservation() {
+        _dueReservation.value = null
+    }
+
+    /** 回看：只在源支持时移（catchup-source）时才有入口；播已播过的节目。 */
+    fun replay(programme: Programme) {
+        val ch = _epgChannel.value ?: _current.value ?: return
+        val template = ch.catchupSource ?: run {
+            _status.value = "这个源不支持回看"
+            return
+        }
+        val url = template
+            .replace("\${start}", (programme.startMillis / 1000).toString())
+            .replace("\${end}", (programme.endMillis / 1000).toString())
+            .replace("{start}", (programme.startMillis / 1000).toString())
+            .replace("{end}", (programme.endMillis / 1000).toString())
+        viewModelScope.launch { store.setLastChannel(ch.id) }
+        _current.value = ch
+        onPlayRequest?.invoke(ch.copy(urls = listOf(url)), 0)
+        showInfoBar()
+    }
+
+    // ---------- 设置 ----------
+
+    fun setEngine(engine: Engine) {
+        viewModelScope.launch { store.setEngine(engine) }
+        _engine.value = engine
+        onEngineChange?.invoke(engine)
+    }
+
+    fun setAspect(aspect: AspectMode) {
+        viewModelScope.launch { store.setAspect(aspect) }
+        _aspect.value = aspect
+        onAspectChange?.invoke(aspect)
+    }
+
+    fun setAutoResume(v: Boolean) = viewModelScope.launch { store.setAutoResume(v) }
+    fun setDigitSwitch(v: Boolean) = viewModelScope.launch { store.setDigitSwitch(v) }
+    fun setAutoReconnect(v: Boolean) = viewModelScope.launch { store.setAutoReconnect(v) }
+    fun setBackToPrev(v: Boolean) = viewModelScope.launch { store.setBackToPrev(v) }
+    fun setEpgRetentionDays(v: Long) = viewModelScope.launch { store.setEpgRetentionDays(v) }
+    fun setLogoDir(v: String) = viewModelScope.launch { store.setLogoDir(v) }
+    fun setEpgUpdateOnStart(v: Boolean) = viewModelScope.launch { store.setEpgUpdateOnStart(v) }
+    fun setEpgUpdateOnChange(v: Boolean) = viewModelScope.launch { store.setEpgUpdateOnChange(v) }
+
+    fun savePlaylistSources(list: List<SourceEntry>) {
+        _playlistSources.value = list
+        viewModelScope.launch { store.savePlaylistSources(list) }
+    }
+
+    fun saveEpgSources(list: List<SourceEntry>) {
+        _epgSources.value = list
+        viewModelScope.launch { store.saveEpgSources(list) }
+        if (_epgUpdateOnChange.value) refreshXmltv { _status.value = it }
+    }
+
+    fun saveEpgApis(list: List<EpgApiSource>) {
+        _epgApis.value = list
+        viewModelScope.launch { store.saveEpgApiSources(list) }
+    }
+
+    fun saveEpgIdMap(map: Map<String, String>) {
+        _epgIdMap.value = map
+        epgRepo.setIdMap(map)
+        viewModelScope.launch { store.saveEpgIdMap(map) }
+    }
+
+    suspend fun exportBackup(): String = store.exportBackup()
+
+    suspend fun importBackup(json: String) = store.importBackup(json)
+}
