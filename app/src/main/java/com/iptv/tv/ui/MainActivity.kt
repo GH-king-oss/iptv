@@ -8,6 +8,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.lifecycle.viewModelScope
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -93,6 +95,16 @@ class MainActivity : ComponentActivity() {
             val epgMap by vm.epg.collectAsState()
             val currentLine by vm.currentLine.collectAsState()
 
+            // Media3 连错 5 次还播不了，自动换 mpv 再试（mpv 对非标准流更宽容）；
+            // mpv 也失败就停在错误提示，不来回切换。
+            LaunchedEffect(playerState) {
+                if (playerState == com.iptv.tv.player.PlayerState.ERROR &&
+                    vm.engine.value == Engine.MEDIA3
+                ) {
+                    vm.setEngine(Engine.MPV)
+                }
+            }
+
             // 预约跳台：频道列表就绪后执行一次
             val channels by vm.channels.collectAsState()
             if (pendingJumpChannelId != null) {
@@ -102,7 +114,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            Box(Modifier.fillMaxSize()) {
+            // 点画面随时调出信息条（手机上没有遥控器，信息条 5 秒就自动消失，不加这个控制条基本点不到）。
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .clickable { vm.showInfoBar() },
+            ) {
                 // 视频层：引擎切换时整个 AndroidView 重建
                 key(engine) {
                     AndroidView(
