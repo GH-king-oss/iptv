@@ -10,9 +10,10 @@
     <uses-feature
         android:name="android.hardware.touchscreen"
         android:required="false" />
+    <!-- leanback 不强制：电视上有，手机上没有也照装（只在电视端要遥控启动器） -->
     <uses-feature
         android:name="android.software.leanback"
-        android:required="true" />
+        android:required="false" />
 
     <application
         android:allowBackup="true"
@@ -29,7 +30,9 @@
             android:screenOrientation="landscape">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
+                <!-- 电视启动器 + 手机桌面启动器都要：只写 LEANBACK 时手机上没有图标、安装器的“打开”是灰的 -->
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+                <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
 
