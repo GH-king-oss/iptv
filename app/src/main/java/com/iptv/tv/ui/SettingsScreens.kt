@@ -53,7 +53,9 @@ import java.io.File
 import java.util.UUID
 
 @Composable
-private fun RowButton(label: String, onClick: () -> Unit, danger: Boolean = false) {
+// 注意：onClick 必须放最后——Kotlin 的尾随 lambda 只认最后一个参数是函数，
+// 之前 danger(Boolean) 放最后导致所有 RowButton("...") { } 调用都编不过。
+private fun RowButton(label: String, danger: Boolean = false, onClick: () -> Unit) {
     var focused by remember { mutableStateOf(false) }
     Box(
         Modifier
@@ -534,7 +536,7 @@ private fun SourceRow(src: SourceEntry, isActive: Boolean, onActivate: () -> Uni
                 Text(text = "${src.channelCount} 个频道", color = IptvColors.Dim, fontSize = 15.sp)
             }
         }
-        RowButton("删除", onDelete)
+        RowButton("删除") { onDelete() }
     }
 }
 
@@ -583,7 +585,7 @@ private fun AddSourceDialog(kind: SourceKind, onSave: (String, String) -> Unit, 
             Spacer(Modifier.height(20.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 RowButton("保存") { if (name.isNotBlank() && url.isNotBlank()) onSave(name.trim(), url.trim()) }
-                RowButton("取消", onCancel)
+                RowButton("取消") { onCancel() }
             }
         }
     }
@@ -788,7 +790,7 @@ private fun ImportBackupDialog(onImport: (String) -> Unit, onCancel: () -> Unit)
             Spacer(Modifier.height(20.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 RowButton("导入") { if (json.isNotBlank()) onImport(json.trim()) }
-                RowButton("取消", onCancel)
+                RowButton("取消") { onCancel() }
             }
         }
     }
