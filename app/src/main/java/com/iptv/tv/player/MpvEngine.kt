@@ -190,8 +190,11 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     override fun release() {
         eofJob?.cancel()
         waiterJob?.cancel()
+        // 必须用 view 自带的 destroy()：它先把 SurfaceHolder 回调摘掉、再销毁 mpv 实例。
+        // 直接调 view.mpv.destroy() 会闪退：view 还贴在窗口上，之后 surfaceDestroyed
+        // 会再调一次 detachSurface，native 层对着已销毁的句柄操作就崩了。
         runCatching { view?.mpv?.command("stop") }
-        runCatching { view?.mpv?.destroy() }
+        runCatching { view?.destroy() }
         view = null
     }
 
