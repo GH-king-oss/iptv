@@ -88,6 +88,7 @@ class MainActivity : ComponentActivity() {
             val current by vm.current.collectAsState()
             val info by controller.info.collectAsState()
             val playerState by controller.state.collectAsState()
+            val lastError by controller.lastError.collectAsState()
             val nowMillis by vm.nowMillis.collectAsState()
             val epgMap by vm.epg.collectAsState()
             val currentLine by vm.currentLine.collectAsState()
@@ -117,6 +118,8 @@ class MainActivity : ComponentActivity() {
                                 channel = current,
                                 logo = current?.let { vm.logoFor(it) },
                                 info = info,
+                                playerState = playerState,
+                                lastError = lastError,
                                 nowMillis = nowMillis,
                                 epg = epgMap[current?.id].orEmpty(),
                                 stripFocusRequester = stripFocusRequester,
