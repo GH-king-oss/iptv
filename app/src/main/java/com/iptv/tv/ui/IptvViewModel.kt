@@ -209,7 +209,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
             epgRepo.setIdMap(_epgIdMap.value)
             // 启动时更新全量节目单（EPG 设置里可关）
             if (store.epgUpdateOnStart.first()) {
-                refreshXmltv { msg -> _status.value = msg }
+                refreshXmltv { msg -> reportStatus(msg) }
             }
         }
         // 时钟（只在菜单/节目单/信息条打开时显示，30 秒一跳够用了）
@@ -233,6 +233,11 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         loadPlaylist()
+    }
+
+    /** 状态提示：多条失败不互相覆盖，换行拼在一起，弹窗一次看全。 */
+    private fun reportStatus(msg: String) {
+        _status.value = _status.value?.let { "$it\n$msg" } ?: msg
     }
 
     // ---------- 频道 ----------
@@ -261,7 +266,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
                 if (first != null) switchChannel(first, 0, showInfo = false)
             } catch (e: Exception) {
                 // 完整异常链（类名 + 消息 + 原因）：Toast 会截断，见 MainActivity 的错误弹窗。
-                _status.value = "直播源加载失败：${e::class.java.name}: ${e.message} | cause: ${e.cause}"
+                reportStatus("直播源加载失败：${e::class.java.name}: ${e.message} | cause: ${e.cause}")
             } finally {
                 _loadingPlaylist.value = false
             }
@@ -474,7 +479,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
                 viewModelScope.launch { store.setEpgLastUpdate(System.currentTimeMillis()) }
                 onDone("节目单已更新：${map.size} 个频道")
             }.onFailure {
-                onDone("更新失败：${it.message}（按频道接口仍可用）")
+                onDone("更新失败：${it::class.java.name}: ${it.message} | cause: ${it.cause}（按频道接口仍可用）")
             }
         }
     }
