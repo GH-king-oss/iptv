@@ -1,6 +1,7 @@
 package com.iptv.tv.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -115,6 +116,9 @@ private fun ControlButton(
     val mod = Modifier
         .focusable()
         .onFocusChanged { focused.value = it.isFocused }
+        // 注意：没加 clickable 时触屏点按和遥控 OK 都触发不了 onClick，
+        // 控制条会变成只能看不能点的摆设。
+        .clickable { onClick() }
         .dSlashFocus(focused.value)
         .background(
             if (focused.value) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.10f),
