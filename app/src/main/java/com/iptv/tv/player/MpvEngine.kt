@@ -37,13 +37,19 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     /** D 斜杠焦点款同款思路：mpv 画面层就是一个 SurfaceView，选项在 initOptions 里定死。 */
     private inner class MpvView(context: Context) : BaseMPVView(context, null as AttributeSet?) {
         override fun initOptions() {
-            setOptionString("vo", "gpu")
-            setOptionString("gpu-context", "android")
-            setOptionString("hwdec", "mediacodec") // 4K 硬解；解不了的自动回落软解
-            setOptionString("ao", "audiotrack")
-            setOptionString("cache", "yes")
-            setOptionString("keep-open", "no")
+            // setOptionString 是 MPV 的方法（0.1.12 javap 实测），不在 BaseMPVView 上。
+            mpv.setOptionString("vo", "gpu")
+            mpv.setOptionString("gpu-context", "android")
+            mpv.setOptionString("hwdec", "mediacodec") // 4K 硬解；解不了的自动回落软解
+            mpv.setOptionString("ao", "audiotrack")
+            mpv.setOptionString("cache", "yes")
+            mpv.setOptionString("keep-open", "no")
         }
+
+        // BaseMPVView 的另外两个抽象方法：初始化后选项、属性观察。
+        // 本引擎不需要（播完检测用轮询 getPropertyString），空实现即可。
+        override fun postInitOptions() {}
+        override fun observeProperties() {}
     }
 
     private var surfaceReady = false
@@ -60,7 +66,8 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         if (v.holder.surface?.isValid != true) return
         pendingUrl = null
         waiterJob?.cancel()
-        v.mpv.command(arrayOf("loadfile", url, "replace"))
+        // command 是 String 变参（0.1.12 javap 实测），直接传多个字符串，别包 arrayOf。
+        v.mpv.command("loadfile", url, "replace")
         v.mpv.setPropertyString("pause", "no")
         startEofWatch()
     }
@@ -109,7 +116,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             waitForSurface()
             return
         }
-        v.mpv.command(arrayOf("loadfile", url, "replace"))
+        v.mpv.command("loadfile", url, "replace")
         v.mpv.setPropertyString("pause", "no")
         startEofWatch()
     }
@@ -124,7 +131,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
 
     override fun seekTo(positionMs: Long) {
         // 回看：时移源上按绝对时间跳（单位秒）
-        view?.mpv?.command(arrayOf("seek", (positionMs / 1000.0).toString(), "absolute"))
+        view?.mpv?.command("seek", (positionMs / 1000.0).toString(), "absolute")
     }
 
     override fun setAspect(mode: AspectMode) {
@@ -183,7 +190,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     override fun release() {
         eofJob?.cancel()
         waiterJob?.cancel()
-        runCatching { view?.mpv?.command(arrayOf("stop")) }
+        runCatching { view?.mpv?.command("stop") }
         runCatching { view?.mpv?.destroy() }
         view = null
     }
