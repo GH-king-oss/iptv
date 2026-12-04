@@ -75,6 +75,10 @@ dependencies {
     implementation("androidx.media3:media3-common:1.11.1")
     implementation("androidx.media3:media3-ui:1.11.1")
     implementation("androidx.media3:media3-datasource-okhttp:1.11.1")
+    // 直播源基本是 .m3u8（HLS）：DefaultMediaSourceFactory 靠反射找 HlsMediaSource$Factory，
+    // 缺了这个模块一播就 ClassNotFoundException；DASH 同理，一并加上。
+    implementation("androidx.media3:media3-exoplayer-hls:1.11.1")
+    implementation("androidx.media3:media3-exoplayer-dash:1.11.1")
 
     // 播放器：mpv（可切换）——mpv-android-lib 0.1.12，Maven Central 有 AAR，
     // libmpv.so 已验证在合并后的 APK 里；API 见 player/MpvEngine.kt（唯一适配点）
