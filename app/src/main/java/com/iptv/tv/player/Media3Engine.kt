@@ -99,6 +99,9 @@ class Media3Engine(context: Context) : PlayerEngine {
             it.player = player
             it.useController = false // 遥控 UI 由 App 自己的信息条/控制条负责
             it.setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER) // 不要转圈图标：拿到关键帧就直接出画面
+            // 换台不黑屏：切台时播放器会重置，默认会把画面清成黑的；
+            // 留住上一台的最后一帧，等新台第一帧到了再换，中间不闪黑。
+            it.setKeepContentOnPlayerReset(true)
             applyAspect(it)
             playerView = it
         }
