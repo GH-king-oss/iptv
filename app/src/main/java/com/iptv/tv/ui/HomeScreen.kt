@@ -75,6 +75,7 @@ fun HomeScreen(vm: IptvViewModel) {
     val allChannels by vm.channels.collectAsState()
     val showChannelNumbers by vm.showChannelNumbers.collectAsState()
     val showLogo by vm.showLogo.collectAsState()
+    val maskStrength by vm.maskStrength.collectAsState()
 
     val channels = remember(selectedGroup, allChannels, favorites) {
         vm.channelsInGroup(selectedGroup)
@@ -86,7 +87,7 @@ fun HomeScreen(vm: IptvViewModel) {
     }
 
     Box(Modifier.fillMaxSize()) {
-        MenuScrim()
+        MenuScrim(alpha = maskStrength / 100f)
         // 时钟：只在菜单打开时显示
         Row(
             Modifier
@@ -94,9 +95,9 @@ fun HomeScreen(vm: IptvViewModel) {
                 .padding(40.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(text = fmtDateLabel(nowMillis), color = IptvColors.Muted, fontSize = 20.sp)
+            Text(text = fmtDateLabel(nowMillis), color = IptvColors.Muted, fontSize = 28.sp)
             Spacer(Modifier.width(12.dp))
-            Text(text = fmtClock(nowMillis), color = Color.White, fontSize = 26.sp)
+            Text(text = fmtClock(nowMillis), color = Color.White, fontSize = 40.sp)
         }
 
         AnimatedVisibility(visible = true, enter = menuEnter) {
@@ -144,7 +145,6 @@ fun HomeScreen(vm: IptvViewModel) {
                                     logo = vm.logoFor(channel),
                                     isCurrent = channel.id == current?.id,
                                     isFavorite = channel.id in favorites,
-                                    showChannelNumbers = showChannelNumbers,
                                     showLogo = showLogo,
                                     nowTitle = epgMap[channel.id]
                                         ?.firstOrNull { nowMillis in it.startMillis until it.endMillis }
@@ -221,7 +221,7 @@ private fun CategoryRow(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = if (name == "我的收藏") "★ $name" else name,
+                text = if (name == "我的收藏") "❤️ $name" else name,
                 color = Color.White,
                 fontSize = 26.sp,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
@@ -240,7 +240,6 @@ private fun ChannelRow(
     logo: String?,
     isCurrent: Boolean,
     isFavorite: Boolean,
-    showChannelNumbers: Boolean,
     showLogo: Boolean,
     nowTitle: String?,
     progress: Float,
@@ -307,51 +306,52 @@ private fun ChannelRow(
             )
             .padding(horizontal = 14.dp, vertical = 10.dp),
     ) {
-        Column {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (showChannelNumbers) {
+        // 参考图排版：台标最左边（下面带台名小字），右边是台名 + 节目 + 进度条，齐平排列。
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (showLogo) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.width(110.dp),
+                ) {
+                    ChannelLogo(logo, channel.name)
+                    Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "${channel.number}",
-                        color = IptvColors.Cyan,
-                        fontSize = 21.sp,
-                        modifier = Modifier.width(52.dp),
+                        text = channel.name,
+                        color = Color.White,
+                        fontSize = 16.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (showLogo) {
-                    ChannelLogo(logo, channel.name)
-                    Spacer(Modifier.width(10.dp))
-                }
-                Text(
-                    text = (if (isFavorite) "★ " else "") + channel.name,
-                    color = Color.White,
-                    fontSize = 25.sp,
-                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                if (channel.urls.size > 1) {
-                    Text(text = "${channel.urls.size} 线路", color = IptvColors.Dim, fontSize = 16.sp)
-                }
+                Spacer(Modifier.width(16.dp))
             }
-            if (nowTitle != null) {
-                Spacer(Modifier.height(6.dp))
-                // 节目名和进度条缩进到台标下面：有序号时 62dp（序号 52 + 间距 10），没序号时 10dp。
-                val progIndent = if (showChannelNumbers) 62.dp else 10.dp
+            Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = (if (isFavorite) "❤️ " else "") + channel.name,
+                        color = Color.White,
+                        fontSize = 25.sp,
+                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (channel.urls.size > 1) {
+                        Text(text = "${channel.urls.size} 线路", color = IptvColors.Dim, fontSize = 16.sp)
+                    }
+                }
+                if (nowTitle != null) {
+                    Spacer(Modifier.height(4.dp))
                     Text(
                         text = nowTitle,
                         color = IptvColors.Muted,
                         fontSize = 18.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(start = progIndent),
                     )
+                    Spacer(Modifier.height(6.dp))
+                    ProgrammeProgress(progress, Modifier.fillMaxWidth())
                 }
-                Spacer(Modifier.height(4.dp))
-                ProgrammeProgress(progress, Modifier.fillMaxWidth().padding(start = progIndent))
             }
         }
     }
