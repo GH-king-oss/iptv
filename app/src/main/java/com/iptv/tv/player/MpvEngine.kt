@@ -14,7 +14,8 @@ import kotlinx.coroutines.launch
 
 /**
  * mpv 引擎（可切换）：libmpv 0.1.12（io.github.abdallahmehiz:mpv-android-lib），
- * AAR 已在 Maven Central 核实（67MB，含 arm64-v8a / armeabi-v7a 的 libmpv.so）。
+ * AAR 已在 Maven Central 核实（67MB，含 4 个 ABI 的 libmpv.so；
+ * app 只打包 arm64-v8a / armeabi-v7a / x86_64）。
  *
  * API 以 0.1.12 的 classes.jar 实测为准（2026-12-04 解包核对）：
  * - 单例 MPV：create(context)、command(Array<String>)、set/getPropertyString、
@@ -30,6 +31,8 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     private var onError: ((String) -> Unit)? = null
     private var aspect: AspectMode = AspectMode.AUTO
     private var eofJob: Job? = null
+    private var speedJob: Job? = null
+    private var currentSpeed = 1.0
     private var eofReportedFor: String? = null
     private var currentUrl: String? = null
     private val scope = CoroutineScope(Dispatchers.Main)
@@ -43,6 +46,8 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             mpv.setOptionString("hwdec", "mediacodec") // 4K 硬解；解不了的自动回落软解
             mpv.setOptionString("ao", "audiotrack")
             mpv.setOptionString("cache", "yes")
+            mpv.setOptionString("demuxer-readahead-secs", "0.5") // 起播快：少预读，拿到关键帧就上屏
+            mpv.setOptionString("audio-pitch-correction", "yes") // 变速时声音不变调
             mpv.setOptionString("keep-open", "no")
         }
 
@@ -69,7 +74,10 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         // command 是 String 变参（0.1.12 javap 实测），直接传多个字符串，别包 arrayOf。
         v.mpv.command("loadfile", url, "replace")
         v.mpv.setPropertyString("pause", "no")
+        v.mpv.setPropertyString("speed", "1")
+        currentSpeed = 1.0
         startEofWatch()
+        startSpeedWatch()
     }
 
     private fun waitForSurface() {
@@ -118,7 +126,10 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         }
         v.mpv.command("loadfile", url, "replace")
         v.mpv.setPropertyString("pause", "no")
+        v.mpv.setPropertyString("speed", "1")
+        currentSpeed = 1.0
         startEofWatch()
+        startSpeedWatch()
     }
 
     override fun play() {
@@ -187,8 +198,29 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         }
     }
 
+    /** 缓冲不够时 0.92 倍速边播边攒（声音变速不变调），攒够了回到正常速度。 */
+    private fun startSpeedWatch() {
+        speedJob?.cancel()
+        speedJob = scope.launch {
+            while (true) {
+                delay(500)
+                val mpv = view?.mpv ?: continue
+                if (mpv.getPropertyString("pause") != "no") continue
+                val cached = mpv.getPropertyString("demuxer-cache-duration")?.toDoubleOrNull() ?: continue
+                if (cached < 2.0 && currentSpeed == 1.0) {
+                    currentSpeed = 0.92
+                    mpv.setPropertyString("speed", "0.92")
+                } else if (cached > 5.0 && currentSpeed == 0.92) {
+                    currentSpeed = 1.0
+                    mpv.setPropertyString("speed", "1")
+                }
+            }
+        }
+    }
+
     override fun release() {
         eofJob?.cancel()
+        speedJob?.cancel()
         waiterJob?.cancel()
         // 必须用 view 自带的 destroy()：它先把 SurfaceHolder 回调摘掉、再销毁 mpv 实例。
         // 直接调 view.mpv.destroy() 会闪退：view 还贴在窗口上，之后 surfaceDestroyed
