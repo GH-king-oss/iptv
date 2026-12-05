@@ -9,6 +9,8 @@ import `is`.xyz.mpv.BaseMPVView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -35,7 +37,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     private var currentSpeed = 1.0
     private var eofReportedFor: String? = null
     private var currentUrl: String? = null
-    private val scope = CoroutineScope(Dispatchers.Main)
+    private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
     /** D 斜杠焦点款同款思路：mpv 画面层就是一个 SurfaceView，选项在 initOptions 里定死。 */
     private inner class MpvView(context: Context) : BaseMPVView(context, null as AttributeSet?) {
@@ -48,6 +50,9 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             mpv.setOptionString("cache", "yes")
             mpv.setOptionString("demuxer-readahead-secs", "0.5") // 起播快：少预读，拿到关键帧就上屏
             mpv.setOptionString("audio-pitch-correction", "yes") // 变速时声音不变调
+            // 异常流缓冲硬上限：解复用缓存 32MB、缓存最多 30 秒，再烂的源也拖不垮内存。
+            mpv.setOptionString("demuxer-max-bytes", "33554432")
+            mpv.setOptionString("cache-secs", "30")
             mpv.setOptionString("keep-open", "no")
         }
 
@@ -72,9 +77,15 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         pendingUrl = null
         waiterJob?.cancel()
         // command 是 String 变参（0.1.12 javap 实测），直接传多个字符串，别包 arrayOf。
-        v.mpv.command("loadfile", url, "replace")
-        v.mpv.setPropertyString("pause", "no")
-        v.mpv.setPropertyString("speed", "1")
+        // 防崩溃：mpv 调用抛异常不闪退，报给控制器走重连/切引擎。
+        runCatching {
+            v.mpv.command("loadfile", url, "replace")
+            v.mpv.setPropertyString("pause", "no")
+            v.mpv.setPropertyString("speed", "1")
+        }.onFailure { e ->
+            onError?.invoke("mpv 调用失败：${e::class.java.simpleName}: ${e.message}")
+            return
+        }
         currentSpeed = 1.0
         startEofWatch()
         startSpeedWatch()
@@ -124,25 +135,31 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             waitForSurface()
             return
         }
-        v.mpv.command("loadfile", url, "replace")
-        v.mpv.setPropertyString("pause", "no")
-        v.mpv.setPropertyString("speed", "1")
+        // 防崩溃：mpv 调用抛异常不闪退，报给控制器走重连/切引擎。
+        runCatching {
+            v.mpv.command("loadfile", url, "replace")
+            v.mpv.setPropertyString("pause", "no")
+            v.mpv.setPropertyString("speed", "1")
+        }.onFailure { e ->
+            onError?.invoke("mpv 调用失败：${e::class.java.simpleName}: ${e.message}")
+            return
+        }
         currentSpeed = 1.0
         startEofWatch()
         startSpeedWatch()
     }
 
     override fun play() {
-        view?.mpv?.setPropertyString("pause", "no")
+        runCatching { view?.mpv?.setPropertyString("pause", "no") }
     }
 
     override fun pause() {
-        view?.mpv?.setPropertyString("pause", "yes")
+        runCatching { view?.mpv?.setPropertyString("pause", "yes") }
     }
 
     override fun seekTo(positionMs: Long) {
         // 回看：时移源上按绝对时间跳（单位秒）
-        view?.mpv?.command("seek", (positionMs / 1000.0).toString(), "absolute")
+        runCatching { view?.mpv?.command("seek", (positionMs / 1000.0).toString(), "absolute") }
     }
 
     override fun setAspect(mode: AspectMode) {
@@ -151,25 +168,29 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     }
 
     private fun applyAspect() {
-        view?.mpv?.setPropertyString(
-            "video-aspect-override",
-            when (aspect) {
-                AspectMode.AUTO, AspectMode.ORIGINAL -> "-1"
-                AspectMode.FILL_16_9 -> "16:9"
-                AspectMode.RATIO_4_3 -> "4:3"
-            },
-        )
+        // 读不到 mpv（刚销毁）就跳过，别崩。
+        runCatching {
+            view?.mpv?.setPropertyString(
+                "video-aspect-override",
+                when (aspect) {
+                    AspectMode.AUTO, AspectMode.ORIGINAL -> "-1"
+                    AspectMode.FILL_16_9 -> "16:9"
+                    AspectMode.RATIO_4_3 -> "4:3"
+                },
+            )
+        }
     }
 
     override fun streamInfo(): StreamInfo? {
         val mpv = view?.mpv ?: return null
-        val w = mpv.getPropertyString("video-params/w")?.toIntOrNull() ?: 0
-        val h = mpv.getPropertyString("video-params/h")?.toIntOrNull() ?: 0
-        val fps = mpv.getPropertyString("video-params/fps")?.toDoubleOrNull()?.toFloat()
-        val channels = mpv.getPropertyString("audio-params/channel-count")?.toIntOrNull() ?: 0
-        val bitrate = mpv.getPropertyString("video-bitrate")?.toLongOrNull()?.div(1000)
-        val videoCodec = mpv.getPropertyString("video-codec")
-        val audioCodec = mpv.getPropertyString("audio-codec")
+        // 读属性失败（mpv 刚销毁等）就当没信息，别崩。
+        val w = runCatching { mpv.getPropertyString("video-params/w")?.toIntOrNull() }.getOrNull() ?: 0
+        val h = runCatching { mpv.getPropertyString("video-params/h")?.toIntOrNull() }.getOrNull() ?: 0
+        val fps = runCatching { mpv.getPropertyString("video-params/fps")?.toDoubleOrNull()?.toFloat() }.getOrNull()
+        val channels = runCatching { mpv.getPropertyString("audio-params/channel-count")?.toIntOrNull() }.getOrNull() ?: 0
+        val bitrate = runCatching { mpv.getPropertyString("video-bitrate")?.toLongOrNull()?.div(1000) }.getOrNull()
+        val videoCodec = runCatching { mpv.getPropertyString("video-codec") }.getOrNull()
+        val audioCodec = runCatching { mpv.getPropertyString("audio-codec") }.getOrNull()
         if (w <= 0 && h <= 0 && channels == 0 && bitrate == null) return null
         return StreamInfo(
             quality = StreamInfo.qualityFor(w, h),
@@ -190,7 +211,9 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
                 delay(1_000)
                 val url = currentUrl ?: break
                 if (eofReportedFor == url) continue
-                if (view?.mpv?.getPropertyString("eof-reached") == "yes") {
+                // 读属性失败（mpv 已销毁等）就跳过这轮，不让协程崩掉。
+                val eof = runCatching { view?.mpv?.getPropertyString("eof-reached") }.getOrNull()
+                if (eof == "yes") {
                     eofReportedFor = url
                     onError?.invoke("mpv 播完了或断流了")
                 }
@@ -204,15 +227,18 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         speedJob = scope.launch {
             while (true) {
                 delay(500)
+                // 读属性失败就跳过这轮，不让协程崩掉。
                 val mpv = view?.mpv ?: continue
-                if (mpv.getPropertyString("pause") != "no") continue
-                val cached = mpv.getPropertyString("demuxer-cache-duration")?.toDoubleOrNull() ?: continue
+                val paused = runCatching { mpv.getPropertyString("pause") }.getOrNull()
+                if (paused != "no") continue
+                val cached = runCatching { mpv.getPropertyString("demuxer-cache-duration") }
+                    .getOrNull()?.toDoubleOrNull() ?: continue
                 if (cached < 2.0 && currentSpeed == 1.0) {
                     currentSpeed = 0.92
-                    mpv.setPropertyString("speed", "0.92")
+                    runCatching { mpv.setPropertyString("speed", "0.92") }
                 } else if (cached > 5.0 && currentSpeed == 0.92) {
                     currentSpeed = 1.0
-                    mpv.setPropertyString("speed", "1")
+                    runCatching { mpv.setPropertyString("speed", "1") }
                 }
             }
         }
@@ -228,6 +254,8 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         runCatching { view?.mpv?.command("stop") }
         runCatching { view?.destroy() }
         view = null
+        // 引擎丢弃后协程也一并取消，不留后台任务（连换 90 次也不涨）。
+        scope.cancel()
     }
 
     override fun setOnError(onError: (String) -> Unit) {
