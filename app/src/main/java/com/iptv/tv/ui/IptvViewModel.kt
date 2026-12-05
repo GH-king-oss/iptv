@@ -2,8 +2,13 @@ package com.iptv.tv.ui
 
 import android.app.Application
 import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import coil.Coil
+import coil.request.ImageRequest
 import com.iptv.tv.data.AppStore
 import com.iptv.tv.data.AspectMode
 import com.iptv.tv.data.Channel
@@ -48,8 +53,8 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     private val store = AppStore(app)
     private val epgRepo = EpgRepository(app)
     private val http = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS) // 节目单源在手机网下常要 15 秒以上才连上
-        .readTimeout(30, TimeUnit.SECONDS)
+        .connectTimeout(60, TimeUnit.SECONDS) // 节目单源在手机网下常要 15 秒以上才连上，GitHub 直连更慢
+        .readTimeout(60, TimeUnit.SECONDS)
         .build()
 
     /**
@@ -78,7 +83,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     private val _groups = MutableStateFlow<List<String>>(emptyList())
     val groups: StateFlow<List<String>> = _groups.asStateFlow()
 
-    private val _selectedGroup = MutableStateFlow("全部")
+    private val _selectedGroup = MutableStateFlow("我的收藏")
     val selectedGroup: StateFlow<String> = _selectedGroup.asStateFlow()
 
     private val _current = MutableStateFlow<Channel?>(null)
@@ -152,13 +157,20 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     private val _epgIdMap = MutableStateFlow<Map<String, String>>(emptyMap())
     val epgIdMap: StateFlow<Map<String, String>> = _epgIdMap.asStateFlow()
 
-    private val _logoDir = MutableStateFlow<String?>(null)
-    val logoDir: StateFlow<String?> = _logoDir.asStateFlow()
-
     /** 是否显示频道数字号：关掉后，频道列表的序号、信息栏大号、主菜单分组里的频道数都隐藏。 */
     private val _showChannelNumbers = MutableStateFlow(true)
     val showChannelNumbers: StateFlow<Boolean> = _showChannelNumbers.asStateFlow()
     fun setShowChannelNumbers(v: Boolean) = viewModelScope.launch { store.setShowChannelNumbers(v) }
+
+    /** 是否显示台标：关掉后，信息栏和频道列表都不显示台标图，只留频道名。 */
+    private val _showLogo = MutableStateFlow(true)
+    val showLogo: StateFlow<Boolean> = _showLogo.asStateFlow()
+    fun setShowLogo(v: Boolean) = viewModelScope.launch { store.setShowLogo(v) }
+
+    /** 台标来源：folder = APK 里 assets/logos 文件夹（默认），source = 直播源自带 tvg-logo。 */
+    private val _logoSource = MutableStateFlow("folder")
+    val logoSource: StateFlow<String> = _logoSource.asStateFlow()
+    fun setLogoSource(v: String) = viewModelScope.launch { store.setLogoSource(v) }
 
     /** 信息栏按钮排是否展开：换台时只显示极简信息，按确认/下键才展开按钮排。 */
     private val _controlsVisible = MutableStateFlow(false)
@@ -174,29 +186,56 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         return t
     }
 
-    /** logo 文件夹里的图：规范化文件名 -> 绝对路径。文件夹变了就重建，查台标不用每次扫盘。 */
-    private var logoMap: Map<String, String> = emptyMap()
-    private fun rebuildLogoMap() {
-        val dir = _logoDir.value ?: run { logoMap = emptyMap(); return }
-        val f = java.io.File(dir)
-        if (!f.isDirectory) { logoMap = emptyMap(); return }
+    /** APK 里 assets/logos 的台标：规范化文件名 -> file:///android_asset/... 地址。
+     *  启动时同步建好（只是列文件名，很快），并且是 Compose state，建好界面自动刷新，
+     *  台标秒显示；以前用普通变量存文件夹里的图，建好界面不知道，重开 App 台标就不显示。 */
+    private var assetLogoMap by mutableStateOf<Map<String, String>>(emptyMap())
+    private fun rebuildAssetLogoMap() {
         val m = mutableMapOf<String, String>()
-        for (file in f.listFiles() ?: emptyArray()) {
-            if (!file.isFile) continue
-            val name = file.name
-            val lower = name.lowercase()
-            if (!(lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".webp"))) continue
-            val base = name.substringBeforeLast(".")
-            m[normLogoName(base)] = file.absolutePath
+        runCatching {
+            val names = getApplication<Application>().assets.list("logos") ?: emptyArray()
+            for (name in names) {
+                val lower = name.lowercase()
+                if (!(lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".webp"))) continue
+                val base = name.substringBeforeLast(".")
+                m[normLogoName(base)] = "file:///android_asset/logos/$name"
+            }
         }
-        logoMap = m
+        assetLogoMap = m
     }
 
-    /** 台标：M3U 自带 tvg-logo 直接用；没有就按名字在 logo 文件夹里模糊找。 */
+    /** 台标：按来源开关走。folder（默认）只用 APK 里 assets/logos 的图；source 只用直播源自带 tvg-logo。关掉显示开关就返回空。 */
     fun logoFor(channel: Channel): String? {
-        channel.logo?.let { return it }
-        if (_logoDir.value == null) return null
-        return logoMap[normLogoName(channel.name)]
+        if (!_showLogo.value) return null
+        return when (_logoSource.value) {
+            "source" -> channel.logo
+            else -> assetLogoMap[normLogoName(channel.name)]
+        }
+    }
+
+    /** 清除台标缓存：删掉以前拷到 App 目录的旧台标（filesDir/logos）和 Coil 的图片缓存。
+     *  只清 App 自己的缓存，绝不碰你手机原文件夹里的图。清完下次打开会重新加载。 */
+    fun clearLogoCache() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { File(getApplication<Application>().filesDir, "logos").deleteRecursively() }
+            runCatching { Coil.imageLoader(getApplication()).diskCache?.clear() }
+            withContext(Dispatchers.Main) {
+                _status.value = "台标缓存已清除，下次打开重新加载"
+            }
+        }
+    }
+    /** 后台预取源台标：节目单加载完，把各台的 tvg-logo 图先下载进 Coil 缓存，打开菜单时直接读缓存秒显示。 */
+    private fun prefetchSourceLogos(channels: List<Channel>) {
+        if (_logoSource.value != "source") return
+        val app = getApplication<Application>()
+        val loader = Coil.imageLoader(app)
+        viewModelScope.launch(Dispatchers.IO) {
+            channels.mapNotNull { it.logo }.distinct().forEach { url ->
+                runCatching {
+                    loader.enqueue(ImageRequest.Builder(app).data(url).build())
+                }
+            }
+        }
     }
 
     private val _status = MutableStateFlow<String?>(null)
@@ -213,6 +252,8 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     private var xmltvCache: Map<String, List<Programme>> = emptyMap()
 
     init {
+        // 台标表启动时同步建好（只是列 APK 里 assets/logos 的文件名，很快），界面画出来之前就绪，台标秒显示。
+        rebuildAssetLogoMap()
         // 崩溃标记只在启动第一次读到引擎时检查；之后用户主动切 mpv 是正常操作，
         // 不能再触发回退——不然一点“切 mpv”就被当成“上次崩了”弹回去，永远切不过去。
         var firstEngineLoad = true
@@ -259,10 +300,10 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
             store.epgRetentionDays.collect { _epgRetentionDays.value = it }
         }
         viewModelScope.launch {
-            store.logoDir.collect {
-                _logoDir.value = it
-                rebuildLogoMap()
-            }
+            store.showLogo.collect { _showLogo.value = it }
+        }
+        viewModelScope.launch {
+            store.logoSource.collect { _logoSource.value = it }
         }
         viewModelScope.launch {
             store.showChannelNumbers.collect { _showChannelNumbers.value = it }
@@ -337,6 +378,8 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 _channels.value = list
                 rebuildGroups()
+                // 源台标是网上的图，后台预取一遍存进缓存，打开菜单时直接读缓存秒显示。
+                prefetchSourceLogos(list)
                 // 上次频道从 DataStore 读：读失败也不影响列表展示，只是不自动续播。
                 val lastId = runCatching { store.lastChannelId.first() }.getOrNull()
                 val last = list.firstOrNull { it.id == lastId }
@@ -364,17 +407,16 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun rebuildGroups() {
-        val base = _channels.value.map { it.group }.distinct()
+        // “全部”已去掉；“我的收藏”一直固定排第一（没收藏时里面是空的），后面是各分组。
+        val base = _channels.value.map { it.group }.distinct().filter { it != "全部" }
         val groups = mutableListOf<String>()
-        if (_favorites.value.isNotEmpty()) groups += "我的收藏"
+        groups += "我的收藏"
         groups += base
-        if ("全部" !in groups) groups.add(0, "全部")
         _groups.value = groups
-        if (_selectedGroup.value !in groups) _selectedGroup.value = groups.firstOrNull() ?: "全部"
+        if (_selectedGroup.value !in groups) _selectedGroup.value = groups.firstOrNull() ?: "我的收藏"
     }
 
     fun channelsInGroup(group: String): List<Channel> = when (group) {
-        "全部" -> _channels.value
         "我的收藏" -> _channels.value.filter { it.id in _favorites.value }
         else -> _channels.value.filter { it.group == group }
     }
@@ -688,7 +730,6 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     fun setAutoReconnect(v: Boolean) = viewModelScope.launch { store.setAutoReconnect(v) }
     fun setBackToPrev(v: Boolean) = viewModelScope.launch { store.setBackToPrev(v) }
     fun setEpgRetentionDays(v: Long) = viewModelScope.launch { store.setEpgRetentionDays(v) }
-    fun setLogoDir(v: String) = viewModelScope.launch { store.setLogoDir(v) }
     fun setEpgUpdateOnStart(v: Boolean) = viewModelScope.launch { store.setEpgUpdateOnStart(v) }
     fun setEpgUpdateOnChange(v: Boolean) = viewModelScope.launch { store.setEpgUpdateOnChange(v) }
 
