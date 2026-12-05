@@ -540,7 +540,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun back(): Boolean {
-        // 全屏返回先回菜单、再返回退出；菜单内返回回到播放画面。
+        // 返回一级一级走：设置里的二级菜单（直播源、EPG）先回设置主页，再回菜单。
         return when (_screen.value) {
             Screen.PLAYER -> {
                 if (!_menuOpen.value) {
@@ -552,6 +552,10 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
             }
             Screen.MENU -> {
                 closeMenu()
+                true
+            }
+            Screen.SOURCES, Screen.EPG_SETTINGS -> {
+                goTo(Screen.SETTINGS)
                 true
             }
             else -> {
