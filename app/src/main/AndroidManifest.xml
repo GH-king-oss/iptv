@@ -21,7 +21,11 @@
         android:label="IPTV"
         android:supportsRtl="true"
         android:theme="@style/Theme.IptvTv"
-        android:banner="@drawable/app_banner">
+        android:banner="@drawable/app_banner"
+        android:usesCleartextTraffic="true">
+        <!-- 直播源大多是 http 明文地址（湖南移动 CDN 等），不加这行
+             Android 会直接拦掉，Media3 报 CLEARTEXT communication not permitted；
+             mpv 走自己的 native 网络栈不受这条限制，所以之前只有 mpv 能播。 -->
         <activity
             android:name=".ui.MainActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|uiMode"
