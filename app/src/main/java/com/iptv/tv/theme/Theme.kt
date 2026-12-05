@@ -87,9 +87,9 @@ fun Modifier.dSlashFocus(enabled: Boolean): Modifier = this.drawBehind {
     drawPath(frame, color = Color.White.copy(alpha = 0.08f))
 }
 
-/** 菜单入场：从左滑入 + 淡入（250ms）。 */
-val menuEnter = fadeIn(animationSpec = tween(250)) +
-    slideInHorizontally(animationSpec = tween(250)) { -it / 3 }
+/** 菜单入场：从屏幕外整个滑入 + 淡入（350ms，看得见又不拖沓）。 */
+val menuEnter = fadeIn(animationSpec = tween(350)) +
+    slideInHorizontally(animationSpec = tween(350)) { -it }
 
 /** 卡片/页面入场：缩放 + 淡入（250ms）。 */
 val cardEnter = fadeIn(animationSpec = tween(250)) +
