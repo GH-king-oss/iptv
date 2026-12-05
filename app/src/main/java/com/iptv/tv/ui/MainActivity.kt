@@ -277,6 +277,9 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        // 正常退出才清 mpv 崩溃标记（isFinishing 区分“真退出”和“转屏重建”）。
+        // 崩了不会走这里，标记留着，下次启动就知道回退到 Media3。
+        if (isFinishing) vm.onCleanExit()
         controller.release()
         super.onDestroy()
     }
