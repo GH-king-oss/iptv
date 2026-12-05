@@ -98,6 +98,8 @@ class MainActivity : ComponentActivity() {
             val nowMillis by vm.nowMillis.collectAsState()
             val epgMap by vm.epg.collectAsState()
             val currentLine by vm.currentLine.collectAsState()
+            val showChannelNumbers by vm.showChannelNumbers.collectAsState()
+            val controlsVisible by vm.controlsVisible.collectAsState()
 
             // 手机/电视自适应：UI 按电视 960×540dp 设计，字和间距都大；
             // 手机屏窄（短边 ~360dp）就把覆盖层 UI 整体缩小（电视保持 1 倍，
@@ -134,10 +136,14 @@ class MainActivity : ComponentActivity() {
             }
 
             // 点画面随时调出信息条（手机上没有遥控器，信息条 5 秒就自动消失，不加这个控制条基本点不到）。
+            // 点一下出极简信息条，再点一下展开按钮排。
             Box(
                 Modifier
                     .fillMaxSize()
-                    .clickable { vm.showInfoBar() },
+                    .clickable {
+                        if (!vm.infoBarVisible.value) vm.showInfoBar()
+                        else if (!vm.controlsVisible.value) vm.showControls()
+                    },
             ) {
                 // 视频层：引擎切换时整个 AndroidView 重建（全屏，不缩放）
                 key(engine) {
@@ -161,6 +167,8 @@ class MainActivity : ComponentActivity() {
                                 currentLine = currentLine,
                                 nowMillis = nowMillis,
                                 epg = epgMap[current?.id].orEmpty(),
+                                showChannelNumbers = showChannelNumbers,
+                                controlsVisible = controlsVisible,
                                 stripFocusRequester = stripFocusRequester,
                                 onProgrammeList = { current?.let { vm.openProgramme(it) } },
                                 onCycleLine = { vm.cycleLine() },
@@ -180,6 +188,7 @@ class MainActivity : ComponentActivity() {
                                     )
                                 },
                                 onOpenSettings = { vm.goTo(Screen.SETTINGS) },
+                                onOpenMenu = { vm.openMenu() },
                             )
                         }
                         if (playerState == com.iptv.tv.player.PlayerState.ERROR) {
@@ -269,8 +278,9 @@ class MainActivity : ComponentActivity() {
                 true
             }
             KeyEvent.KEYCODE_DPAD_DOWN -> {
-                // 播放画面按“下”：信息条在就把焦点落到播放器控制条上
+                // 播放画面按“下”：信息条在就展开按钮排，把焦点落到第一个按钮上
                 if (vm.screen.value == Screen.PLAYER && vm.infoBarVisible.value) {
+                    if (!vm.controlsVisible.value) vm.showControls()
                     stripFocusRequester.requestFocus()
                     true
                 } else {
@@ -278,9 +288,19 @@ class MainActivity : ComponentActivity() {
                 }
             }
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                // OK：播放画面调出菜单；菜单/列表里的确认由焦点组件自己处理
+                // OK：播放画面调出带按钮的信息条；按钮已展开时，把确认交给获得焦点的按钮。
+                // 主菜单改由菜单键和信息栏里的“主界面”按钮进。
                 if (vm.screen.value == Screen.PLAYER && !vm.menuOpen.value) {
-                    vm.openMenu()
+                    if (!vm.infoBarVisible.value) {
+                        vm.showInfoBar()
+                        vm.showControls()
+                        stripFocusRequester.requestFocus()
+                    } else if (!vm.controlsVisible.value) {
+                        vm.showControls()
+                        stripFocusRequester.requestFocus()
+                    } else {
+                        super.onKeyDown(keyCode, event)
+                    }
                     true
                 } else {
                     super.onKeyDown(keyCode, event)
