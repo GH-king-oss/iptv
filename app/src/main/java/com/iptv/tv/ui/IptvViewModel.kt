@@ -155,13 +155,48 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     private val _logoDir = MutableStateFlow<String?>(null)
     val logoDir: StateFlow<String?> = _logoDir.asStateFlow()
 
-    /** 台标：M3U 自带 tvg-logo 直接用；没有就按名字在 logo 文件夹里找（png/jpg/webp）。 */
+    /** 是否显示频道数字号：关掉后，频道列表的序号、信息栏大号、主菜单分组里的频道数都隐藏。 */
+    private val _showChannelNumbers = MutableStateFlow(true)
+    val showChannelNumbers: StateFlow<Boolean> = _showChannelNumbers.asStateFlow()
+    fun setShowChannelNumbers(v: Boolean) = viewModelScope.launch { store.setShowChannelNumbers(v) }
+
+    /** 信息栏按钮排是否展开：换台时只显示极简信息，按确认/下键才展开按钮排。 */
+    private val _controlsVisible = MutableStateFlow(false)
+    val controlsVisible: StateFlow<Boolean> = _controlsVisible.asStateFlow()
+    fun showControls() { _controlsVisible.value = true }
+    fun hideControls() { _controlsVisible.value = false }
+
+    /** 台标文件名规范化：去后缀（高清/HD/4K/标清/超清）、去空格、去横杠下划线、小写，方便模糊配对。 */
+    private fun normLogoName(s: String): String {
+        var t = s.lowercase()
+        for (w in listOf("高清", "超清", "标清", "hd", "4k", "uhd", "fhd")) t = t.replace(w, "")
+        t = t.replace(" ", "").replace("-", "").replace("_", "").replace("·", "")
+        return t
+    }
+
+    /** logo 文件夹里的图：规范化文件名 -> 绝对路径。文件夹变了就重建，查台标不用每次扫盘。 */
+    private var logoMap: Map<String, String> = emptyMap()
+    private fun rebuildLogoMap() {
+        val dir = _logoDir.value ?: run { logoMap = emptyMap(); return }
+        val f = java.io.File(dir)
+        if (!f.isDirectory) { logoMap = emptyMap(); return }
+        val m = mutableMapOf<String, String>()
+        for (file in f.listFiles() ?: emptyArray()) {
+            if (!file.isFile) continue
+            val name = file.name
+            val lower = name.lowercase()
+            if (!(lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".webp"))) continue
+            val base = name.substringBeforeLast(".")
+            m[normLogoName(base)] = file.absolutePath
+        }
+        logoMap = m
+    }
+
+    /** 台标：M3U 自带 tvg-logo 直接用；没有就按名字在 logo 文件夹里模糊找。 */
     fun logoFor(channel: Channel): String? {
         channel.logo?.let { return it }
-        val dir = _logoDir.value ?: return null
-        return listOf("png", "jpg", "webp")
-            .map { java.io.File(dir, "${channel.name}.$it") }
-            .firstOrNull { it.exists() }?.absolutePath
+        if (_logoDir.value == null) return null
+        return logoMap[normLogoName(channel.name)]
     }
 
     private val _status = MutableStateFlow<String?>(null)
@@ -224,7 +259,13 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
             store.epgRetentionDays.collect { _epgRetentionDays.value = it }
         }
         viewModelScope.launch {
-            store.logoDir.collect { _logoDir.value = it }
+            store.logoDir.collect {
+                _logoDir.value = it
+                rebuildLogoMap()
+            }
+        }
+        viewModelScope.launch {
+            store.showChannelNumbers.collect { _showChannelNumbers.value = it }
         }
         viewModelScope.launch {
             store.epgUpdateOnStart.collect { _epgUpdateOnStart.value = it }
@@ -474,16 +515,19 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     private var infoJob: Job? = null
     fun showInfoBar() {
         _infoBarVisible.value = true
+        _controlsVisible.value = false
         infoJob?.cancel()
         infoJob = viewModelScope.launch {
             delay(10_000)
             _infoBarVisible.value = false
+            _controlsVisible.value = false
         }
     }
 
     fun hideInfoBar() {
         infoJob?.cancel()
         _infoBarVisible.value = false
+        _controlsVisible.value = false
     }
 
     fun clearStatus() {
@@ -554,7 +598,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
                 viewModelScope.launch { store.setEpgLastUpdate(System.currentTimeMillis()) }
                 onDone("节目单已更新：${map.size} 个频道")
             }.onFailure {
-                onDone("更新失败：${it::class.java.name}: ${it.message} | cause: ${it.cause}（按频道接口仍可用）")
+                onDone("节目单更新失败：${it.message ?: "下载出错"}，请检查网络或换个节目单地址")
             }
         }
     }
@@ -656,6 +700,9 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     fun saveEpgSources(list: List<SourceEntry>) {
         _epgSources.value = list
         viewModelScope.launch { store.saveEpgSources(list) }
+        // 切源就把旧节目单缓存清掉，不然下载失败时还显示旧源的数据，看着像没换源。
+        xmltvCache = emptyMap()
+        _epg.value = emptyMap()
         if (_epgUpdateOnChange.value) refreshXmltv { _status.value = it }
     }
 
