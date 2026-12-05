@@ -31,9 +31,20 @@ import java.util.zip.GZIPInputStream
 class EpgRepository(private val context: Context) {
 
     private val http = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS) // 手机网下连节目单服务器常要 15 秒以上
-        .readTimeout(30, TimeUnit.SECONDS) // 当年一条 curl 挂起 4 分钟的教训：必须有上限
+        .connectTimeout(60, TimeUnit.SECONDS) // 手机网下连节目单服务器常要 15 秒以上，GitHub 直连更慢
+        .readTimeout(60, TimeUnit.SECONDS) // 当年一条 curl 挂起 4 分钟的教训：必须有上限
         .build()
+
+    /** GitHub 原始文件在国内直连很慢，自动走 gh-proxy 国内加速；已经是加速地址的不动。 */
+    fun accelerateGithub(url: String): String {
+        if (url.contains("gh-proxy.com") || url.contains("ghproxy") || url.contains("cdn.jsdelivr.net")) return url
+        return when {
+            url.startsWith("https://raw.githubusercontent.com/") -> "https://gh-proxy.com/$url"
+            url.startsWith("http://raw.githubusercontent.com/") -> "https://gh-proxy.com/$url"
+            url.startsWith("https://github.com/") && url.contains("/raw/") -> "https://gh-proxy.com/$url"
+            else -> url
+        }
+    }
 
     /** 内存缓存：频道键 -> 日期(yyyy-MM-dd) -> 节目列表。 */
     private val cache = mutableMapOf<String, MutableMap<String, List<Programme>>>()
@@ -58,7 +69,8 @@ class EpgRepository(private val context: Context) {
 
     /** 下载并解析一个 XMLTV 文件（.xml 或 .xml.gz），返回频道键 -> 节目列表。 */
     fun loadXmltv(url: String): Result<Map<String, List<Programme>>> = runCatching {
-        val req = Request.Builder().url(url).header("User-Agent", "IPTV-TV/1.0").build()
+        val fetchUrl = accelerateGithub(url)
+        val req = Request.Builder().url(fetchUrl).header("User-Agent", "IPTV-TV/1.0").build()
         http.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) error("EPG 下载失败：HTTP ${resp.code}")
             val body = resp.body?.bytes() ?: error("EPG 内容为空")
