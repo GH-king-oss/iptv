@@ -93,6 +93,13 @@ class PlayerController(
 
     var autoReconnect: Boolean = true
 
+    /** 防崩溃：引擎的播/停调用出异常不闪退，走统一报错/重连（异常流、坏地址都一样）。 */
+    private inline fun safeEngine(block: PlayerEngine.() -> Unit) {
+        runCatching { engine?.block() }.onFailure { e ->
+            onEngineError("播放器调用失败：${e::class.java.simpleName}: ${e.message}")
+        }
+    }
+
     /** 建引擎并立刻建好画面 View（还没贴上窗口也行）；贴上窗口时画面再接管。 */
     private fun ensureEngine() {
         if (engine == null) {
@@ -111,7 +118,7 @@ class PlayerController(
     fun switchEngine(kind: EngineKind) {
         if (kind == currentKind && engine != null) return
         val url = currentUrl
-        engine?.release()
+        runCatching { engine?.release() }
         engine = null
         cachedView = null
         currentKind = kind
@@ -120,19 +127,23 @@ class PlayerController(
     }
 
     fun play(url: String) {
+        // 同一个地址正在播/正在加载：别重复加载（按下即连时按下和松手会各调一次）。
+        if (url == currentUrl && _state.value != PlayerState.IDLE && _state.value != PlayerState.ERROR) {
+            return
+        }
         ensureEngine()
         reconnectJob?.cancel()
         reconnectTries = 0
         _lastError.value = null
         currentUrl = url
         _state.value = PlayerState.LOADING
-        engine?.load(url)
-        engine?.play()
+        safeEngine { load(url) }
+        safeEngine { play() }
         startInfoTicker()
     }
 
     fun pause() {
-        engine?.pause()
+        safeEngine { pause() }
         paused = true
         _state.value = PlayerState.IDLE
     }
@@ -149,7 +160,8 @@ class PlayerController(
     }
 
     fun setAspect(mode: AspectMode) {
-        engine?.setAspect(mode)
+        // 比例切失败不影响播：吞掉异常，不走重连。
+        runCatching { engine?.setAspect(mode) }
     }
 
     fun onPlaying() {
@@ -180,7 +192,10 @@ class PlayerController(
         _state.value = PlayerState.BUFFERING
         reconnectJob = scope.launch {
             delay(waitMs)
-            currentUrl?.let { engine?.load(it); engine?.play() }
+            currentUrl?.let { url ->
+                safeEngine { load(url) }
+                safeEngine { play() }
+            }
         }
     }
 
@@ -188,7 +203,8 @@ class PlayerController(
         infoJob?.cancel()
         infoJob = scope.launch {
             while (true) {
-                _info.value = engine?.streamInfo()
+                // 读信息失败（引擎刚销毁等）就当没信息，别让轮询协程崩掉。
+                _info.value = runCatching { engine?.streamInfo() }.getOrNull()
                 delay(1_000)
             }
         }
@@ -197,7 +213,7 @@ class PlayerController(
     fun release() {
         reconnectJob?.cancel()
         infoJob?.cancel()
-        engine?.release()
+        runCatching { engine?.release() }
         engine = null
         cachedView = null
     }
