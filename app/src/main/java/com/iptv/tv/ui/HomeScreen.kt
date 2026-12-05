@@ -4,6 +4,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,6 +40,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.flow.collect
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.tv.material3.Text
@@ -149,6 +152,10 @@ fun HomeScreen(vm: IptvViewModel) {
                                         vm.switchChannel(channel)
                                         vm.closeMenu()
                                     },
+                                    // 按下即连：手指按到频道上就开始加载，松手进播放页时数据已经在路上。
+                                    // 只开始加载、不关菜单；松手确认时 onSelect 再关菜单。
+                                    // 滚动时按下去也会触发一次加载（菜单不关），只浪费一次后台加载，不会乱切台。
+                                    onPressChannel = { vm.switchChannel(channel) },
                                     onToggleFavorite = { vm.toggleFavorite(channel) },
                                     onOpenProgramme = { vm.openProgramme(channel) },
                                 )
@@ -248,12 +255,23 @@ private fun ChannelRow(
     nowTitle: String?,
     progress: Float,
     onSelect: () -> Unit,
+    onPressChannel: (Channel) -> Unit,
     onToggleFavorite: () -> Unit,
     onOpenProgramme: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
     var downAt by remember { mutableStateOf(0L) }
     val focusRequester = remember { FocusRequester() }
+    // 按下即连：用 clickable 自带的 InteractionSource 拿按下事件，和点击、遥控 OK 共用一套，
+    // 不会和 clickable 抢手势；按下就开始加载，松手时 onSelect 只关菜单（重复加载会被拦下）。
+    val interactionSource = remember { MutableInteractionSource() }
+    LaunchedEffect(interactionSource) {
+        interactionSource.interactions.collect { interaction ->
+            if (interaction is PressInteraction.Press) {
+                onPressChannel(channel)
+            }
+        }
+    }
     LaunchedEffect(isCurrent) {
         if (isCurrent) focusRequester.requestFocus()
     }
@@ -284,7 +302,7 @@ private fun ChannelRow(
                     else -> false
                 }
             }
-            .clickable { onSelect() }
+            .clickable(interactionSource = interactionSource, indication = null) { onSelect() }
             .dSlashFocus(focused)
             .background(
                 if (isCurrent) Color.White.copy(alpha = 0.16f) else Color.Transparent,
