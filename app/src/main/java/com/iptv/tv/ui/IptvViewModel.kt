@@ -369,9 +369,45 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         if (list.isNotEmpty()) switchChannel(list[(idx - 1 + list.size) % list.size])
     }
 
+    /** 手动切线路：点一下切下一条，到头了回到第 1 条，循环切。
+     * 用 ViewModel 自己的 _currentLine 算下一条（不靠界面传来的值，快速连点也不会算错）。 */
+    fun cycleLine() {
+        val ch = _current.value ?: return
+        if (ch.urls.size <= 1) return
+        errorLineStart = -1
+        val next = (_currentLine.value + 1) % ch.urls.size
+        switchChannel(ch, next)
+    }
+
     fun switchLine(line: Int) {
         val ch = _current.value ?: return
+        // 手动切线路：用户接手了，清空自动试线路的起点。
+        errorLineStart = -1
         if (line in ch.urls.indices && line != _currentLine.value) switchChannel(ch, line)
+    }
+
+    /**
+     * 播不了自动试下一条线路：从当前线路的下一条开始，试完一圈还没成返回 false。
+     * 由 MainActivity 在播放器进入 ERROR 时调；同一引擎上所有线路都试过才返回 false，
+     * 之后再由 MainActivity 决定换引擎（Media3→mpv）还是停在报错。
+     */
+    private var errorLineStart = -1
+    fun tryNextLineOnError(): Boolean {
+        val ch = _current.value ?: return false
+        if (ch.urls.size <= 1) return false
+        if (errorLineStart == -1) errorLineStart = _currentLine.value
+        val next = (_currentLine.value + 1) % ch.urls.size
+        if (next == errorLineStart) {
+            errorLineStart = -1
+            return false
+        }
+        switchChannel(ch, next)
+        return true
+    }
+
+    /** 有一条线路播出来了，清空“试线路”的起点，下次出错重新从当前线路开始试。 */
+    fun onLinePlaying() {
+        errorLineStart = -1
     }
 
     fun toggleFavorite(channel: Channel) {
@@ -591,6 +627,8 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { store.setEngine(engine) }
         // 切到 mpv 就立标记；切回 Media3 就清掉。崩了没机会清，下次启动就知道回退。
         setMpvCrashMarker(engine == Engine.MPV)
+        // 换引擎后在新引擎上从头试线路。
+        errorLineStart = -1
         _engine.value = engine
         onEngineChange?.invoke(engine)
     }
