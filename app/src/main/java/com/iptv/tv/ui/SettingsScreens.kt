@@ -7,7 +7,10 @@ import android.os.Build
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,8 +22,11 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
@@ -32,7 +38,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -151,29 +159,55 @@ private fun ToggleRow(name: String, desc: String, on: Boolean, onToggle: () -> U
             Text(text = name, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
             Text(text = desc, color = IptvColors.Muted, fontSize = 16.sp)
         }
+        PremiumSwitch(on = on, onToggle = onToggle)
+    }
+}
+
+/**
+ * 高档开关：磨砂轨道 + 打开时青色渐变 + 白色圆滑块（弹簧动画）。
+ * 不放“开/关”字，颜色和滑块位置就是状态。
+ */
+@Composable
+private fun PremiumSwitch(on: Boolean, onToggle: () -> Unit) {
+    // 滑块位置：关在左（4dp），开在右（32dp），弹簧动画滑过去。
+    val thumbX by animateDpAsState(
+        targetValue = if (on) 32.dp else 4.dp,
+        animationSpec = spring(dampingRatio = 0.7f, stiffness = 500f),
+        label = "switchThumb",
+    )
+    Box(
+        Modifier
+            .width(62.dp)
+            .height(34.dp)
+            .clip(RoundedCornerShape(17.dp))
+            .background(
+                if (on) {
+                    Brush.horizontalGradient(
+                        listOf(Color(0xFF22D3EE), Color(0xFF06B6D4)),
+                    )
+                } else {
+                    Brush.linearGradient(
+                        listOf(
+                            Color.White.copy(alpha = 0.14f),
+                            Color.White.copy(alpha = 0.14f),
+                        ),
+                    )
+                },
+            )
+            .border(
+                1.dp,
+                if (on) Color(0xFF22D3EE).copy(alpha = 0.55f) else Color.White.copy(alpha = 0.22f),
+                RoundedCornerShape(17.dp),
+            )
+            .clickable { onToggle() },
+    ) {
         Box(
             Modifier
-                .width(96.dp)
-                .height(40.dp)
-                .background(
-                    if (on) IptvColors.Cyan else Color.White.copy(alpha = 0.25f),
-                    RoundedCornerShape(20.dp),
-                ),
-            contentAlignment = if (on) Alignment.CenterEnd else Alignment.CenterStart,
-        ) {
-            Box(
-                Modifier
-                    .padding(4.dp)
-                    .background(Color.White, RoundedCornerShape(16.dp))
-                    .padding(horizontal = 10.dp, vertical = 2.dp)
-            ) {
-                Text(
-                    text = if (on) "开" else "关",
-                    color = if (on) IptvColors.Cyan else IptvColors.Muted,
-                    fontSize = 15.sp,
-                )
-            }
-        }
+                .offset(x = thumbX, y = 4.dp)
+                .size(26.dp)
+                .shadow(4.dp, CircleShape)
+                .background(Color.White, CircleShape),
+        )
     }
 }
 
