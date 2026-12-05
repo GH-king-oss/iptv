@@ -406,7 +406,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         _infoBarVisible.value = true
         infoJob?.cancel()
         infoJob = viewModelScope.launch {
-            delay(5_000)
+            delay(10_000)
             _infoBarVisible.value = false
         }
     }
