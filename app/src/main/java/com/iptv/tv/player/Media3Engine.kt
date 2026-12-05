@@ -13,12 +13,16 @@ import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.iptv.tv.data.AspectMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -47,13 +51,19 @@ class Media3Engine(context: Context) : PlayerEngine {
             .setUserAgent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
             .setTransferListener(bandwidthMeter),
     )
+    // 没有 IDR 的直播流：允许从非 IDR 的 I 帧起播（带参数集的 I 帧），
+    // 开放 GOP 的前导帧由渲染器丢掉，不花屏、不黑屏；有 IDR 的源不受影响。
+    private val extractorsFactory = DefaultExtractorsFactory()
+        .setTsExtractorFlags(DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES)
     private val player: ExoPlayer = ExoPlayer.Builder(context)
-        .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+        .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory))
         .setBandwidthMeter(bandwidthMeter)
         // 起播快：只等 0.5 秒缓冲就上屏（默认 2.5 秒），之后再慢慢攒到 10 秒。
         .setLoadControl(
             DefaultLoadControl.Builder()
                 .setBufferDurationsMs(10_000, 30_000, 500, 1_000)
+                // 异常流缓冲硬上限 32MB：再高的码率也涨不上去，内存不会被拖垮。
+                .setTargetBufferBytes(32 * 1024 * 1024)
                 .build(),
         )
         .build()
@@ -62,7 +72,7 @@ class Media3Engine(context: Context) : PlayerEngine {
     private var onError: ((String) -> Unit)? = null
     private var lastVideoSize: VideoSize? = null
     private var aspect: AspectMode = AspectMode.AUTO
-    private val scope = CoroutineScope(Dispatchers.Main)
+    private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var speedJob: Job? = null
     private var currentSpeed = 1.0f
 
@@ -95,11 +105,17 @@ class Media3Engine(context: Context) : PlayerEngine {
 
     override fun load(url: String) {
         // 换台先回到正常速度，再重新按缓冲情况调。
+        // 防崩溃：播放器调用抛异常不闪退，走统一报错/重连。
         currentSpeed = 1.0f
-        player.setPlaybackParameters(PlaybackParameters(1.0f, 1.0f))
-        player.setMediaItem(MediaItem.fromUri(url))
-        player.prepare()
-        player.play()
+        runCatching {
+            player.setPlaybackParameters(PlaybackParameters(1.0f, 1.0f))
+            player.setMediaItem(MediaItem.fromUri(url))
+            player.prepare()
+            player.play()
+        }.onFailure { e ->
+            onError?.invoke("播放器调用失败：${e::class.java.simpleName}: ${e.message}")
+            return
+        }
         startSpeedWatch()
     }
 
@@ -109,32 +125,38 @@ class Media3Engine(context: Context) : PlayerEngine {
         speedJob = scope.launch {
             while (true) {
                 delay(500)
-                if (!player.playWhenReady || player.playbackState != Player.STATE_READY) continue
+                // 播放器释放后读状态会抛异常：直接结束循环，不让协程崩掉。
+                val ready = runCatching {
+                    player.playWhenReady && player.playbackState == Player.STATE_READY
+                }.getOrElse { break }
+                if (!ready) continue
                 // 缓冲时长 = 已缓冲到的位置 - 当前播放位置（都是毫秒）；
                 // 还没缓冲到东西时 bufferedPosition 是 TIME_UNSET，按 0 算。
-                val bufferedMs = if (player.bufferedPosition == C.TIME_UNSET) 0L
+                val bufferedMs = runCatching {
+                    if (player.bufferedPosition == C.TIME_UNSET) 0L
                     else (player.bufferedPosition - player.currentPosition).coerceAtLeast(0L)
+                }.getOrElse { break }
                 if (bufferedMs < 2_000 && currentSpeed == 1.0f) {
                     currentSpeed = 0.92f
-                    player.setPlaybackParameters(PlaybackParameters(0.92f, 1.0f))
+                    runCatching { player.setPlaybackParameters(PlaybackParameters(0.92f, 1.0f)) }
                 } else if (bufferedMs > 5_000 && currentSpeed == 0.92f) {
                     currentSpeed = 1.0f
-                    player.setPlaybackParameters(PlaybackParameters(1.0f, 1.0f))
+                    runCatching { player.setPlaybackParameters(PlaybackParameters(1.0f, 1.0f)) }
                 }
             }
         }
     }
 
     override fun play() {
-        player.play()
+        runCatching { player.play() }
     }
 
     override fun pause() {
-        player.pause()
+        runCatching { player.pause() }
     }
 
     override fun seekTo(positionMs: Long) {
-        player.seekTo(positionMs)
+        runCatching { player.seekTo(positionMs) }
     }
 
     override fun setAspect(mode: AspectMode) {
@@ -193,8 +215,10 @@ class Media3Engine(context: Context) : PlayerEngine {
 
     override fun release() {
         speedJob?.cancel()
-        player.removeListener(listener)
-        player.release()
+        runCatching { player.removeListener(listener) }
+        runCatching { player.release() }
+        // 引擎丢弃后协程也一并取消，不留后台任务（连换 90 次也不涨）。
+        scope.cancel()
     }
 
     override fun setOnError(onError: (String) -> Unit) {
