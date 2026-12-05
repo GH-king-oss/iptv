@@ -97,9 +97,9 @@ private fun Chip(label: String) {
     Box(
         Modifier
             .background(Color.White.copy(alpha = 0.16f), RoundedCornerShape(8.dp))
-            .padding(horizontal = 10.dp, vertical = 4.dp)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
     ) {
-        Text(text = label, color = Color.White, fontSize = 15.sp)
+        Text(text = label, color = Color.White, fontSize = 20.sp)
     }
 }
 
@@ -122,10 +122,10 @@ private fun ControlButton(
             if (focused.value) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.10f),
             RoundedCornerShape(12.dp),
         )
-        .padding(horizontal = 18.dp, vertical = 10.dp)
+        .padding(horizontal = 20.dp, vertical = 12.dp)
     val mod2 = if (focusRequester != null) mod.focusRequester(focusRequester) else mod
     Box(mod2, contentAlignment = Alignment.Center) {
-        Text(text = label, color = Color.White, fontSize = 17.sp)
+        Text(text = label, color = Color.White, fontSize = 22.sp)
     }
 }
 
@@ -188,7 +188,7 @@ fun InfoBar(
                     Text(
                         text = now?.title ?: channel.name,
                         color = Color.White,
-                        fontSize = 36.sp,
+                        fontSize = 40.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -202,7 +202,7 @@ fun InfoBar(
                             Text(
                                 text = "${fmtHhMm(now.startMillis)} – ${fmtHhMm(now.endMillis)}",
                                 color = Color.White,
-                                fontSize = 22.sp,
+                                fontSize = 24.sp,
                             )
                             ProgrammeProgress(now.progressAt(nowMillis), Modifier.width(120.dp))
                             Text(
@@ -215,7 +215,7 @@ fun InfoBar(
                         Text(
                             text = (if (showChannelNumbers) "${channel.number} " else "") + channel.name,
                             color = Color.White,
-                            fontSize = 22.sp,
+                            fontSize = 24.sp,
                         )
                         info?.quality?.let { Chip(it) }
                         info?.fps?.let { Chip("${it.toInt()} FPS") }
@@ -227,7 +227,7 @@ fun InfoBar(
                         Text(
                             text = "${fmtHhMm(next.startMillis)}–${fmtHhMm(next.endMillis)}  ${next.title}",
                             color = IptvColors.Muted,
-                            fontSize = 20.sp,
+                            fontSize = 22.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
