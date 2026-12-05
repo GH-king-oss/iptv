@@ -137,6 +137,7 @@ class MainActivity : ComponentActivity() {
                                 info = info,
                                 playerState = playerState,
                                 lastError = lastError,
+                                engine = engine,
                                 nowMillis = nowMillis,
                                 epg = epgMap[current?.id].orEmpty(),
                                 stripFocusRequester = stripFocusRequester,
