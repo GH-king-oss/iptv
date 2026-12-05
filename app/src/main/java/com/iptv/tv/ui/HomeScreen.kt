@@ -72,6 +72,7 @@ fun HomeScreen(vm: IptvViewModel) {
     val nowMillis by vm.nowMillis.collectAsState()
     val epgMap by vm.epg.collectAsState()
     val allChannels by vm.channels.collectAsState()
+    val showChannelNumbers by vm.showChannelNumbers.collectAsState()
 
     val channels = remember(selectedGroup, allChannels, favorites) {
         vm.channelsInGroup(selectedGroup)
@@ -114,6 +115,7 @@ fun HomeScreen(vm: IptvViewModel) {
                                 selected = group == selectedGroup,
                                 count = if (group == "我的收藏") favorites.size
                                 else vm.channelsInGroup(group).size,
+                                showChannelNumbers = showChannelNumbers,
                                 onSelect = { vm.selectGroup(group) },
                             )
                         }
@@ -140,6 +142,7 @@ fun HomeScreen(vm: IptvViewModel) {
                                     logo = vm.logoFor(channel),
                                     isCurrent = channel.id == current?.id,
                                     isFavorite = channel.id in favorites,
+                                    showChannelNumbers = showChannelNumbers,
                                     nowTitle = epgMap[channel.id]
                                         ?.firstOrNull { nowMillis in it.startMillis until it.endMillis }
                                         ?.title,
@@ -190,6 +193,7 @@ private fun CategoryRow(
     name: String,
     selected: Boolean,
     count: Int,
+    showChannelNumbers: Boolean,
     onSelect: () -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -216,13 +220,13 @@ private fun CategoryRow(
             Text(
                 text = if (name == "我的收藏") "★ $name" else name,
                 color = Color.White,
-                fontSize = 22.sp,
+                fontSize = 26.sp,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            Text(text = "$count", color = IptvColors.Muted, fontSize = 16.sp)
+            if (showChannelNumbers) Text(text = "$count", color = IptvColors.Muted, fontSize = 18.sp)
         }
     }
 }
@@ -233,6 +237,7 @@ private fun ChannelRow(
     logo: String?,
     isCurrent: Boolean,
     isFavorite: Boolean,
+    showChannelNumbers: Boolean,
     nowTitle: String?,
     progress: Float,
     onSelect: () -> Unit,
@@ -293,43 +298,47 @@ private fun ChannelRow(
     ) {
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "${channel.number}",
-                    color = IptvColors.Cyan,
-                    fontSize = 18.sp,
-                    modifier = Modifier.width(52.dp),
-                )
+                if (showChannelNumbers) {
+                    Text(
+                        text = "${channel.number}",
+                        color = IptvColors.Cyan,
+                        fontSize = 21.sp,
+                        modifier = Modifier.width(52.dp),
+                    )
+                }
                 ChannelLogo(logo, channel.name, 40)
                 Spacer(Modifier.width(10.dp))
                 Text(
                     text = (if (isFavorite) "★ " else "") + channel.name,
                     color = Color.White,
-                    fontSize = 21.sp,
+                    fontSize = 25.sp,
                     fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
                 if (channel.urls.size > 1) {
-                    Text(text = "${channel.urls.size} 线路", color = IptvColors.Dim, fontSize = 14.sp)
+                    Text(text = "${channel.urls.size} 线路", color = IptvColors.Dim, fontSize = 16.sp)
                 }
             }
             if (nowTitle != null) {
                 Spacer(Modifier.height(6.dp))
+                // 节目名和进度条缩进到台标下面：有序号时 62dp（序号 52 + 间距 10），没序号时 10dp。
+                val progIndent = if (showChannelNumbers) 62.dp else 10.dp
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = nowTitle,
                         color = IptvColors.Muted,
-                        fontSize = 15.sp,
+                        fontSize = 18.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .weight(1f)
-                            .padding(start = 62.dp),
+                            .padding(start = progIndent),
                     )
                 }
                 Spacer(Modifier.height(4.dp))
-                ProgrammeProgress(progress, Modifier.fillMaxWidth().padding(start = 62.dp))
+                ProgrammeProgress(progress, Modifier.fillMaxWidth().padding(start = progIndent))
             }
         }
     }
