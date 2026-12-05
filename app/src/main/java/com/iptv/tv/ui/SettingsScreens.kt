@@ -225,7 +225,7 @@ private fun formatSize(bytes: Long): String = when {
 /** 4. 设置页：左栏分类 + 右侧面板（与定稿图一致）。 */
 @Composable
 fun SettingsScreen(vm: IptvViewModel) {
-    val categories = listOf("播放设置", "频道管理", "直播源管理", "EPG 管理", "清除缓存", "关于本机")
+    val categories = listOf("播放设置", "台标管理", "直播源&节目源管理", "EPG 管理", "清除缓存", "关于本机")
     var selected by remember { mutableStateOf("播放设置") }
     val context = LocalContext.current
     val nowMillis by vm.nowMillis.collectAsState()
@@ -265,7 +265,7 @@ fun SettingsScreen(vm: IptvViewModel) {
                                 }
                                 .clickable {
                                     selected = cat
-                                    if (cat == "直播源管理") vm.goTo(Screen.SOURCES)
+                                    if (cat == "直播源&节目源管理") vm.goTo(Screen.SOURCES)
                                     if (cat == "EPG 管理") vm.goTo(Screen.EPG_SETTINGS)
                                 }
                                 .dSlashFocus(focused)
@@ -300,7 +300,7 @@ fun SettingsScreen(vm: IptvViewModel) {
                 ) {
                     when (selected) {
                         "播放设置" -> PlaybackSettingsPanel(vm)
-                        "频道管理" -> ChannelManagePanel(vm)
+                        "台标管理" -> ChannelManagePanel(vm)
                         "清除缓存" -> {
                             val size = remember { cacheSize(context.cacheDir) }
                             Text(text = "清除缓存", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
@@ -425,7 +425,7 @@ private fun ChannelManagePanel(vm: IptvViewModel) {
     val logoSource by vm.logoSource.collectAsState()
     val favChannels = channels.filter { it.id in favorites }
     val status by vm.status.collectAsState()
-    Text(text = "频道管理", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+    Text(text = "台标管理", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
     Spacer(Modifier.height(8.dp))
     Text(text = "在频道列表长按可以收藏 / 取消收藏；收藏的台置顶在“我的收藏”", color = IptvColors.Muted, fontSize = 17.sp)
     Spacer(Modifier.height(16.dp))
