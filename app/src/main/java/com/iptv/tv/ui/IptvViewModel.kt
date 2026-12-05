@@ -167,6 +167,11 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     val showLogo: StateFlow<Boolean> = _showLogo.asStateFlow()
     fun setShowLogo(v: Boolean) = viewModelScope.launch { store.setShowLogo(v) }
 
+    /** 主菜单背景遮罩强度（百分比）：默认 70（亮客厅），夜间 45–55。 */
+    private val _maskStrength = MutableStateFlow(70)
+    val maskStrength: StateFlow<Int> = _maskStrength.asStateFlow()
+    fun setMaskStrength(v: Int) = viewModelScope.launch { store.setMaskStrength(v) }
+
     /** 台标来源：folder = APK 里 assets/logos 文件夹（默认），source = 直播源自带 tvg-logo。 */
     private val _logoSource = MutableStateFlow("folder")
     val logoSource: StateFlow<String> = _logoSource.asStateFlow()
@@ -301,6 +306,9 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             store.showLogo.collect { _showLogo.value = it }
+        }
+        viewModelScope.launch {
+            store.maskStrength.collect { _maskStrength.value = it }
         }
         viewModelScope.launch {
             store.logoSource.collect { _logoSource.value = it }
