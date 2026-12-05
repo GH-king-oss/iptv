@@ -188,7 +188,7 @@ fun InfoBar(
                     Text(
                         text = now?.title ?: channel.name,
                         color = Color.White,
-                        fontSize = 30.sp,
+                        fontSize = 36.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -202,19 +202,20 @@ fun InfoBar(
                             Text(
                                 text = "${fmtHhMm(now.startMillis)} – ${fmtHhMm(now.endMillis)}",
                                 color = Color.White,
-                                fontSize = 19.sp,
+                                fontSize = 22.sp,
                             )
                             ProgrammeProgress(now.progressAt(nowMillis), Modifier.width(120.dp))
                             Text(
                                 text = "${((now.endMillis - nowMillis) / 60000).coerceAtLeast(0)} 分钟",
                                 color = Color.White,
-                                fontSize = 25.sp,
+                                fontSize = 26.sp,
+                                fontWeight = FontWeight.Bold,
                             )
                         }
                         Text(
                             text = (if (showChannelNumbers) "${channel.number} " else "") + channel.name,
                             color = Color.White,
-                            fontSize = 19.sp,
+                            fontSize = 22.sp,
                         )
                         info?.quality?.let { Chip(it) }
                         info?.fps?.let { Chip("${it.toInt()} FPS") }
@@ -226,7 +227,7 @@ fun InfoBar(
                         Text(
                             text = "${fmtHhMm(next.startMillis)}–${fmtHhMm(next.endMillis)}  ${next.title}",
                             color = IptvColors.Muted,
-                            fontSize = 18.sp,
+                            fontSize = 20.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
