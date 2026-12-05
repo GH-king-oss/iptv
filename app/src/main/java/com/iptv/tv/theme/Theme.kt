@@ -98,15 +98,16 @@ val cardEnter = fadeIn(animationSpec = tween(250)) +
 /** 卡片/页面退场：淡出。 */
 val cardExit = fadeOut(animationSpec = tween(180))
 
-/** 菜单后的暗角：视频在后面继续播，左侧菜单区压暗一点保证白字可读。 */
+/** 菜单后的暗角：视频在后面继续播，左侧菜单区压暗一点保证白字可读。
+ * alpha = 遮罩强度（0–1），默认 0.70（亮客厅），夜间 0.45–0.55。 */
 @Composable
-fun MenuScrim() {
+fun MenuScrim(alpha: Float = 0.70f) {
     Box(
         Modifier
             .fillMaxSize()
             .background(
                 Brush.horizontalGradient(
-                    listOf(Color.Black.copy(alpha = 0.45f), Color.Transparent),
+                    listOf(Color.Black.copy(alpha = alpha), Color.Transparent),
                     endX = 900f,
                 )
             )
