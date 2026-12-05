@@ -69,10 +69,13 @@ fun ProgrammeProgress(progress: Float, modifier: Modifier = Modifier) {
 @Composable
 fun ChannelLogo(logo: String?, name: String) {
     if (!logo.isNullOrBlank()) {
+        // 统一尺寸：不管原图多大，都按 300×180（5:3）的比例显示在 110×66dp 的框里，
+        // ContentScale.Fit 保证不变形；原图太大/太小都不会再忽大忽小。
         AsyncImage(
             model = logo,
             contentDescription = name,
             contentScale = ContentScale.Fit,
+            modifier = Modifier.size(110.dp, 66.dp),
         )
     } else {
         Box(
