@@ -31,7 +31,7 @@ import java.util.zip.GZIPInputStream
 class EpgRepository(private val context: Context) {
 
     private val http = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(30, TimeUnit.SECONDS) // 手机网下连节目单服务器常要 15 秒以上
         .readTimeout(30, TimeUnit.SECONDS) // 当年一条 curl 挂起 4 分钟的教训：必须有上限
         .build()
 
