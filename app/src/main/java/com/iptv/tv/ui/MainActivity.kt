@@ -95,13 +95,18 @@ class MainActivity : ComponentActivity() {
             val epgMap by vm.epg.collectAsState()
             val currentLine by vm.currentLine.collectAsState()
 
-            // Media3 连错 5 次还播不了，自动换 mpv 再试（mpv 对非标准流更宽容）；
-            // mpv 也失败就停在错误提示，不来回切换。
+            // 播出来了：清空“试线路”的起点。
+            // 播不了：先自动试下一条线路（同引擎）；所有线路都试过，
+            // Media3 再换 mpv 试一圈；mpv 也全试过就停在错误提示，不来回切换。
             LaunchedEffect(playerState) {
-                if (playerState == com.iptv.tv.player.PlayerState.ERROR &&
-                    vm.engine.value == Engine.MEDIA3
-                ) {
-                    vm.setEngine(Engine.MPV)
+                when (playerState) {
+                    com.iptv.tv.player.PlayerState.PLAYING -> vm.onLinePlaying()
+                    com.iptv.tv.player.PlayerState.ERROR -> {
+                        if (!vm.tryNextLineOnError() && vm.engine.value == Engine.MEDIA3) {
+                            vm.setEngine(Engine.MPV)
+                        }
+                    }
+                    else -> {}
                 }
             }
 
@@ -138,14 +143,12 @@ class MainActivity : ComponentActivity() {
                                 playerState = playerState,
                                 lastError = lastError,
                                 engine = engine,
+                                currentLine = currentLine,
                                 nowMillis = nowMillis,
                                 epg = epgMap[current?.id].orEmpty(),
                                 stripFocusRequester = stripFocusRequester,
                                 onProgrammeList = { current?.let { vm.openProgramme(it) } },
-                                onCycleLine = {
-                                    val ch = current ?: return@InfoBar
-                                    vm.switchLine((currentLine + 1) % ch.urls.size)
-                                },
+                                onCycleLine = { vm.cycleLine() },
                                 onTogglePlay = { controller.togglePause() },
                                 onCycleAspect = {
                                     val next = when (vm.aspect.value) {
