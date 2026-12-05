@@ -1,7 +1,12 @@
 package com.iptv.tv.ui
 
 import android.app.Activity
+import android.content.Context
+import android.net.Uri
 import android.os.Build
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
@@ -23,6 +28,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,8 +41,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.documentfile.provider.DocumentFile
 import androidx.tv.material3.Text
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.iptv.tv.BuildConfig
 import com.iptv.tv.data.AspectMode
 import com.iptv.tv.data.Engine
@@ -50,7 +59,53 @@ import com.iptv.tv.theme.sheerPanel
 import com.iptv.tv.util.fmtClock
 import com.iptv.tv.util.fmtDateLabel
 import java.io.File
+import java.io.FileOutputStream
 import java.util.UUID
+
+/**
+ * 本地文件/文件夹选择器回来的文件处理（都在 IO 线程调）：
+ * 选中的文件/台标图拷一份到 App 自己的 filesDir 里，之后不依赖原文件、不用再要权限。
+ */
+private fun copyPlaylistFromUri(context: Context, uri: Uri): Pair<String, String>? {
+    return runCatching {
+        val name = context.contentResolver.query(
+            uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null,
+        )?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+            ?: "本地直播源.txt"
+        val lower = name.lowercase()
+        if (!(lower.endsWith(".txt") || lower.endsWith(".m3u") || lower.endsWith(".m3u8"))) return null
+        val dir = File(context.filesDir, "playlists").apply { mkdirs() }
+        val out = File(dir, name)
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            FileOutputStream(out).use { output -> input.copyTo(output) }
+        }
+        // 源名用文件名去掉扩展名
+        val displayName = name.substringBeforeLast(".").ifBlank { "本地直播源" }
+        displayName to out.absolutePath
+    }.getOrNull()
+}
+
+private fun copyLogosFromTree(context: Context, treeUri: Uri): Int {
+    return runCatching {
+        val dir = File(context.filesDir, "logos").apply { mkdirs() }
+        val root = DocumentFile.fromTreeUri(context, treeUri) ?: return 0
+        var count = 0
+        for (file in root.listFiles()) {
+            if (!file.isFile) continue
+            val name = file.name ?: continue
+            val lower = name.lowercase()
+            if (!(lower.endsWith(".png") || lower.endsWith(".jpg") ||
+                    lower.endsWith(".jpeg") || lower.endsWith(".webp"))
+            ) continue
+            val out = File(dir, name)
+            context.contentResolver.openInputStream(file.uri)?.use { input ->
+                FileOutputStream(out).use { output -> input.copyTo(output) }
+            }
+            count++
+        }
+        count
+    }.getOrDefault(0)
+}
 
 @Composable
 // 注意：onClick 必须放最后——Kotlin 的尾随 lambda 只认最后一个参数是函数，
@@ -350,6 +405,28 @@ private fun ChannelManagePanel(vm: IptvViewModel) {
     val logoDir by vm.logoDir.collectAsState()
     val favChannels = channels.filter { it.id in favorites }
     var logoInput by remember { mutableStateOf(logoDir ?: "") }
+    // 台标文件夹选择器：点开系统文件夹，一步一步挑，选好把里面的 png/jpg 拷到 App 自己目录。
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var logoPickMsg by remember { mutableStateOf<String?>(null) }
+    val logoFolderPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch(Dispatchers.IO) {
+            val count = copyLogosFromTree(context, uri)
+            withContext(Dispatchers.Main) {
+                if (count > 0) {
+                    val dir = File(context.filesDir, "logos").absolutePath
+                    vm.setLogoDir(dir)
+                    logoInput = dir
+                    logoPickMsg = "已复制 $count 张台标"
+                } else {
+                    logoPickMsg = "这个文件夹里没有 png/jpg 台标图"
+                }
+            }
+        }
+    }
     Text(text = "频道管理", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
     Spacer(Modifier.height(8.dp))
     Text(text = "在频道列表长按 OK 可以收藏 / 取消收藏；收藏的台置顶在“我的收藏”", color = IptvColors.Muted, fontSize = 17.sp)
@@ -367,7 +444,12 @@ private fun ChannelManagePanel(vm: IptvViewModel) {
         ) { inner ->
             if (logoInput.isEmpty()) Text("比如 /sdcard/logo", color = IptvColors.Dim, fontSize = 17.sp) else inner()
         }
+        RowButton("选择文件夹") { logoFolderPicker.launch(null) }
         RowButton("保存") { vm.setLogoDir(logoInput.trim()) }
+    }
+    logoPickMsg?.let {
+        Spacer(Modifier.height(8.dp))
+        Text(text = it, color = IptvColors.Muted, fontSize = 17.sp)
     }
     Spacer(Modifier.height(16.dp))
     if (favChannels.isEmpty()) {
@@ -395,6 +477,31 @@ fun SourcesScreen(vm: IptvViewModel) {
     val epgSources by vm.epgSources.collectAsState()
     var showAdd by remember { mutableStateOf(false) }
     val nowMillis by vm.nowMillis.collectAsState()
+    // 直播源本地文件选择器：点开系统文件，一步一步挑 TXT/M3U，选好拷到 App 自己目录当源。
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var pickMsg by remember { mutableStateOf<String?>(null) }
+    val playlistPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch(Dispatchers.IO) {
+            val result = copyPlaylistFromUri(context, uri)
+            withContext(Dispatchers.Main) {
+                if (result != null) {
+                    val (name, path) = result
+                    val entry = SourceEntry(
+                        UUID.randomUUID().toString(), name, path, SourceKind.PLAYLIST,
+                    )
+                    vm.savePlaylistSources(listOf(entry) + playlistSources)
+                    vm.loadPlaylist()
+                    pickMsg = "已添加本地直播源：$name"
+                } else {
+                    pickMsg = "只认 .txt / .m3u / .m3u8 直播源文件，换一个试试"
+                }
+            }
+        }
+    }
 
     Box(Modifier.fillMaxSize()) {
         MenuScrim()
@@ -418,8 +525,18 @@ fun SourcesScreen(vm: IptvViewModel) {
                 RowButton(if (tab == 0) "● 直播源" else "直播源") { tab = 0 }
                 RowButton(if (tab == 1) "● EPG 源" else "EPG 源") { tab = 1 }
                 Spacer(Modifier.weight(1f))
+                if (tab == 0) RowButton("选择本地文件") { playlistPicker.launch(arrayOf("*/*")) }
                 RowButton("＋  添加地址") { showAdd = true }
                 RowButton("更新全部") { vm.loadPlaylist() }
+            }
+            pickMsg?.let {
+                Text(
+                    text = it,
+                    color = IptvColors.Muted,
+                    fontSize = 17.sp,
+                    modifier = Modifier.padding(horizontal = 48.dp),
+                )
+                Spacer(Modifier.height(8.dp))
             }
             Spacer(Modifier.height(16.dp))
             val list = if (tab == 0) playlistSources else epgSources
