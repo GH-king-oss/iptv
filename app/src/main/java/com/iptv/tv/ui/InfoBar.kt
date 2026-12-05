@@ -14,10 +14,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import com.iptv.tv.player.PlayerState
 import com.iptv.tv.data.Engine
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,13 +65,24 @@ fun ProgrammeProgress(progress: Float, modifier: Modifier = Modifier) {
     }
 }
 
-/** 台标：M3U 自带 tvg-logo 直接用；没有就显示频道名首字。 */
+/** 编码简称：mpv 报的很啰嗦（H.264 / AVC / MPEG-4 AVC / MPEG-4 PART 10），只留第一段；avc 统一叫 H.264。 */
+private fun shortCodec(codec: String?): String? {
+    if (codec.isNullOrBlank()) return null
+    val first = codec.substringBefore(" / ").trim()
+    return when (first.lowercase()) {
+        "avc", "h264", "h.264" -> "H.264"
+        "hevc", "h265", "h.265" -> "H.265"
+        else -> first.uppercase()
+    }
+}
+
+/** 台标：M3U 自带 tvg-logo 直接用，整个图标完整显示（不裁成圆）；没有就显示频道名首字。 */
 @Composable
 fun ChannelLogo(logo: String?, name: String, sizeDp: Int = 56) {
     Box(
         Modifier
             .size(sizeDp.dp)
-            .clip(CircleShape)
+            .clip(RoundedCornerShape(10.dp))
             .background(Color.White.copy(alpha = 0.18f)),
         contentAlignment = Alignment.Center,
     ) {
@@ -81,8 +90,8 @@ fun ChannelLogo(logo: String?, name: String, sizeDp: Int = 56) {
             AsyncImage(
                 model = logo,
                 contentDescription = name,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize().padding(4.dp),
+                contentScale = ContentScale.Fit,
             )
         } else {
             Text(
@@ -143,7 +152,6 @@ fun InfoBar(
     channel: Channel?,
     logo: String?,
     info: StreamInfo?,
-    playerState: PlayerState,
     lastError: String?,
     engine: Engine,
     currentLine: Int,
@@ -164,9 +172,9 @@ fun InfoBar(
         Column(
             Modifier
                 .fillMaxWidth()
-                .padding(48.dp)
+                .padding(32.dp)
                 .sheerPanel(22)
-                .padding(28.dp)
+                .padding(20.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -181,7 +189,7 @@ fun InfoBar(
                 Text(
                     text = channel.name,
                     color = Color.White,
-                    fontSize = 32.sp,
+                    fontSize = 36.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -190,23 +198,13 @@ fun InfoBar(
                 // 时钟只在信息条打开时显示
                 Text(text = fmtClock(nowMillis), color = Color.White, fontSize = 26.sp)
             }
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                // 播放状态常驻显示：卡在哪一步一眼能看到（加载中 / 缓冲中 / 播放中 / 错误）。
-                Chip(
-                    when (playerState) {
-                        PlayerState.IDLE -> "空闲"
-                        PlayerState.LOADING -> "加载中"
-                        PlayerState.PLAYING -> "播放中"
-                        PlayerState.BUFFERING -> "缓冲中"
-                        PlayerState.ERROR -> "错误"
-                    },
-                )
                 info?.quality?.let { Chip(it) }
                 info?.audio?.let { Chip(it) }
                 info?.bitrateKbps?.let { Chip("${it / 1000.0} Mbps") }
                 info?.fps?.let { Chip("${it.toInt()} FPS") }
-                info?.videoCodec?.let { Chip(it.uppercase()) }
+                shortCodec(info?.videoCodec)?.let { Chip(it) }
                 info?.engineName?.let { Chip(it) }
                 if (channel.urls.size > 1) Chip("线路 ${currentLine + 1}/${channel.urls.size}")
             }
@@ -222,12 +220,12 @@ fun InfoBar(
                 )
             }
             if (now != null) {
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(12.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = now.title,
                         color = Color.White,
-                        fontSize = 20.sp,
+                        fontSize = 22.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
@@ -251,7 +249,7 @@ fun InfoBar(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 ControlButton("节目单", onProgrammeList, stripFocusRequester)
                 ControlButton("线路", onCycleLine)
