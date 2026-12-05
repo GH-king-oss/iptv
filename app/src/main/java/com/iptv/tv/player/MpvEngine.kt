@@ -189,7 +189,13 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         // 读属性失败（mpv 刚销毁等）就当没信息，别崩。
         val w = runCatching { mpv.getPropertyString("video-params/w")?.toIntOrNull() }.getOrNull() ?: 0
         val h = runCatching { mpv.getPropertyString("video-params/h")?.toIntOrNull() }.getOrNull() ?: 0
-        val fps = runCatching { mpv.getPropertyString("video-params/fps")?.toDoubleOrNull()?.toFloat() }.getOrNull()
+        // 帧率：video-params/fps 读不到就换 container-fps / estimated-vf-fps 再试，
+        // 保证播着就有 25/30/60 FPS 显示，不是一直空着。
+        val fps = listOf("video-params/fps", "container-fps", "estimated-vf-fps")
+            .firstNotNullOfOrNull { prop ->
+                runCatching { mpv.getPropertyString(prop)?.toDoubleOrNull()?.toFloat() }
+                    .getOrNull()?.takeIf { it > 0 }
+            }
         val channels = runCatching { mpv.getPropertyString("audio-params/channel-count")?.toIntOrNull() }.getOrNull() ?: 0
         val bitrate = runCatching { mpv.getPropertyString("video-bitrate")?.toLongOrNull()?.div(1000) }.getOrNull()
         val videoCodec = runCatching { mpv.getPropertyString("video-codec") }.getOrNull()
