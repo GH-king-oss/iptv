@@ -23,6 +23,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -38,7 +39,6 @@ import com.iptv.tv.player.StreamInfo
 import com.iptv.tv.theme.IptvColors
 import com.iptv.tv.theme.dSlashFocus
 import com.iptv.tv.theme.sheerPanel
-import com.iptv.tv.util.fmtClock
 import com.iptv.tv.util.fmtHhMm
 
 /** 节目进度条：正在播的按已播时间算，还没开始的是空的。 */
@@ -65,35 +65,21 @@ fun ProgrammeProgress(progress: Float, modifier: Modifier = Modifier) {
     }
 }
 
-/** 编码简称：mpv 报的很啰嗦（H.264 / AVC / MPEG-4 AVC / MPEG-4 PART 10），只留第一段；avc 统一叫 H.264。 */
-private fun shortCodec(codec: String?): String? {
-    if (codec.isNullOrBlank()) return null
-    val first = codec.substringBefore(" / ").trim()
-    return when (first.lowercase()) {
-        "avc", "h264", "h.264" -> "H.264"
-        "hevc", "h265", "h.265" -> "H.265"
-        else -> first.uppercase()
-    }
-}
-
-/** 台标：M3U 自带 tvg-logo 直接用，整个图标完整显示（不裁成圆）；没有就显示频道名首字。 */
+/** 台标直接显示原样：没有方块、底色、圆角和内边距；没图时只显示频道名首字。 */
 @Composable
 fun ChannelLogo(logo: String?, name: String, sizeDp: Int = 56) {
-    Box(
-        Modifier
-            .size(sizeDp.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color.White.copy(alpha = 0.18f)),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (!logo.isNullOrBlank()) {
-            AsyncImage(
-                model = logo,
-                contentDescription = name,
-                modifier = Modifier.fillMaxSize().padding(4.dp),
-                contentScale = ContentScale.Fit,
-            )
-        } else {
+    if (!logo.isNullOrBlank()) {
+        AsyncImage(
+            model = logo,
+            contentDescription = name,
+            modifier = Modifier.size(sizeDp.dp),
+            contentScale = ContentScale.Fit,
+        )
+    } else {
+        Box(
+            Modifier.size(sizeDp.dp),
+            contentAlignment = Alignment.Center,
+        ) {
             Text(
                 text = name.firstOrNull()?.toString() ?: "?",
                 color = Color.White,
@@ -142,10 +128,10 @@ private fun ControlButton(
 }
 
 /**
- * 信息条：换台/打开时弹出，几秒后消失。
- * 内容：频道号、台标+频道名、清晰度/声道/码率/FPS（测不到的不显示）、
- * 当前节目+进度条、下一个节目；时钟只在信息条打开时显示。
- * 下面一排是播放器控制条：节目单、线路、播放控制、比例、播放器、视频/音频信息。
+ * 信息条：分两层。
+ * 换台时只弹极简信息（台标、频道号、频道名、FHD/帧率/声道/码率、当前节目、下个节目），
+ * 没有大面板，信息直接浮在画面上；按确认/下键再展开下面一排控制按钮。
+ * 频道号受“显示频道号”开关控制，关掉后数字号不显示。
  */
 @Composable
 fun InfoBar(
@@ -157,6 +143,8 @@ fun InfoBar(
     currentLine: Int,
     nowMillis: Long,
     epg: List<Programme>,
+    showChannelNumbers: Boolean,
+    controlsVisible: Boolean,
     stripFocusRequester: FocusRequester,
     onProgrammeList: () -> Unit,
     onCycleLine: () -> Unit,
@@ -164,49 +152,56 @@ fun InfoBar(
     onCycleAspect: () -> Unit,
     onToggleEngine: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenMenu: () -> Unit,
 ) {
     if (channel == null) return
     val now = epg.firstOrNull { nowMillis in it.startMillis until it.endMillis }
     val next = epg.firstOrNull { it.startMillis > nowMillis }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+        // 底部渐隐罩：只为让字在画面上看得清，不用大面板。
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .align(Alignment.BottomCenter)
+                .height(320.dp)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.62f)),
+                    ),
+                ),
+        )
         Column(
             Modifier
                 .fillMaxWidth()
-                .padding(32.dp)
-                .sheerPanel(22)
-                .padding(20.dp)
+                .padding(horizontal = 48.dp, vertical = 28.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "${channel.number}",
-                    color = Color.White,
-                    fontSize = 44.sp,
-                    fontWeight = FontWeight.Bold,
-                )
-                Spacer(Modifier.width(16.dp))
-                ChannelLogo(logo, channel.name, 64)
-                Spacer(Modifier.width(16.dp))
+                ChannelLogo(logo, channel.name, 72)
+                Spacer(Modifier.width(18.dp))
                 Text(
                     text = channel.name,
                     color = Color.White,
-                    fontSize = 36.sp,
+                    fontSize = 38.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
-                Spacer(Modifier.weight(1f))
-                // 时钟只在信息条打开时显示
-                Text(text = fmtClock(nowMillis), color = Color.White, fontSize = 26.sp)
+                if (showChannelNumbers) {
+                    Text(
+                        text = "${channel.number}",
+                        color = Color.White,
+                        fontSize = 44.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
             }
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 info?.quality?.let { Chip(it) }
+                info?.fps?.let { Chip("${it.toInt()} FPS") }
                 info?.audio?.let { Chip(it) }
                 info?.bitrateKbps?.let { Chip("${it / 1000.0} Mbps") }
-                info?.fps?.let { Chip("${it.toInt()} FPS") }
-                shortCodec(info?.videoCodec)?.let { Chip(it) }
-                info?.engineName?.let { Chip(it) }
-                if (channel.urls.size > 1) Chip("线路 ${currentLine + 1}/${channel.urls.size}")
             }
             // 最近一次播放器报错原文：没画面没声音时，这里就是原因。
             lastError?.let {
@@ -223,17 +218,18 @@ fun InfoBar(
                 Spacer(Modifier.height(12.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
+                        text = "${fmtHhMm(now.startMillis)}–${fmtHhMm(now.endMillis)}",
+                        color = Color.White,
+                        fontSize = 19.sp,
+                    )
+                    Spacer(Modifier.width(16.dp))
+                    Text(
                         text = now.title,
                         color = Color.White,
                         fontSize = 22.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        text = "${fmtHhMm(now.startMillis)}–${fmtHhMm(now.endMillis)}",
-                        color = IptvColors.Muted,
-                        fontSize = 17.sp,
                     )
                 }
                 Spacer(Modifier.height(8.dp))
@@ -242,21 +238,27 @@ fun InfoBar(
             if (next != null) {
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    text = "下一个：${next.title}  ${fmtHhMm(next.startMillis)}",
+                    text = "${fmtHhMm(next.startMillis)}–${fmtHhMm(next.endMillis)}  ${next.title}",
                     color = IptvColors.Muted,
-                    fontSize = 17.sp,
+                    fontSize = 18.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                ControlButton("节目单", onProgrammeList, stripFocusRequester)
-                ControlButton("线路", onCycleLine)
-                ControlButton("暂停 / 继续", onTogglePlay)
-                ControlButton("比例", onCycleAspect)
-                ControlButton(if (engine == Engine.MEDIA3) "切 mpv" else "切 Media3", onToggleEngine)
-                ControlButton("设置", onOpenSettings)
+            if (controlsVisible) {
+                Spacer(Modifier.height(16.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    ControlButton("节目单", onProgrammeList, stripFocusRequester)
+                    ControlButton(
+                        if (channel.urls.size > 1) "线路 ${currentLine + 1}" else "线路",
+                        onCycleLine,
+                    )
+                    ControlButton("暂停 / 继续", onTogglePlay)
+                    ControlButton("比例", onCycleAspect)
+                    ControlButton(if (engine == Engine.MEDIA3) "切 mpv" else "切 Media3", onToggleEngine)
+                    ControlButton("主界面", onOpenMenu)
+                    ControlButton("设置", onOpenSettings)
+                }
             }
         }
     }
