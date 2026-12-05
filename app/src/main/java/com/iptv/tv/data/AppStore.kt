@@ -42,6 +42,7 @@ class AppStore(private val context: Context) {
         private val ACTIVE_PLAYLIST_ID = stringPreferencesKey("active_playlist_id")
         private val ACTIVE_EPG_ID = stringPreferencesKey("active_epg_id")
         private val LOGO_DIR = stringPreferencesKey("logo_dir")
+        private val SHOW_CHANNEL_NUMBERS = booleanPreferencesKey("show_channel_numbers")
     }
 
     // 默认源：112114 按频道接口（已验证）+ evorit 全量 XMLTV（1410 频道，无湖南都市）。
@@ -83,6 +84,7 @@ class AppStore(private val context: Context) {
     val epgUpdateOnStart: Flow<Boolean> = context.dataStore.data.map { it[EPG_UPDATE_ON_START] ?: true }
     val epgUpdateOnChange: Flow<Boolean> = context.dataStore.data.map { it[EPG_UPDATE_ON_CHANGE] ?: true }
     val logoDir: Flow<String?> = context.dataStore.data.map { it[LOGO_DIR] }
+    val showChannelNumbers: Flow<Boolean> = context.dataStore.data.map { it[SHOW_CHANNEL_NUMBERS] ?: true }
 
     suspend fun playlistSources(): List<SourceEntry> {
         val json = context.dataStore.data.first()[PLAYLIST_SOURCES] ?: return emptyList()
@@ -130,6 +132,7 @@ class AppStore(private val context: Context) {
     suspend fun setEpgUpdateOnChange(v: Boolean) = context.dataStore.edit { it[EPG_UPDATE_ON_CHANGE] = v }
     suspend fun setEpgLastUpdate(v: Long) = context.dataStore.edit { it[EPG_LAST_UPDATE] = v }
     suspend fun setLogoDir(v: String) = context.dataStore.edit { it[LOGO_DIR] = v }
+    suspend fun setShowChannelNumbers(v: Boolean) = context.dataStore.edit { it[SHOW_CHANNEL_NUMBERS] = v }
     suspend fun setActivePlaylistId(id: String) = context.dataStore.edit { it[ACTIVE_PLAYLIST_ID] = id }
     suspend fun setActiveEpgId(id: String) = context.dataStore.edit { it[ACTIVE_EPG_ID] = id }
 
