@@ -146,6 +146,7 @@ fun InfoBar(
     playerState: PlayerState,
     lastError: String?,
     engine: Engine,
+    currentLine: Int,
     nowMillis: Long,
     epg: List<Programme>,
     stripFocusRequester: FocusRequester,
@@ -207,7 +208,7 @@ fun InfoBar(
                 info?.fps?.let { Chip("${it.toInt()} FPS") }
                 info?.videoCodec?.let { Chip(it.uppercase()) }
                 info?.engineName?.let { Chip(it) }
-                if (channel.urls.size > 1) Chip("线路 ${channel.urls.size} 条")
+                if (channel.urls.size > 1) Chip("线路 ${currentLine + 1}/${channel.urls.size}")
             }
             // 最近一次播放器报错原文：没画面没声音时，这里就是原因。
             lastError?.let {
