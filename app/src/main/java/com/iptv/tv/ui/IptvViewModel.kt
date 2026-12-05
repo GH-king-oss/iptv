@@ -178,16 +178,22 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     private var xmltvCache: Map<String, List<Programme>> = emptyMap()
 
     init {
+        // 崩溃标记只在启动第一次读到引擎时检查；之后用户主动切 mpv 是正常操作，
+        // 不能再触发回退——不然一点“切 mpv”就被当成“上次崩了”弹回去，永远切不过去。
+        var firstEngineLoad = true
         viewModelScope.launch {
             store.engine.collect { saved ->
-                // 上次在 mpv 上崩过：强制回 Media3，别让 App 启动就撞墙。
-                // setEngine 会清标记、写回 DataStore、通知 Activity 切引擎。
-                if (saved == Engine.MPV && isMpvCrashMarkerSet()) {
-                    setEngine(Engine.MEDIA3)
-                    _status.value = "mpv 上次异常退出，已切回 Media3（切台不黑屏、秒开都在）"
-                } else {
-                    _engine.value = saved
+                if (firstEngineLoad) {
+                    firstEngineLoad = false
+                    // 上次在 mpv 上崩过：强制回 Media3，别让 App 启动就撞墙。
+                    // setEngine 会清标记、写回 DataStore、通知 Activity 切引擎。
+                    if (saved == Engine.MPV && isMpvCrashMarkerSet()) {
+                        setEngine(Engine.MEDIA3)
+                        _status.value = "mpv 上次异常退出，已切回 Media3（切台不黑屏、秒开都在）"
+                        return@collect
+                    }
                 }
+                _engine.value = saved
             }
         }
         viewModelScope.launch {
