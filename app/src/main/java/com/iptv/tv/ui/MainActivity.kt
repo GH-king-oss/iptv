@@ -99,6 +99,7 @@ class MainActivity : ComponentActivity() {
             val epgMap by vm.epg.collectAsState()
             val currentLine by vm.currentLine.collectAsState()
             val showChannelNumbers by vm.showChannelNumbers.collectAsState()
+            val showLogo by vm.showLogo.collectAsState()
             val controlsVisible by vm.controlsVisible.collectAsState()
 
             // 手机/电视自适应：UI 按电视 960×540dp 设计，字和间距都大；
@@ -168,6 +169,7 @@ class MainActivity : ComponentActivity() {
                                 nowMillis = nowMillis,
                                 epg = epgMap[current?.id].orEmpty(),
                                 showChannelNumbers = showChannelNumbers,
+                                showLogo = showLogo,
                                 controlsVisible = controlsVisible,
                                 stripFocusRequester = stripFocusRequester,
                                 onProgrammeList = { current?.let { vm.openProgramme(it) } },
