@@ -118,8 +118,6 @@ fun HomeScreen(vm: IptvViewModel) {
                             )
                         }
                     }
-                    Spacer(Modifier.height(16.dp))
-                    SettingsEntry(onClick = { vm.goTo(Screen.SETTINGS) })
                 }
 
                 Spacer(Modifier.width(24.dp))
@@ -226,23 +224,6 @@ private fun CategoryRow(
             )
             Text(text = "$count", color = IptvColors.Muted, fontSize = 16.sp)
         }
-    }
-}
-
-@Composable
-private fun SettingsEntry(onClick: () -> Unit) {
-    var focused by remember { mutableStateOf(false) }
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .focusable()
-            .onFocusChanged { focused = it.isFocused }
-            .clickable { onClick() }
-            .dSlashFocus(focused)
-            .background(Color.White.copy(alpha = 0.07f), RoundedCornerShape(14.dp))
-            .padding(horizontal = 18.dp, vertical = 14.dp),
-    ) {
-        Text(text = "⚙  设置", color = Color.White, fontSize = 22.sp)
     }
 }
 
