@@ -4,16 +4,23 @@ import android.content.Context
 import android.view.View
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
+import androidx.media3.exoplayer.upstream.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.iptv.tv.data.AspectMode
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
@@ -43,12 +50,21 @@ class Media3Engine(context: Context) : PlayerEngine {
     private val player: ExoPlayer = ExoPlayer.Builder(context)
         .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
         .setBandwidthMeter(bandwidthMeter)
+        // 起播快：只等 0.5 秒缓冲就上屏（默认 2.5 秒），之后再慢慢攒到 10 秒。
+        .setLoadControl(
+            DefaultLoadControl.Builder()
+                .setBufferDurationsMs(10_000, 30_000, 500, 1_000)
+                .build(),
+        )
         .build()
 
     private var playerView: PlayerView? = null
     private var onError: ((String) -> Unit)? = null
     private var lastVideoSize: VideoSize? = null
     private var aspect: AspectMode = AspectMode.AUTO
+    private val scope = CoroutineScope(Dispatchers.Main)
+    private var speedJob: Job? = null
+    private var currentSpeed = 1.0f
 
     private val listener = object : Player.Listener {
         override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -78,9 +94,32 @@ class Media3Engine(context: Context) : PlayerEngine {
         }
 
     override fun load(url: String) {
+        // 换台先回到正常速度，再重新按缓冲情况调。
+        currentSpeed = 1.0f
+        player.setPlaybackParameters(PlaybackParameters(1.0f, 1.0f))
         player.setMediaItem(MediaItem.fromUri(url))
         player.prepare()
         player.play()
+        startSpeedWatch()
+    }
+
+    /** 缓冲不够时 0.92 倍速边播边攒（声音变速不变调），攒够了回到正常速度。 */
+    private fun startSpeedWatch() {
+        speedJob?.cancel()
+        speedJob = scope.launch {
+            while (true) {
+                delay(500)
+                if (!player.playWhenReady || player.playbackState != Player.STATE_READY) continue
+                val bufferedMs = player.totalBufferedDurationMs
+                if (bufferedMs < 2_000 && currentSpeed == 1.0f) {
+                    currentSpeed = 0.92f
+                    player.setPlaybackParameters(PlaybackParameters(0.92f, 1.0f))
+                } else if (bufferedMs > 5_000 && currentSpeed == 0.92f) {
+                    currentSpeed = 1.0f
+                    player.setPlaybackParameters(PlaybackParameters(1.0f, 1.0f))
+                }
+            }
+        }
     }
 
     override fun play() {
@@ -150,6 +189,7 @@ class Media3Engine(context: Context) : PlayerEngine {
     }
 
     override fun release() {
+        speedJob?.cancel()
         player.removeListener(listener)
         player.release()
     }
