@@ -178,7 +178,7 @@ fun InfoBar(
                 .fillMaxWidth()
                 .padding(horizontal = 48.dp, vertical = 28.dp),
         ) {
-            // 湖南经视式排版：台标在左，右边一列是节目标题、节目行（时间+行内进度条+已播分钟+频道号名+画质 chip）、下一个节目。
+            // 湖南经视式排版：台标在左，右边一列是节目标题、节目行（时间+行内进度条+剩余分钟+频道号名+画质 chip）、下一个节目。
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (showLogo) {
                     ChannelLogo(logo, channel.name)
@@ -206,9 +206,9 @@ fun InfoBar(
                             )
                             ProgrammeProgress(now.progressAt(nowMillis), Modifier.width(120.dp))
                             Text(
-                                text = "${((nowMillis - now.startMillis) / 60000).coerceAtLeast(0)} 分钟",
+                                text = "${((now.endMillis - nowMillis) / 60000).coerceAtLeast(0)} 分钟",
                                 color = Color.White,
-                                fontSize = 19.sp,
+                                fontSize = 25.sp,
                             )
                         }
                         Text(
