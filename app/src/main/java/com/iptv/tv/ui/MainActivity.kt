@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -26,7 +27,10 @@ import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -95,6 +99,16 @@ class MainActivity : ComponentActivity() {
             val epgMap by vm.epg.collectAsState()
             val currentLine by vm.currentLine.collectAsState()
 
+            // 手机/电视自适应：UI 按电视 960×540dp 设计，字和间距都大；
+            // 手机屏窄（短边 ~360dp）就把覆盖层 UI 整体缩小（电视保持 1 倍，
+            // 手机约 0.67 倍），字和按钮变小、占地变少，触屏才好操作。
+            // 只缩放覆盖层（信息条/菜单/节目单/设置），视频层全屏不动。
+            val config = LocalConfiguration.current
+            val smallestDp = minOf(config.screenWidthDp, config.screenHeightDp)
+            val uiScale = (smallestDp / 540f).coerceIn(0.55f, 1f)
+            val baseDensity = LocalDensity.current
+            val scaledDensity = Density(baseDensity.density * uiScale, baseDensity.fontScale * uiScale)
+
             // 播出来了：清空“试线路”的起点。
             // 播不了：先自动试下一条线路（同引擎）；所有线路都试过，
             // Media3 再换 mpv 试一圈；mpv 也全试过就停在错误提示，不来回切换。
@@ -125,7 +139,7 @@ class MainActivity : ComponentActivity() {
                     .fillMaxSize()
                     .clickable { vm.showInfoBar() },
             ) {
-                // 视频层：引擎切换时整个 AndroidView 重建
+                // 视频层：引擎切换时整个 AndroidView 重建（全屏，不缩放）
                 key(engine) {
                     AndroidView(
                         factory = { controller.currentView(it) },
@@ -133,6 +147,8 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
+                // 覆盖层 UI（信息条/菜单/节目单/设置/提示）：按手机屏缩放，视频层不动。
+                CompositionLocalProvider(LocalDensity provides scaledDensity) {
                 when (screen) {
                     Screen.PLAYER -> {
                         if (infoVisible) {
@@ -195,11 +211,13 @@ class MainActivity : ComponentActivity() {
                         onDismiss = { vm.dismissDueReservation() },
                     )
                 }
+                }
             }
 
             // 失败要完整显示（Toast 会截断还一闪而过）：居中弹窗常驻，截图就能反馈。
             // 只有直播源失败才弹窗（没频道就没法看）；节目单更新失败不致命（按频道接口仍可用），
             // 用 Toast 提示就行，别每次打开都挡住画面。
+            CompositionLocalProvider(LocalDensity provides scaledDensity) {
             if (status != null && status!!.contains("直播源加载失败")) {
                 Box(
                     Modifier
@@ -223,6 +241,7 @@ class MainActivity : ComponentActivity() {
             } else if (status != null) {
                 Toast.makeText(this@MainActivity, status, Toast.LENGTH_SHORT).show()
                 vm.clearStatus()
+            }
             }
         }
     }
