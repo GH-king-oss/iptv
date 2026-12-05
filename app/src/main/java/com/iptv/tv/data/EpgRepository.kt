@@ -38,7 +38,7 @@ class EpgRepository(private val context: Context) {
     /** 内存缓存：频道键 -> 日期(yyyy-MM-dd) -> 节目列表。 */
     private val cache = mutableMapOf<String, MutableMap<String, List<Programme>>>()
 
-    /** 名字 -> 节目单源里的频道 id（用户在 EPG 设置里维护）。 */
+    /** 名字 -> 节目单源里的频道 id（用户在 EPG 设置里维护，已停用，留着当兜底）。 */
     var idMap: Map<String, String> = mapOf("湖南卫视" to "39")
         private set
 
@@ -46,9 +46,13 @@ class EpgRepository(private val context: Context) {
         idMap = map
     }
 
-    /** 频道在节目单里的键：先查映射表，否则用 tvgId，没有则用名字。 */
+    /** 节目单文件里的频道名 -> 数字 id：解析 <channel><display-name> 自动建表，不用手填。 */
+    var channelDisplayNames: Map<String, String> = emptyMap()
+        private set
+
+    /** 频道在节目单里的键：先查节目单文件自动建的频道名表，再查手动映射，再用 tvgId，没有则用名字。 */
     fun epgKeyFor(channel: Channel): String =
-        idMap[channel.name] ?: channel.tvgId ?: channel.name
+        channelDisplayNames[channel.name] ?: idMap[channel.name] ?: channel.tvgId ?: channel.name
 
     // ---------- XMLTV 文件 ----------
 
@@ -68,9 +72,11 @@ class EpgRepository(private val context: Context) {
     private fun isGzip(bytes: ByteArray): Boolean =
         bytes.size >= 2 && bytes[0] == 0x1f.toByte() && bytes[1] == 0x8b.toByte()
 
-    /** XMLTV：<programme channel="id" start="20261204000000 +0800" stop="..."><title>..</title> */
+    /** XMLTV：<programme channel="id" start="20261204000000 +0800" stop="..."><title>..</title>；
+     * 顺手读 <channel id="39"><display-name>湖南卫视</display-name>，自动建名字->数字 id 表。 */
     fun parseXmltv(stream: InputStream): Map<String, List<Programme>> {
         val out = mutableMapOf<String, MutableList<Programme>>()
+        val names = mutableMapOf<String, String>()
         val parser: XmlPullParser = Xml.newPullParser().apply {
             setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
             setInput(stream, "UTF-8")
@@ -82,21 +88,29 @@ class EpgRepository(private val context: Context) {
         var title = ""
         var desc = ""
         var curTag: String? = null
+        var defChannelId: String? = null
+        var defDisplayName = ""
         while (event != XmlPullParser.END_DOCUMENT) {
             when (event) {
                 XmlPullParser.START_TAG -> when (parser.name) {
+                    "channel" -> {
+                        defChannelId = parser.getAttributeValue(null, "id")
+                        defDisplayName = ""
+                        curTag = null
+                    }
                     "programme" -> {
                         channel = parser.getAttributeValue(null, "channel")
                         start = parseXmltvTime(parser.getAttributeValue(null, "start"))
                         end = parseXmltvTime(parser.getAttributeValue(null, "stop"))
                         title = ""; desc = ""
                     }
-                    "title", "desc" -> curTag = parser.name
+                    "title", "desc", "display-name" -> curTag = parser.name
                     else -> curTag = null
                 }
                 XmlPullParser.TEXT -> when (curTag) {
                     "title" -> title += parser.text
                     "desc" -> desc += parser.text
+                    "display-name" -> defDisplayName += parser.text
                 }
                 XmlPullParser.END_TAG -> {
                     if (parser.name == "programme" && channel != null && start > 0 && end > start) {
@@ -104,11 +118,15 @@ class EpgRepository(private val context: Context) {
                             Programme(channel!!, title.trim(), start, end, desc.trim())
                         )
                     }
+                    if (parser.name == "channel" && defChannelId != null && defDisplayName.isNotBlank()) {
+                        names[defDisplayName.trim()] = defChannelId!!
+                    }
                     curTag = null
                 }
             }
             event = parser.next()
         }
+        channelDisplayNames = names
         return out
     }
 
