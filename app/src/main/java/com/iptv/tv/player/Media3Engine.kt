@@ -88,7 +88,7 @@ class Media3Engine(context: Context) : PlayerEngine {
         PlayerView(context).also {
             it.player = player
             it.useController = false // 遥控 UI 由 App 自己的信息条/控制条负责
-            it.setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+            it.setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER) // 不要转圈图标：拿到关键帧就直接出画面
             applyAspect(it)
             playerView = it
         }
