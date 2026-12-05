@@ -10,7 +10,7 @@ import androidx.media3.common.VideoSize
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
-import androidx.media3.exoplayer.upstream.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -110,7 +110,10 @@ class Media3Engine(context: Context) : PlayerEngine {
             while (true) {
                 delay(500)
                 if (!player.playWhenReady || player.playbackState != Player.STATE_READY) continue
-                val bufferedMs = player.totalBufferedDurationMs
+                // 缓冲时长 = 已缓冲到的位置 - 当前播放位置（都是毫秒）；
+                // 还没缓冲到东西时 bufferedPosition 是 TIME_UNSET，按 0 算。
+                val bufferedMs = if (player.bufferedPosition == C.TIME_UNSET) 0L
+                    else (player.bufferedPosition - player.currentPosition).coerceAtLeast(0L)
                 if (bufferedMs < 2_000 && currentSpeed == 1.0f) {
                     currentSpeed = 0.92f
                     player.setPlaybackParameters(PlaybackParameters(0.92f, 1.0f))
