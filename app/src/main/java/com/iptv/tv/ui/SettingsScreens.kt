@@ -391,6 +391,7 @@ private fun PlaybackSettingsPanel(vm: IptvViewModel) {
     val backToPrev by vm.backToPrev.collectAsState()
     val showChannelNumbers by vm.showChannelNumbers.collectAsState()
     val showLogo by vm.showLogo.collectAsState()
+    val maskStrength by vm.maskStrength.collectAsState()
     val aspect by vm.aspect.collectAsState()
     val engine by vm.engine.collectAsState()
     // 横屏高度不够时下面几项会被切掉，加滚动，滑下去就能点到。
@@ -403,6 +404,11 @@ private fun PlaybackSettingsPanel(vm: IptvViewModel) {
         ToggleRow("返回键回上个频道", "两个台来回看", backToPrev) { vm.setBackToPrev(!backToPrev) }
         ToggleRow("显示频道号", "关掉后，频道列表的序号、信息栏大号、主菜单分组里的频道数都隐藏", showChannelNumbers) { vm.setShowChannelNumbers(!showChannelNumbers) }
         ToggleRow("显示台标", "关掉后，信息栏和频道列表都不显示台标图，只留频道名", showLogo) { vm.setShowLogo(!showLogo) }
+        CycleRow("遮罩强度", "主菜单背景遮罩，客厅亮环境用 70%，夜间用 45%–55%", "$maskStrength%") {
+            val options = listOf(45, 55, 70, 85)
+            val idx = options.indexOf(maskStrength).takeIf { it >= 0 } ?: 2
+            vm.setMaskStrength(options[(idx + 1) % options.size])
+        }
         CycleRow("画面比例", "老节目 4:3 的可以拉满屏", aspect.label) {
             val next = when (aspect) {
                 AspectMode.AUTO -> AspectMode.FILL_16_9
@@ -462,7 +468,7 @@ private fun ChannelManagePanel(vm: IptvViewModel) {
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(text = "★ ${ch.name}", color = Color.White, fontSize = 20.sp, modifier = Modifier.weight(1f))
+                    Text(text = "❤️ ${ch.name}", color = Color.White, fontSize = 20.sp, modifier = Modifier.weight(1f))
                     RowButton("取消收藏") { vm.toggleFavorite(ch) }
                 }
             }
