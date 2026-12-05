@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import com.iptv.tv.player.PlayerState
+import com.iptv.tv.data.Engine
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -144,6 +145,7 @@ fun InfoBar(
     info: StreamInfo?,
     playerState: PlayerState,
     lastError: String?,
+    engine: Engine,
     nowMillis: Long,
     epg: List<Programme>,
     stripFocusRequester: FocusRequester,
@@ -254,7 +256,7 @@ fun InfoBar(
                 ControlButton("线路", onCycleLine)
                 ControlButton("暂停 / 继续", onTogglePlay)
                 ControlButton("比例", onCycleAspect)
-                ControlButton("播放器", onToggleEngine)
+                ControlButton(if (engine == Engine.MEDIA3) "切 mpv" else "切 Media3", onToggleEngine)
                 ControlButton("设置", onOpenSettings)
             }
         }
