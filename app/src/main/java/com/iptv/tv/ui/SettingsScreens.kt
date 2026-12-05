@@ -58,7 +58,6 @@ import kotlinx.coroutines.withContext
 import com.iptv.tv.BuildConfig
 import com.iptv.tv.data.AspectMode
 import com.iptv.tv.data.Engine
-import com.iptv.tv.data.EpgApiSource
 import com.iptv.tv.data.SourceEntry
 import com.iptv.tv.data.SourceKind
 import com.iptv.tv.theme.IptvColors
@@ -94,24 +93,32 @@ private fun copyPlaylistFromUri(context: Context, uri: Uri): Pair<String, String
     }.getOrNull()
 }
 
+/** 台标文件夹：递归扫子文件夹，把所有 png/jpg/jpeg/webp 拷到 App 自己的 logos 目录，返回拷了几张。 */
 private fun copyLogosFromTree(context: Context, treeUri: Uri): Int {
     return runCatching {
         val dir = File(context.filesDir, "logos").apply { mkdirs() }
         val root = DocumentFile.fromTreeUri(context, treeUri) ?: return 0
         var count = 0
-        for (file in root.listFiles()) {
-            if (!file.isFile) continue
-            val name = file.name ?: continue
-            val lower = name.lowercase()
-            if (!(lower.endsWith(".png") || lower.endsWith(".jpg") ||
-                    lower.endsWith(".jpeg") || lower.endsWith(".webp"))
-            ) continue
-            val out = File(dir, name)
-            context.contentResolver.openInputStream(file.uri)?.use { input ->
-                FileOutputStream(out).use { output -> input.copyTo(output) }
+        fun walk(folder: DocumentFile) {
+            for (file in folder.listFiles()) {
+                if (file.isDirectory) {
+                    walk(file)
+                    continue
+                }
+                if (!file.isFile) continue
+                val name = file.name ?: continue
+                val lower = name.lowercase()
+                if (!(lower.endsWith(".png") || lower.endsWith(".jpg") ||
+                        lower.endsWith(".jpeg") || lower.endsWith(".webp"))
+                ) continue
+                val out = File(dir, name)
+                context.contentResolver.openInputStream(file.uri)?.use { input ->
+                    FileOutputStream(out).use { output -> input.copyTo(output) }
+                }
+                count++
             }
-            count++
         }
+        walk(root)
         count
     }.getOrDefault(0)
 }
@@ -411,6 +418,7 @@ private fun PlaybackSettingsPanel(vm: IptvViewModel) {
     val digitSwitch by vm.digitSwitch.collectAsState()
     val autoReconnect by vm.autoReconnect.collectAsState()
     val backToPrev by vm.backToPrev.collectAsState()
+    val showChannelNumbers by vm.showChannelNumbers.collectAsState()
     val aspect by vm.aspect.collectAsState()
     val engine by vm.engine.collectAsState()
     Text(text = "播放设置", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
@@ -419,6 +427,7 @@ private fun PlaybackSettingsPanel(vm: IptvViewModel) {
     ToggleRow("数字键换台", "按遥控器数字直接跳频道", digitSwitch) { vm.setDigitSwitch(!digitSwitch) }
     ToggleRow("断网自动重连", "网络闪断后自己恢复", autoReconnect) { vm.setAutoReconnect(!autoReconnect) }
     ToggleRow("返回键回上个频道", "两个台来回看", backToPrev) { vm.setBackToPrev(!backToPrev) }
+    ToggleRow("显示频道号", "关掉后，频道列表的序号、信息栏大号、主菜单分组里的频道数都隐藏", showChannelNumbers) { vm.setShowChannelNumbers(!showChannelNumbers) }
     CycleRow("画面比例", "老节目 4:3 的可以拉满屏", aspect.label) {
         val next = when (aspect) {
             AspectMode.AUTO -> AspectMode.FILL_16_9
@@ -439,8 +448,8 @@ private fun ChannelManagePanel(vm: IptvViewModel) {
     val channels by vm.channels.collectAsState()
     val logoDir by vm.logoDir.collectAsState()
     val favChannels = channels.filter { it.id in favorites }
-    var logoInput by remember { mutableStateOf(logoDir ?: "") }
-    // 台标文件夹选择器：点开系统文件夹，一步一步挑，选好把里面的 png/jpg 拷到 App 自己目录。
+    // 台标文件夹选择器：点开系统文件夹，挑 logo 文件夹，里面的 png/jpg（包括子文件夹）都拷到 App 自己目录。
+    // 安卓 11+ 不让 App 直接读 /sdcard/... 这种手填的路径，所以只留“选择文件夹”，不留手动填路径。
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var logoPickMsg by remember { mutableStateOf<String?>(null) }
@@ -454,10 +463,9 @@ private fun ChannelManagePanel(vm: IptvViewModel) {
                 if (count > 0) {
                     val dir = File(context.filesDir, "logos").absolutePath
                     vm.setLogoDir(dir)
-                    logoInput = dir
-                    logoPickMsg = "已复制 $count 张台标"
+                    logoPickMsg = "已复制 $count 张台标（包括子文件夹）"
                 } else {
-                    logoPickMsg = "这个文件夹里没有 png/jpg 台标图"
+                    logoPickMsg = "这个文件夹（含子文件夹）里没有 png/jpg 台标图"
                 }
             }
         }
@@ -466,21 +474,13 @@ private fun ChannelManagePanel(vm: IptvViewModel) {
     Spacer(Modifier.height(8.dp))
     Text(text = "在频道列表长按 OK 可以收藏 / 取消收藏；收藏的台置顶在“我的收藏”", color = IptvColors.Muted, fontSize = 17.sp)
     Spacer(Modifier.height(16.dp))
-    Text(text = "台标文件夹（没有 tvg-logo 的台，按名字在这里找 png/jpg）", color = Color.White, fontSize = 19.sp)
+    Text(text = "台标文件夹（没有 tvg-logo 的台，按名字在这里找 png/jpg，子文件夹也找）", color = Color.White, fontSize = 19.sp)
     Spacer(Modifier.height(8.dp))
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        BasicTextField(
-            value = logoInput,
-            onValueChange = { logoInput = it },
-            modifier = Modifier
-                .weight(1f)
-                .background(Color.White.copy(alpha = 0.12f), RoundedCornerShape(10.dp))
-                .padding(12.dp),
-        ) { inner ->
-            if (logoInput.isEmpty()) Text("比如 /sdcard/logo", color = IptvColors.Dim, fontSize = 17.sp) else inner()
-        }
         RowButton("选择文件夹") { logoFolderPicker.launch(null) }
-        RowButton("保存") { vm.setLogoDir(logoInput.trim()) }
+        if (logoDir != null) {
+            Text(text = "已选：$logoDir", color = IptvColors.Muted, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        }
     }
     logoPickMsg?.let {
         Spacer(Modifier.height(8.dp))
@@ -743,16 +743,15 @@ private fun AddSourceDialog(kind: SourceKind, onSave: (String, String) -> Unit, 
     }
 }
 
-/** 7. EPG 设置：节目单来源、保存天数、更新、名字对数字 id 映射。 */@Composable
+/** 7. EPG 设置：节目单来源、保存天数、更新。数字 id 不用手填，节目单文件里的频道名自动对上。 */@Composable
 fun EpgSettingsScreen(vm: IptvViewModel) {
     val epgSources by vm.epgSources.collectAsState()
-    val epgApis by vm.epgApis.collectAsState()
     val retention by vm.epgRetentionDays.collectAsState()
     val updateOnStart by vm.epgUpdateOnStart.collectAsState()
     val updateOnChange by vm.epgUpdateOnChange.collectAsState()
     val lastUpdate by vm.epgLastUpdate.collectAsState()
-    val idMap by vm.epgIdMap.collectAsState()
     var refreshMsg by remember { mutableStateOf<String?>(null) }
+    var isRefreshing by remember { mutableStateOf(false) }
     val nowMillis by vm.nowMillis.collectAsState()
 
     Box(Modifier.fillMaxSize()) {
@@ -786,39 +785,23 @@ fun EpgSettingsScreen(vm: IptvViewModel) {
                     }, onDelete = { vm.saveEpgSources(epgSources.filter { it.id != src.id }) })
                 }
                 item {
-                    Spacer(Modifier.height(8.dp))
-                    Text(text = "按频道接口（当天节目单查不到时用）", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                }
-                items(epgApis, key = { it.id }) { api: EpgApiSource ->
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .sheerPanel(16)
-                            .padding(horizontal = 20.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(text = api.name, color = Color.White, fontSize = 21.sp, fontWeight = FontWeight.Bold)
-                            Text(text = api.urlTemplate, color = IptvColors.Muted, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        Text(text = "当前使用", color = IptvColors.Cyan, fontSize = 16.sp)
-                    }
-                }
-                item {
                     Spacer(Modifier.height(16.dp))
                     ToggleRow("启动时更新节目单", "打开 App 时下载一次全量节目单", updateOnStart) { vm.setEpgUpdateOnStart(!updateOnStart) }
                     ToggleRow("换源时更新节目单", "切换 EPG 源后立即重新下载", updateOnChange) { vm.setEpgUpdateOnChange(!updateOnChange) }
                     CycleRow("保存天数", "节目单在本地留几天", "$retention 天") {
-                        val next = when (retention) {
-                            3L -> 7L
-                            7L -> 14L
-                            14L -> 30L
-                            else -> 3L
-                        }
+                        val next = if (retention >= 7L) 1L else retention + 1L
                         vm.setEpgRetentionDays(next)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        RowButton("手动更新") { vm.refreshXmltv { refreshMsg = it } }
+                        RowButton(if (isRefreshing) "正在更新…" else "手动更新") {
+                            if (isRefreshing) return@RowButton
+                            isRefreshing = true
+                            refreshMsg = "正在更新节目单，请稍候…"
+                            vm.refreshXmltv {
+                                refreshMsg = it
+                                isRefreshing = false
+                            }
+                        }
                         RowButton("清除节目单") { vm.clearEpgCache() }
                     }
                     if (refreshMsg != null) {
@@ -831,33 +814,6 @@ fun EpgSettingsScreen(vm: IptvViewModel) {
                         color = IptvColors.Muted,
                         fontSize = 17.sp,
                     )
-                    Spacer(Modifier.height(20.dp))
-                    Text(text = "名字对数字 id 映射", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                    Text(
-                        text = "有些节目单源用数字 id 做频道（比如湖南卫视=39），名字对不上就按这里填 id",
-                        color = IptvColors.Muted,
-                        fontSize = 16.sp,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                }
-                items(idMap.entries.toList(), key = { it.key }) { (name, id) ->
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(text = name, color = Color.White, fontSize = 19.sp, modifier = Modifier.weight(1f))
-                        Text(text = "→ $id", color = IptvColors.Cyan, fontSize = 19.sp)
-                        Spacer(Modifier.width(12.dp))
-                        RowButton("删除") {
-                            vm.saveEpgIdMap(idMap - name)
-                        }
-                    }
-                }
-                item {
-                    Spacer(Modifier.height(12.dp))
-                    AddIdMapRow { name, id ->
-                        vm.saveEpgIdMap(idMap + (name to id))
-                    }
                 }
             }
             Row(
@@ -869,37 +825,6 @@ fun EpgSettingsScreen(vm: IptvViewModel) {
                 Text(text = "↑↓ 选频道", color = IptvColors.Dim, fontSize = 15.sp)
                 Text(text = "OK 绑定 / 切换来源", color = IptvColors.Dim, fontSize = 15.sp)
                 Text(text = "返回 退出", color = IptvColors.Dim, fontSize = 15.sp)
-            }
-        }
-    }
-}
-
-@Composable
-private fun AddIdMapRow(onAdd: (String, String) -> Unit) {
-    var name by remember { mutableStateOf("") }
-    var id by remember { mutableStateOf("") }
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        BasicTextField(
-            value = name,
-            onValueChange = { name = it },
-            modifier = Modifier
-                .weight(1f)
-                .background(Color.White.copy(alpha = 0.12f), RoundedCornerShape(10.dp))
-                .padding(12.dp),
-        ) { inner -> if (name.isEmpty()) Text("频道名，如 湖南卫视", color = IptvColors.Dim, fontSize = 17.sp) else inner() }
-        BasicTextField(
-            value = id,
-            onValueChange = { id = it },
-            modifier = Modifier
-                .width(140.dp)
-                .background(Color.White.copy(alpha = 0.12f), RoundedCornerShape(10.dp))
-                .padding(12.dp),
-        ) { inner -> if (id.isEmpty()) Text("数字 id", color = IptvColors.Dim, fontSize = 17.sp) else inner() }
-        RowButton("添加") {
-            if (name.isNotBlank() && id.isNotBlank()) {
-                onAdd(name.trim(), id.trim())
-                name = ""
-                id = ""
             }
         }
     }
