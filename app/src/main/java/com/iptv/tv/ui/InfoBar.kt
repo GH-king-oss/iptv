@@ -65,19 +65,18 @@ fun ProgrammeProgress(progress: Float, modifier: Modifier = Modifier) {
     }
 }
 
-/** 台标直接显示原样：没有方块、底色、圆角和内边距；没图时只显示频道名首字。 */
+/** 台标按原图尺寸显示：不限制宽高，没有方块、底色、圆角和内边距；没图时只显示频道名首字。 */
 @Composable
-fun ChannelLogo(logo: String?, name: String, sizeDp: Int = 56) {
+fun ChannelLogo(logo: String?, name: String) {
     if (!logo.isNullOrBlank()) {
         AsyncImage(
             model = logo,
             contentDescription = name,
-            modifier = Modifier.size(sizeDp.dp),
             contentScale = ContentScale.Fit,
         )
     } else {
         Box(
-            Modifier.size(sizeDp.dp),
+            Modifier.size(56.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
@@ -144,6 +143,7 @@ fun InfoBar(
     nowMillis: Long,
     epg: List<Programme>,
     showChannelNumbers: Boolean,
+    showLogo: Boolean,
     controlsVisible: Boolean,
     stripFocusRequester: FocusRequester,
     onProgrammeList: () -> Unit,
@@ -175,33 +175,60 @@ fun InfoBar(
                 .fillMaxWidth()
                 .padding(horizontal = 48.dp, vertical = 28.dp),
         ) {
+            // 湖南经视式排版：台标在左，右边一列是节目标题、节目行（时间+行内进度条+已播分钟+频道号名+画质 chip）、下一个节目。
             Row(verticalAlignment = Alignment.CenterVertically) {
-                ChannelLogo(logo, channel.name, 72)
-                Spacer(Modifier.width(18.dp))
-                Text(
-                    text = channel.name,
-                    color = Color.White,
-                    fontSize = 38.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                if (showChannelNumbers) {
-                    Text(
-                        text = "${channel.number}",
-                        color = Color.White,
-                        fontSize = 44.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
+                if (showLogo) {
+                    ChannelLogo(logo, channel.name)
+                    Spacer(Modifier.width(18.dp))
                 }
-            }
-            Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                info?.quality?.let { Chip(it) }
-                info?.fps?.let { Chip("${it.toInt()} FPS") }
-                info?.audio?.let { Chip(it) }
-                info?.bitrateKbps?.let { Chip("${it / 1000.0} Mbps") }
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = now?.title ?: channel.name,
+                        color = Color.White,
+                        fontSize = 30.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (now != null) {
+                            Text(
+                                text = "${fmtHhMm(now.startMillis)} – ${fmtHhMm(now.endMillis)}",
+                                color = Color.White,
+                                fontSize = 19.sp,
+                            )
+                            ProgrammeProgress(now.progressAt(nowMillis), Modifier.width(120.dp))
+                            Text(
+                                text = "${((nowMillis - now.startMillis) / 60000).coerceAtLeast(0)} 分钟",
+                                color = Color.White,
+                                fontSize = 19.sp,
+                            )
+                        }
+                        Text(
+                            text = (if (showChannelNumbers) "${channel.number} " else "") + channel.name,
+                            color = Color.White,
+                            fontSize = 19.sp,
+                        )
+                        info?.quality?.let { Chip(it) }
+                        info?.fps?.let { Chip("${it.toInt()} FPS") }
+                        info?.audio?.let { Chip(it) }
+                        info?.bitrateKbps?.let { Chip("${it / 1000.0} Mbps") }
+                    }
+                    if (next != null) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = "${fmtHhMm(next.startMillis)}–${fmtHhMm(next.endMillis)}  ${next.title}",
+                            color = IptvColors.Muted,
+                            fontSize = 18.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
             // 最近一次播放器报错原文：没画面没声音时，这里就是原因。
             lastError?.let {
@@ -211,37 +238,6 @@ fun InfoBar(
                     color = Color(0xFFFF8A80),
                     fontSize = 17.sp,
                     maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (now != null) {
-                Spacer(Modifier.height(12.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = "${fmtHhMm(now.startMillis)}–${fmtHhMm(now.endMillis)}",
-                        color = Color.White,
-                        fontSize = 19.sp,
-                    )
-                    Spacer(Modifier.width(16.dp))
-                    Text(
-                        text = now.title,
-                        color = Color.White,
-                        fontSize = 22.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                Spacer(Modifier.height(8.dp))
-                ProgrammeProgress(now.progressAt(nowMillis), Modifier.fillMaxWidth())
-            }
-            if (next != null) {
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    text = "${fmtHhMm(next.startMillis)}–${fmtHhMm(next.endMillis)}  ${next.title}",
-                    color = IptvColors.Muted,
-                    fontSize = 18.sp,
-                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
