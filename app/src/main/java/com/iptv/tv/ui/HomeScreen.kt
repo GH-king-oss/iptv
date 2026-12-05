@@ -3,6 +3,7 @@ package com.iptv.tv.ui
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
@@ -73,6 +74,7 @@ fun HomeScreen(vm: IptvViewModel) {
     val epgMap by vm.epg.collectAsState()
     val allChannels by vm.channels.collectAsState()
     val showChannelNumbers by vm.showChannelNumbers.collectAsState()
+    val showLogo by vm.showLogo.collectAsState()
 
     val channels = remember(selectedGroup, allChannels, favorites) {
         vm.channelsInGroup(selectedGroup)
@@ -143,6 +145,7 @@ fun HomeScreen(vm: IptvViewModel) {
                                     isCurrent = channel.id == current?.id,
                                     isFavorite = channel.id in favorites,
                                     showChannelNumbers = showChannelNumbers,
+                                    showLogo = showLogo,
                                     nowTitle = epgMap[channel.id]
                                         ?.firstOrNull { nowMillis in it.startMillis until it.endMillis }
                                         ?.title,
@@ -238,6 +241,7 @@ private fun ChannelRow(
     isCurrent: Boolean,
     isFavorite: Boolean,
     showChannelNumbers: Boolean,
+    showLogo: Boolean,
     nowTitle: String?,
     progress: Float,
     onSelect: () -> Unit,
@@ -288,7 +292,14 @@ private fun ChannelRow(
                     else -> false
                 }
             }
-            .clickable(interactionSource = interactionSource, indication = null) { onSelect() }
+            // 触屏长按收藏：combinedClickable 的 onLongClick，手指长按就触发（以前只有遥控长按 OK 才行）。
+            // 遥控长按 OK 仍走上面 onPreviewKeyEvent，返回 true 消费掉，不会和这里重复触发。
+            .combinedClickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onLongClick = { onToggleFavorite() },
+                onClick = { onSelect() },
+            )
             .dSlashFocus(focused)
             .background(
                 if (isCurrent) Color.White.copy(alpha = 0.16f) else Color.Transparent,
@@ -306,8 +317,10 @@ private fun ChannelRow(
                         modifier = Modifier.width(52.dp),
                     )
                 }
-                ChannelLogo(logo, channel.name, 40)
-                Spacer(Modifier.width(10.dp))
+                if (showLogo) {
+                    ChannelLogo(logo, channel.name)
+                    Spacer(Modifier.width(10.dp))
+                }
                 Text(
                     text = (if (isFavorite) "★ " else "") + channel.name,
                     color = Color.White,
