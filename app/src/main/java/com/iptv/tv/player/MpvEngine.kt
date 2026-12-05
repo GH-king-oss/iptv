@@ -45,7 +45,10 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             // setOptionString 是 MPV 的方法（0.1.12 javap 实测），不在 BaseMPVView 上。
             mpv.setOptionString("vo", "gpu")
             mpv.setOptionString("gpu-context", "android")
-            mpv.setOptionString("hwdec", "mediacodec") // 4K 硬解；解不了的自动回落软解
+            // 硬解换成 mediacodec-copy：直接 mediacodec 在切台重配解码器时
+            // 容易在部分机型上崩（native 层，Kotlin 抓不住），copy 模式多一次拷
+            // 贝但稳得多，切台不闪退；解不了的自动回落软解。
+            mpv.setOptionString("hwdec", "mediacodec-copy")
             mpv.setOptionString("ao", "audiotrack")
             mpv.setOptionString("cache", "yes")
             mpv.setOptionString("demuxer-readahead-secs", "0.5") // 起播快：少预读，拿到关键帧就上屏
