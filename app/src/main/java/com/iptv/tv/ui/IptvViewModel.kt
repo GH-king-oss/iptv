@@ -48,9 +48,24 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     private val store = AppStore(app)
     private val epgRepo = EpgRepository(app)
     private val http = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(30, TimeUnit.SECONDS) // 节目单源在手机网下常要 15 秒以上才连上
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
+
+    /**
+     * mpv 崩溃兜底标记（SharedPreferences，同步写，崩溃时来不及写 DataStore 也能留住）：
+     * 切到 mpv 就置 true；正常退出（MainActivity.onDestroy 且 isFinishing）才清掉。
+     * 下次启动发现“上次用 mpv 且没正常退出”= 上次在 mpv 上崩了，强制回 Media3，
+     * 不然每次启动都拿 mpv 去撞同一块石头，App 永远启动不了。
+     */
+    private val crashPrefs = app.getSharedPreferences("iptv_crash_guard", Context.MODE_PRIVATE)
+    private fun isMpvCrashMarkerSet(): Boolean =
+        runCatching { crashPrefs.getBoolean("mpv_active", false) }.getOrDefault(false)
+    private fun setMpvCrashMarker(active: Boolean) =
+        runCatching { crashPrefs.edit().putBoolean("mpv_active", active).commit() }
+
+    /** 正常退出时调：mpv 没崩，把标记清掉，下次启动照常用 mpv。 */
+    fun onCleanExit() = setMpvCrashMarker(false)
 
     /** Activity 注入：真的去播（channel, 线路下标）。 */
     var onPlayRequest: ((Channel, Int) -> Unit)? = null
@@ -164,7 +179,16 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         viewModelScope.launch {
-            store.engine.collect { _engine.value = it }
+            store.engine.collect { saved ->
+                // 上次在 mpv 上崩过：强制回 Media3，别让 App 启动就撞墙。
+                // setEngine 会清标记、写回 DataStore、通知 Activity 切引擎。
+                if (saved == Engine.MPV && isMpvCrashMarkerSet()) {
+                    setEngine(Engine.MEDIA3)
+                    _status.value = "mpv 上次异常退出，已切回 Media3（切台不黑屏、秒开都在）"
+                } else {
+                    _engine.value = saved
+                }
+            }
         }
         viewModelScope.launch {
             store.aspect.collect { _aspect.value = it }
@@ -209,9 +233,13 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
             _epgApis.value = store.epgApiSources()
             _epgIdMap.value = store.epgIdMap()
             epgRepo.setIdMap(_epgIdMap.value)
-            // 启动时更新全量节目单（EPG 设置里可关）
+            // 启动时更新全量节目单（EPG 设置里可关）。失败不报：手机网连不上节目单
+            // 服务器是常事（15~30 秒超时），按频道接口仍能看节目单，别每次打开都弹报错。
+            // 只有成功才提示；手动更新失败才在设置里显示。
             if (store.epgUpdateOnStart.first()) {
-                refreshXmltv { msg -> reportStatus(msg) }
+                refreshXmltv { msg ->
+                    if (msg.startsWith("节目单已更新")) reportStatus(msg)
+                }
             }
         }
         // 时钟（只在菜单/节目单/信息条打开时显示，30 秒一跳够用了）
@@ -555,6 +583,8 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setEngine(engine: Engine) {
         viewModelScope.launch { store.setEngine(engine) }
+        // 切到 mpv 就立标记；切回 Media3 就清掉。崩了没机会清，下次启动就知道回退。
+        setMpvCrashMarker(engine == Engine.MPV)
         _engine.value = engine
         onEngineChange?.invoke(engine)
     }
