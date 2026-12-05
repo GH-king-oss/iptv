@@ -13,6 +13,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -50,7 +52,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.documentfile.provider.DocumentFile
 import androidx.tv.material3.Text
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -91,36 +92,6 @@ private fun copyPlaylistFromUri(context: Context, uri: Uri): Pair<String, String
         val displayName = name.substringBeforeLast(".").ifBlank { "本地直播源" }
         displayName to out.absolutePath
     }.getOrNull()
-}
-
-/** 台标文件夹：递归扫子文件夹，把所有 png/jpg/jpeg/webp 拷到 App 自己的 logos 目录，返回拷了几张。 */
-private fun copyLogosFromTree(context: Context, treeUri: Uri): Int {
-    return runCatching {
-        val dir = File(context.filesDir, "logos").apply { mkdirs() }
-        val root = DocumentFile.fromTreeUri(context, treeUri) ?: return 0
-        var count = 0
-        fun walk(folder: DocumentFile) {
-            for (file in folder.listFiles()) {
-                if (file.isDirectory) {
-                    walk(file)
-                    continue
-                }
-                if (!file.isFile) continue
-                val name = file.name ?: continue
-                val lower = name.lowercase()
-                if (!(lower.endsWith(".png") || lower.endsWith(".jpg") ||
-                        lower.endsWith(".jpeg") || lower.endsWith(".webp"))
-                ) continue
-                val out = File(dir, name)
-                context.contentResolver.openInputStream(file.uri)?.use { input ->
-                    FileOutputStream(out).use { output -> input.copyTo(output) }
-                }
-                count++
-            }
-        }
-        walk(root)
-        count
-    }.getOrDefault(0)
 }
 
 @Composable
@@ -419,26 +390,31 @@ private fun PlaybackSettingsPanel(vm: IptvViewModel) {
     val autoReconnect by vm.autoReconnect.collectAsState()
     val backToPrev by vm.backToPrev.collectAsState()
     val showChannelNumbers by vm.showChannelNumbers.collectAsState()
+    val showLogo by vm.showLogo.collectAsState()
     val aspect by vm.aspect.collectAsState()
     val engine by vm.engine.collectAsState()
-    Text(text = "播放设置", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-    Spacer(Modifier.height(8.dp))
-    ToggleRow("打开播上次频道", "不用每次重新找台", autoResume) { vm.setAutoResume(!autoResume) }
-    ToggleRow("数字键换台", "按遥控器数字直接跳频道", digitSwitch) { vm.setDigitSwitch(!digitSwitch) }
-    ToggleRow("断网自动重连", "网络闪断后自己恢复", autoReconnect) { vm.setAutoReconnect(!autoReconnect) }
-    ToggleRow("返回键回上个频道", "两个台来回看", backToPrev) { vm.setBackToPrev(!backToPrev) }
-    ToggleRow("显示频道号", "关掉后，频道列表的序号、信息栏大号、主菜单分组里的频道数都隐藏", showChannelNumbers) { vm.setShowChannelNumbers(!showChannelNumbers) }
-    CycleRow("画面比例", "老节目 4:3 的可以拉满屏", aspect.label) {
-        val next = when (aspect) {
-            AspectMode.AUTO -> AspectMode.FILL_16_9
-            AspectMode.FILL_16_9 -> AspectMode.RATIO_4_3
-            AspectMode.RATIO_4_3 -> AspectMode.ORIGINAL
-            AspectMode.ORIGINAL -> AspectMode.AUTO
+    // 横屏高度不够时下面几项会被切掉，加滚动，滑下去就能点到。
+    Column(Modifier.verticalScroll(rememberScrollState())) {
+        Text(text = "播放设置", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(8.dp))
+        ToggleRow("打开播上次频道", "不用每次重新找台", autoResume) { vm.setAutoResume(!autoResume) }
+        ToggleRow("数字键换台", "按遥控器数字直接跳频道", digitSwitch) { vm.setDigitSwitch(!digitSwitch) }
+        ToggleRow("断网自动重连", "网络闪断后自己恢复", autoReconnect) { vm.setAutoReconnect(!autoReconnect) }
+        ToggleRow("返回键回上个频道", "两个台来回看", backToPrev) { vm.setBackToPrev(!backToPrev) }
+        ToggleRow("显示频道号", "关掉后，频道列表的序号、信息栏大号、主菜单分组里的频道数都隐藏", showChannelNumbers) { vm.setShowChannelNumbers(!showChannelNumbers) }
+        ToggleRow("显示台标", "关掉后，信息栏和频道列表都不显示台标图，只留频道名", showLogo) { vm.setShowLogo(!showLogo) }
+        CycleRow("画面比例", "老节目 4:3 的可以拉满屏", aspect.label) {
+            val next = when (aspect) {
+                AspectMode.AUTO -> AspectMode.FILL_16_9
+                AspectMode.FILL_16_9 -> AspectMode.RATIO_4_3
+                AspectMode.RATIO_4_3 -> AspectMode.ORIGINAL
+                AspectMode.ORIGINAL -> AspectMode.AUTO
+            }
+            vm.setAspect(next)
         }
-        vm.setAspect(next)
-    }
-    CycleRow("播放器", "Media3 默认，可切 mpv，都是最新版内核", if (engine == Engine.MEDIA3) "Media3" else "mpv") {
-        vm.setEngine(if (engine == Engine.MEDIA3) Engine.MPV else Engine.MEDIA3)
+        CycleRow("播放器", "Media3 默认，可切 mpv，都是最新版内核", if (engine == Engine.MEDIA3) "Media3" else "mpv") {
+            vm.setEngine(if (engine == Engine.MEDIA3) Engine.MPV else Engine.MEDIA3)
+        }
     }
 }
 
@@ -446,43 +422,33 @@ private fun PlaybackSettingsPanel(vm: IptvViewModel) {
 private fun ChannelManagePanel(vm: IptvViewModel) {
     val favorites by vm.favorites.collectAsState()
     val channels by vm.channels.collectAsState()
-    val logoDir by vm.logoDir.collectAsState()
+    val logoSource by vm.logoSource.collectAsState()
     val favChannels = channels.filter { it.id in favorites }
-    // 台标文件夹选择器：点开系统文件夹，挑 logo 文件夹，里面的 png/jpg（包括子文件夹）都拷到 App 自己目录。
-    // 安卓 11+ 不让 App 直接读 /sdcard/... 这种手填的路径，所以只留“选择文件夹”，不留手动填路径。
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var logoPickMsg by remember { mutableStateOf<String?>(null) }
-    val logoFolderPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocumentTree(),
-    ) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch(Dispatchers.IO) {
-            val count = copyLogosFromTree(context, uri)
-            withContext(Dispatchers.Main) {
-                if (count > 0) {
-                    val dir = File(context.filesDir, "logos").absolutePath
-                    vm.setLogoDir(dir)
-                    logoPickMsg = "已复制 $count 张台标（包括子文件夹）"
-                } else {
-                    logoPickMsg = "这个文件夹（含子文件夹）里没有 png/jpg 台标图"
-                }
-            }
-        }
-    }
+    val status by vm.status.collectAsState()
     Text(text = "频道管理", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
     Spacer(Modifier.height(8.dp))
-    Text(text = "在频道列表长按 OK 可以收藏 / 取消收藏；收藏的台置顶在“我的收藏”", color = IptvColors.Muted, fontSize = 17.sp)
+    Text(text = "在频道列表长按可以收藏 / 取消收藏；收藏的台置顶在“我的收藏”", color = IptvColors.Muted, fontSize = 17.sp)
     Spacer(Modifier.height(16.dp))
-    Text(text = "台标文件夹（没有 tvg-logo 的台，按名字在这里找 png/jpg，子文件夹也找）", color = Color.White, fontSize = 19.sp)
-    Spacer(Modifier.height(8.dp))
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        RowButton("选择文件夹") { logoFolderPicker.launch(null) }
-        if (logoDir != null) {
-            Text(text = "已选：$logoDir", color = IptvColors.Muted, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-        }
+    // 台标来源：默认走 APK 里 assets/logos 文件夹（你往 APK 里加图，打开就显示）；
+    // 切到“直播源台标”就只用源自带的 tvg-logo，节目单加载完后台预取进缓存。
+    CycleRow(
+        "台标来源",
+        "自定义文件夹 = APK 里 assets/logos 的图（默认）；直播源台标 = 源自带的 tvg-logo",
+        if (logoSource == "source") "直播源台标" else "自定义文件夹",
+    ) {
+        vm.setLogoSource(if (logoSource == "source") "folder" else "source")
     }
-    logoPickMsg?.let {
+    Spacer(Modifier.height(8.dp))
+    Text(
+        text = "自定义文件夹位置：APK 里的 assets/logos。用文件管理器打开 APK，把台标图（湖南卫视.png 这种，按频道名命名）放进这个文件夹，装好就显示，不用在 App 里选。",
+        color = IptvColors.Muted, fontSize = 17.sp,
+    )
+    Spacer(Modifier.height(12.dp))
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        RowButton("清除台标缓存") { vm.clearLogoCache() }
+        Text(text = "只清 App 自己的缓存，不删你手机原文件夹里的图", color = IptvColors.Muted, fontSize = 16.sp, modifier = Modifier.weight(1f))
+    }
+    status?.let {
         Spacer(Modifier.height(8.dp))
         Text(text = it, color = IptvColors.Muted, fontSize = 17.sp)
     }
