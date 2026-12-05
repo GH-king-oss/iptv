@@ -338,11 +338,11 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
-        // 时钟（只在菜单/节目单/信息条打开时显示，30 秒一跳够用了）
+        // 时钟（信息条进度条要实时同步，1 秒一跳；只改一个 Long 值，不占内存）
         viewModelScope.launch {
             while (true) {
                 _nowMillis.value = System.currentTimeMillis()
-                delay(30_000)
+                delay(1_000)
             }
         }
         // 预约到点检查（App 在前台时弹框确认）
