@@ -3,6 +3,7 @@ package com.iptv.tv.data
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
@@ -43,6 +44,7 @@ class AppStore(private val context: Context) {
         private val ACTIVE_EPG_ID = stringPreferencesKey("active_epg_id")
         private val SHOW_CHANNEL_NUMBERS = booleanPreferencesKey("show_channel_numbers")
         private val SHOW_LOGO = booleanPreferencesKey("show_logo")
+        private val MASK_STRENGTH = intPreferencesKey("mask_strength")
         private val LOGO_SOURCE = stringPreferencesKey("logo_source")
     }
 
@@ -86,6 +88,8 @@ class AppStore(private val context: Context) {
     val epgUpdateOnChange: Flow<Boolean> = context.dataStore.data.map { it[EPG_UPDATE_ON_CHANGE] ?: true }
     val showChannelNumbers: Flow<Boolean> = context.dataStore.data.map { it[SHOW_CHANNEL_NUMBERS] ?: true }
     val showLogo: Flow<Boolean> = context.dataStore.data.map { it[SHOW_LOGO] ?: true }
+    // 主菜单背景遮罩强度（百分比）：默认 70（亮客厅），夜间 45–55。
+    val maskStrength: Flow<Int> = context.dataStore.data.map { it[MASK_STRENGTH] ?: 70 }
     // 台标来源：folder = APK 里 assets/logos 文件夹（默认），source = 直播源自带 tvg-logo。
     val logoSource: Flow<String> = context.dataStore.data.map { it[LOGO_SOURCE] ?: "folder" }
 
@@ -136,6 +140,7 @@ class AppStore(private val context: Context) {
     suspend fun setEpgLastUpdate(v: Long) = context.dataStore.edit { it[EPG_LAST_UPDATE] = v }
     suspend fun setShowChannelNumbers(v: Boolean) = context.dataStore.edit { it[SHOW_CHANNEL_NUMBERS] = v }
     suspend fun setShowLogo(v: Boolean) = context.dataStore.edit { it[SHOW_LOGO] = v }
+    suspend fun setMaskStrength(v: Int) = context.dataStore.edit { it[MASK_STRENGTH] = v }
     suspend fun setLogoSource(v: String) = context.dataStore.edit { it[LOGO_SOURCE] = v }
     suspend fun setActivePlaylistId(id: String) = context.dataStore.edit { it[ACTIVE_PLAYLIST_ID] = id }
     suspend fun setActiveEpgId(id: String) = context.dataStore.edit { it[ACTIVE_EPG_ID] = id }
