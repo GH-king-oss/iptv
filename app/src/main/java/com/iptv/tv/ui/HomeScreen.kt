@@ -306,23 +306,10 @@ private fun ChannelRow(
             )
             .padding(horizontal = 14.dp, vertical = 10.dp),
     ) {
-        // 参考图排版：台标最左边（下面带台名小字），右边是台名 + 节目 + 进度条，齐平排列。
+        // 台标最左边，右边是台名 + 节目 + 进度条，齐平排列；台标上下居中。
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (showLogo) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.width(110.dp),
-                ) {
-                    ChannelLogo(logo, channel.name)
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = channel.name,
-                        color = Color.White,
-                        fontSize = 16.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                ChannelLogo(logo, channel.name)
                 Spacer(Modifier.width(16.dp))
             }
             Column(Modifier.weight(1f)) {
@@ -330,7 +317,7 @@ private fun ChannelRow(
                     Text(
                         text = (if (isFavorite) "❤️ " else "") + channel.name,
                         color = Color.White,
-                        fontSize = 25.sp,
+                        fontSize = 30.sp,
                         fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -345,7 +332,7 @@ private fun ChannelRow(
                     Text(
                         text = nowTitle,
                         color = IptvColors.Muted,
-                        fontSize = 18.sp,
+                        fontSize = 22.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
