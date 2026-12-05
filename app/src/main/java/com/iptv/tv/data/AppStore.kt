@@ -41,11 +41,12 @@ class AppStore(private val context: Context) {
         private val RESERVATIONS = stringPreferencesKey("reservations_json")
         private val ACTIVE_PLAYLIST_ID = stringPreferencesKey("active_playlist_id")
         private val ACTIVE_EPG_ID = stringPreferencesKey("active_epg_id")
-        private val LOGO_DIR = stringPreferencesKey("logo_dir")
         private val SHOW_CHANNEL_NUMBERS = booleanPreferencesKey("show_channel_numbers")
+        private val SHOW_LOGO = booleanPreferencesKey("show_logo")
+        private val LOGO_SOURCE = stringPreferencesKey("logo_source")
     }
 
-    // 默认源：112114 按频道接口（已验证）+ evorit 全量 XMLTV（1410 频道，无湖南都市）。
+    // 默认源：112114 按频道接口（已验证）+ kuke31 全量 XMLTV（gh-proxy 国内加速，510 频道）。
     private fun defaultEpgApis() = listOf(
         EpgApiSource(
             id = "epg112114",
@@ -56,8 +57,8 @@ class AppStore(private val context: Context) {
 
     private fun defaultEpgSources() = listOf(
         SourceEntry(
-            id = "evorit", name = "evorit t.xml.gz",
-            url = "https://epg.112114.xyz/pp.xml", kind = SourceKind.EPG_XMLTV,
+            id = "kuke31", name = "kuke31 all.xml.gz",
+            url = "https://gh-proxy.com/https://raw.githubusercontent.com/kuke31/xmlgz/main/all.xml.gz", kind = SourceKind.EPG_XMLTV,
         )
     )
 
@@ -83,8 +84,10 @@ class AppStore(private val context: Context) {
     val epgLastUpdate: Flow<Long> = context.dataStore.data.map { it[EPG_LAST_UPDATE] ?: 0L }
     val epgUpdateOnStart: Flow<Boolean> = context.dataStore.data.map { it[EPG_UPDATE_ON_START] ?: true }
     val epgUpdateOnChange: Flow<Boolean> = context.dataStore.data.map { it[EPG_UPDATE_ON_CHANGE] ?: true }
-    val logoDir: Flow<String?> = context.dataStore.data.map { it[LOGO_DIR] }
     val showChannelNumbers: Flow<Boolean> = context.dataStore.data.map { it[SHOW_CHANNEL_NUMBERS] ?: true }
+    val showLogo: Flow<Boolean> = context.dataStore.data.map { it[SHOW_LOGO] ?: true }
+    // 台标来源：folder = APK 里 assets/logos 文件夹（默认），source = 直播源自带 tvg-logo。
+    val logoSource: Flow<String> = context.dataStore.data.map { it[LOGO_SOURCE] ?: "folder" }
 
     suspend fun playlistSources(): List<SourceEntry> {
         val json = context.dataStore.data.first()[PLAYLIST_SOURCES] ?: return emptyList()
@@ -131,8 +134,9 @@ class AppStore(private val context: Context) {
     suspend fun setEpgUpdateOnStart(v: Boolean) = context.dataStore.edit { it[EPG_UPDATE_ON_START] = v }
     suspend fun setEpgUpdateOnChange(v: Boolean) = context.dataStore.edit { it[EPG_UPDATE_ON_CHANGE] = v }
     suspend fun setEpgLastUpdate(v: Long) = context.dataStore.edit { it[EPG_LAST_UPDATE] = v }
-    suspend fun setLogoDir(v: String) = context.dataStore.edit { it[LOGO_DIR] = v }
     suspend fun setShowChannelNumbers(v: Boolean) = context.dataStore.edit { it[SHOW_CHANNEL_NUMBERS] = v }
+    suspend fun setShowLogo(v: Boolean) = context.dataStore.edit { it[SHOW_LOGO] = v }
+    suspend fun setLogoSource(v: String) = context.dataStore.edit { it[LOGO_SOURCE] = v }
     suspend fun setActivePlaylistId(id: String) = context.dataStore.edit { it[ACTIVE_PLAYLIST_ID] = id }
     suspend fun setActiveEpgId(id: String) = context.dataStore.edit { it[ACTIVE_EPG_ID] = id }
 
