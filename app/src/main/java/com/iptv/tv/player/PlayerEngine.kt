@@ -81,6 +81,15 @@ class PlayerController(
     private var infoJob: Job? = null
     private var reconnectTries = 0
 
+    /**
+     * 两个引擎各留一个实例复用，不反复创建/销毁。
+     * mpv 的 native 实例（libmpv 单例）反复创建/销毁会崩：切到 mpv 换台闪退、
+     * 退出重启后启动不了，都是这个原因。Media3 反复创建没事，但一起缓存更省事。
+     * 只有 App 退出（release）时才真正销毁两个引擎。
+     */
+    private var media3Engine: PlayerEngine? = null
+    private var mpvEngine: PlayerEngine? = null
+
     private val _state = MutableStateFlow(PlayerState.IDLE)
     val state: StateFlow<PlayerState> = _state.asStateFlow()
 
@@ -100,10 +109,16 @@ class PlayerController(
         }
     }
 
-    /** 建引擎并立刻建好画面 View（还没贴上窗口也行）；贴上窗口时画面再接管。 */
+    /** 建引擎并立刻建好画面 View（还没贴上窗口也行）；贴上窗口时画面再接管。
+     * 引擎只建一次、留着复用：切引擎时不销毁旧引擎，只暂停它。 */
     private fun ensureEngine() {
         if (engine == null) {
-            engine = engineFactory(currentKind).also {
+            engine = when (currentKind) {
+                EngineKind.MEDIA3 -> media3Engine
+                    ?: engineFactory(EngineKind.MEDIA3).also { media3Engine = it }
+                EngineKind.MPV -> mpvEngine
+                    ?: engineFactory(EngineKind.MPV).also { mpvEngine = it }
+            }.also {
                 it.setOnError { msg -> onEngineError(msg) }
             }
             cachedView = engine!!.createView(context)
@@ -118,7 +133,9 @@ class PlayerController(
     fun switchEngine(kind: EngineKind) {
         if (kind == currentKind && engine != null) return
         val url = currentUrl
-        runCatching { engine?.release() }
+        // 只暂停旧引擎，不销毁：mpv 销毁后重建 native 实例会崩。
+        // 旧引擎留着复用，下次切回来直接用；真正销毁只在 App 退出时（release）。
+        runCatching { engine?.pause() }
         engine = null
         cachedView = null
         currentKind = kind
@@ -213,7 +230,11 @@ class PlayerController(
     fun release() {
         reconnectJob?.cancel()
         infoJob?.cancel()
-        runCatching { engine?.release() }
+        // App 退出才真正销毁两个引擎（mpv 的 native 实例只在这里销毁一次）。
+        runCatching { media3Engine?.release() }
+        runCatching { mpvEngine?.release() }
+        media3Engine = null
+        mpvEngine = null
         engine = null
         cachedView = null
     }
