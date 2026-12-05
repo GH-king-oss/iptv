@@ -94,17 +94,20 @@ class Media3Engine(context: Context) : PlayerEngine {
         player.playWhenReady = true
     }
 
-    override fun createView(context: Context): View =
-        PlayerView(context).also {
-            it.player = player
-            it.useController = false // 遥控 UI 由 App 自己的信息条/控制条负责
-            it.setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER) // 不要转圈图标：拿到关键帧就直接出画面
-            // 换台不黑屏：切台时播放器会重置，默认会把画面清成黑的；
-            // 留住上一台的最后一帧，等新台第一帧到了再换，中间不闪黑。
-            it.setKeepContentOnPlayerReset(true)
-            applyAspect(it)
-            playerView = it
-        }
+    override fun createView(context: Context): View {
+        // 用布局里的 PlayerView（TextureView 做画面层）：切台时留住上一台最后一帧，
+        // 新台第一帧到了再换，中间不黑屏。直接 new PlayerView 默认是 SurfaceView，
+        // 切台重配解码器时会清成黑屏，setKeepContentOnPlayerReset 也拦不住。
+        val view = android.view.LayoutInflater.from(context)
+            .inflate(com.iptv.tv.R.layout.media3_player_view, null) as PlayerView
+        view.player = player
+        view.useController = false // 遥控 UI 由 App 自己的信息条/控制条负责
+        view.setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER) // 不要转圈图标：拿到关键帧就直接出画面
+        view.setKeepContentOnPlayerReset(true)
+        applyAspect(view)
+        playerView = view
+        return view
+    }
 
     override fun load(url: String) {
         // 换台先回到正常速度，再重新按缓冲情况调。
