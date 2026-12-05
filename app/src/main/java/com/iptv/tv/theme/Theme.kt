@@ -40,14 +40,14 @@ object IptvColors {
     val Scrim = Color.Black.copy(alpha = 0.35f)
 }
 
-/** 超透薄纱面板：半透明底 + 顶部柔光 + 白边。 */
+/** 深色磨砂面板：半透明深底 + 顶部柔光 + 白边，比之前更遮光。 */
 fun Modifier.sheerPanel(cornerDp: Int = 18): Modifier = this
     .background(
         brush = Brush.verticalGradient(
             listOf(
-                Color.White.copy(alpha = 0.30f),
-                IptvColors.SheerPanel,
-                Color.Black.copy(alpha = 0.10f),
+                Color.White.copy(alpha = 0.12f),
+                Color.Black.copy(alpha = 0.18f),
+                Color.Black.copy(alpha = 0.30f),
             )
         ),
         shape = RoundedCornerShape(cornerDp.dp),
@@ -98,18 +98,13 @@ val cardEnter = fadeIn(animationSpec = tween(250)) +
 /** 卡片/页面退场：淡出。 */
 val cardExit = fadeOut(animationSpec = tween(180))
 
-/** 菜单后的暗角：视频在后面继续播，左侧菜单区压暗一点保证白字可读。
+/** 菜单后的遮罩：整块菜单区均匀铺黑，不渐变到透明，视频在后面继续播。
  * alpha = 遮罩强度（0–1），默认 0.70（亮客厅），夜间 0.45–0.55。 */
 @Composable
 fun MenuScrim(alpha: Float = 0.70f) {
     Box(
         Modifier
             .fillMaxSize()
-            .background(
-                Brush.horizontalGradient(
-                    listOf(Color.Black.copy(alpha = alpha), Color.Transparent),
-                    endX = 900f,
-                )
-            )
+            .background(Color.Black.copy(alpha = alpha))
     )
 }
