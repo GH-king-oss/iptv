@@ -42,6 +42,8 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     private var aspect: AspectMode = AspectMode.ORIGINAL
     private var eofJob: Job? = null
     private var speedJob: Job? = null
+    /** 换台看门狗：10 秒还不出画面就当播失败，报给 Controller 走自动试下一条线路。 */
+    private var stallJob: Job? = null
     private var picRefreshJob: Job? = null
     private var currentSpeed = 1.0
     private var eofReportedFor: String? = null
@@ -145,6 +147,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         currentSpeed = 1.0
         startEofWatch()
         startSpeedWatch()
+        startStallWatch(url)
     }
 
     /**
@@ -153,6 +156,8 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
      * 这类地址基本都是 HLS，直接指定 demuxer=hls；有后缀的走默认探测。
      */
     private fun loadfile(v: MpvView, url: String) {
+        // 先 stop：把上一个卡死的拉流强制断开，否则新的 loadfile 可能排在它后面一直等不到执行。
+        runCatching { v.mpv.command("stop") }
         val path = url.substringBefore("?").substringAfterLast("/")
         val hasKnownSuffix = path.contains(".") &&
             KNOWN_SUFFIXES.any { path.endsWith(it, ignoreCase = true) }
@@ -218,6 +223,8 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     override fun load(url: String) {
         currentUrl = url
         eofReportedFor = null
+        // 手动换台优先：立刻取消上一个台的看门狗，旧的定时器不会再对新台误报。
+        stallJob?.cancel()
         val v = view
         if (v == null || !surfaceReady || v.holder.surface?.isValid != true) {
             // View 还没贴上窗口或 surface 还没好：先记下来，等好再播
@@ -239,6 +246,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         currentSpeed = 1.0
         startEofWatch()
         startSpeedWatch()
+        startStallWatch(url)
     }
 
     override fun play() {
@@ -586,6 +594,31 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         )
     }
 
+    /** 换台看门狗：10 秒还不出画面就当播失败，报给 Controller 走自动试下一条线路。
+     * mpv 只在异常/eof 时报错，连上但一直不给画面的死台不会触发任何错误，App 会
+     * 一直停在加载中、换台也没反应——靠这个看门狗把“死等”变成“报错+自动换线”。
+     * 手动换台会取消旧的看门狗（load() 里 cancel + 按 currentUrl 比对），用户操作优先。 */
+    private fun startStallWatch(url: String) {
+        stallJob?.cancel()
+        stallJob = scope.launch {
+            repeat(10) {
+                delay(1_000)
+                if (currentUrl != url) return@launch
+                val mpv = view?.mpv ?: return@launch
+                // 用户暂停了就不算卡（time-pos 不走是正常的）。
+                val paused = runCatching { mpv.getPropertyString("pause") }.getOrNull()
+                if (paused != "no") return@launch
+                val pos = runCatching { mpv.getPropertyString("time-pos")?.toDoubleOrNull() }.getOrNull()
+                if (pos != null) return@launch
+                val eof = runCatching { mpv.getPropertyString("eof-reached") }.getOrNull()
+                if (eof == "yes") return@launch
+            }
+            if (currentUrl == url) {
+                onError?.invoke("mpv 换台超时：10 秒不出画面")
+            }
+        }
+    }
+
     /** 播完/断流时 mpv 置 eof-reached=yes；每秒看一次，报给 Controller 做自动重连。 */
     private fun startEofWatch() {
         eofJob?.cancel()
@@ -630,6 +663,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     override fun release() {
         eofJob?.cancel()
         speedJob?.cancel()
+        stallJob?.cancel()
         waiterJob?.cancel()
         picRefreshJob?.cancel()
         // 必须用 view 自带的 destroy()：它先把 SurfaceHolder 回调摘掉、再销毁 mpv 实例。
