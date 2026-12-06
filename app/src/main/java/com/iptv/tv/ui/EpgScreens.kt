@@ -36,9 +36,11 @@ import com.iptv.tv.theme.IptvColors
 import com.iptv.tv.theme.MenuScrim
 import com.iptv.tv.theme.dSlashFocus
 import com.iptv.tv.theme.sheerPanel
+import com.iptv.tv.util.dayOffset
 import com.iptv.tv.util.fmtClock
 import com.iptv.tv.util.fmtDateLabel
 import com.iptv.tv.util.fmtHhMm
+import com.iptv.tv.util.startOfToday
 
 @Composable
 private fun PageHeader(title: String, sub: String, nowMillis: Long) {
@@ -120,23 +122,23 @@ private fun ProgrammeRow(
             .clickable { onClick() }
             .dSlashFocus(focused)
             .background(
-                if (isNow) Color.White.copy(alpha = 0.16f) else Color.Transparent,
-                RoundedCornerShape(14.dp),
+                if (isNow) Color.White.copy(alpha = 0.10f) else Color.Transparent,
+                RoundedCornerShape(10.dp),
             )
-            .padding(horizontal = 18.dp, vertical = 12.dp),
+            .padding(horizontal = 18.dp, vertical = 14.dp),
     ) {
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = "${fmtHhMm(programme.startMillis)}–${fmtHhMm(programme.endMillis)}",
                     color = IptvColors.Cyan,
-                    fontSize = 18.sp,
-                    modifier = Modifier.width(190.dp),
+                    fontSize = 26.sp,
+                    modifier = Modifier.width(230.dp),
                 )
                 Text(
                     text = programme.title,
                     color = Color.White,
-                    fontSize = 21.sp,
+                    fontSize = 28.sp,
                     fontWeight = if (isNow) FontWeight.Bold else FontWeight.Normal,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -144,11 +146,66 @@ private fun ProgrammeRow(
                 )
                 if (tag != null) {
                     Spacer(Modifier.width(12.dp))
-                    Text(text = tag, color = IptvColors.Cyan, fontSize = 16.sp)
+                    Text(text = tag, color = IptvColors.Cyan, fontSize = 24.sp)
                 }
             }
-            Spacer(Modifier.height(6.dp))
-            ProgrammeProgress(progress, Modifier.fillMaxWidth())
+            // 进度条只给正在播的节目，下面留一条分隔线。
+            if (isNow) {
+                Spacer(Modifier.height(10.dp))
+                ProgrammeProgress(progress, Modifier.fillMaxWidth())
+            }
+        }
+    }
+}
+
+/** 节目单 7 天日期条：今天 + 往后 6 天，点一下直接跳到那天。 */
+@Composable
+private fun DateStrip(vm: IptvViewModel) {
+    val selected by vm.epgDate.collectAsState()
+    val today = startOfToday()
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 48.dp)
+            .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+    ) {
+        for (i in 0..6) {
+            val day = dayOffset(today, i)
+            DateStripItem(
+                modifier = Modifier.weight(1f),
+                day = day,
+                isToday = day == today,
+                isSelected = day == selected,
+                onClick = { vm.setEpgDate(day) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun DateStripItem(modifier: Modifier, day: Long, isToday: Boolean, isSelected: Boolean, onClick: () -> Unit) {
+    val label = fmtDateLabel(day).split(" ")
+    val datePart = label.getOrElse(0) { "" }
+    val weekPart = if (isToday) "今天" else label.getOrElse(1) { "" }
+    var focused by remember { mutableStateOf(false) }
+    Box(
+        modifier
+            .focusable()
+            .onFocusChanged { focused = it.isFocused }
+            .clickable { onClick() }
+            .dSlashFocus(focused || isSelected)
+            .background(
+                if (isSelected) Color.White.copy(alpha = 0.14f) else Color.Transparent,
+                RoundedCornerShape(8.dp),
+            )
+            .padding(vertical = 10.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(text = datePart, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+            Text(text = weekPart, color = Color.White.copy(alpha = 0.75f), fontSize = 20.sp)
         }
     }
 }
@@ -196,8 +253,29 @@ fun ProgrammeListScreen(vm: IptvViewModel) {
     Box(Modifier.fillMaxSize()) {
         MenuScrim()
         Column(Modifier.fillMaxSize()) {
-            PageHeader(channel?.name ?: "节目单", "· 完整节目单", nowMillis)
-            DateSwitcher(vm)
+            // 顶栏：左上台标 + 台名，右上青色大时钟。
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 48.dp, vertical = 22.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (channel != null) {
+                    ChannelLogo(vm.logoFor(channel!!), channel!!.name)
+                    Spacer(Modifier.width(16.dp))
+                    Text(
+                        text = channel!!.name,
+                        color = Color.White,
+                        fontSize = 32.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                } else {
+                    Text(text = "节目单", color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.Bold)
+                }
+                Spacer(Modifier.weight(1f))
+                Text(text = fmtClock(nowMillis), color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.Bold)
+            }
+            DateStrip(vm)
             Spacer(Modifier.height(16.dp))
             if (programmes.isEmpty()) {
                 EmptyEpgHint(channel?.name)
@@ -207,20 +285,20 @@ fun ProgrammeListScreen(vm: IptvViewModel) {
                         .fillMaxWidth()
                         .weight(1f)
                         .padding(horizontal = 40.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     items(programmes, key = { it.startMillis }) { p ->
                         val tag = when {
-                            nowMillis in p.startMillis until p.endMillis -> "正在播"
+                            nowMillis in p.startMillis until p.endMillis -> "● 正在播"
                             p.endMillis <= nowMillis ->
-                                if (channel?.catchupSource != null) "已播 · 可回看" else "已播"
-                            else -> "未播 · 可预约"
+                                if (channel?.catchupSource != null) "可回看" else "已播"
+                            else -> "可预约"
                         }
                         ProgrammeRow(p, nowMillis, tag) { vm.openProgrammeDetail(p) }
                     }
                 }
             }
-            HintBar("←→ 切换日期", "↑↓ 选节目", "OK 回看 / 预约", "返回 退出")
+            HintBar("左右 切日期", "上下 选节目", "OK 回看 / 预约", "返回 退出")
         }
     }
 }
