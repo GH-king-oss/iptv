@@ -41,11 +41,9 @@ data class SourceEntry(
 
 enum class SourceKind { PLAYLIST, EPG_XMLTV, EPG_API }
 
-/** EPG 按频道接口的一条配置。112114 已验证可用：
- *  https://epg.112114.xyz/?ch={name}&date={date}
- *  返回 {"epg_data":[{"title","start":"HH:mm","end":"HH:mm","desc"}]}；
- *  湖南都市只有“精彩节目”占位时段，湖南卫视等是真节目名。
- *  erw.cc 同格式返回空，不要用。 */
+/** EPG 按频道接口的一条配置（用户自填，默认无）。
+ *  模板含 {name} 与 {date}（yyyy-MM-dd），返回 {"epg_data":[{"title","start":"HH:mm","end":"HH:mm","desc"}]}。
+ *  112114 接口已移除：用户侧被屏蔽，只用默认 XMLTV 源。 */
 data class EpgApiSource(
     val id: String,
     val name: String,
