@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.AttributeSet
 import android.view.View
 import com.iptv.tv.data.AspectMode
+import com.iptv.tv.data.PictureSettings
 // 注意：mpv 的包名以 Kotlin 关键字 is 开头，import 必须加反引号，否则 7:8 报语法错。
 import `is`.xyz.mpv.BaseMPVView
 import kotlinx.coroutines.CoroutineScope
@@ -25,37 +26,75 @@ import kotlinx.coroutines.launch
  * - BaseMPVView：initialize(configDir, cacheDir)、initOptions()、getMpv()。
  * 若以后升级 mpv-android-lib 版本，只改这一个文件；Media3 仍是默认引擎，
  * mpv 出问题不影响 App 正常播。
+ *
+ * 画质增强（2026-12-06）：vo=gpu-next（glsl-shader-opts 只有 gpu-next 才认），
+ * 老电视盒驱动建不起 gpu-next 时自动退回 vo=gpu + 预烘焙 CAS 文件，不用用户动手。
+ * 着色器链固定：降噪 nlmeans → 超分 FSRCNNX/Anime4K → 锐化 CAS。
+ * Anime4K 开自动关 AI 超分和降噪（Restore 自带降噪）；关 Anime4K 不自动恢复。
+ * 4K 源（w>=3840 或 h>=2160）自动旁路：跳过超分、降噪最高弱、插帧关，
+ * 只留去色带/CAS/色彩预设；回到 1080p 以下自动恢复。
  */
 class MpvEngine(private val appContext: Context) : PlayerEngine {
     override val name: String = "mpv"
 
     private var view: MpvView? = null
     private var onError: ((String) -> Unit)? = null
-    private var aspect: AspectMode = AspectMode.AUTO
+    private var aspect: AspectMode = AspectMode.ORIGINAL
     private var eofJob: Job? = null
     private var speedJob: Job? = null
+    private var picRefreshJob: Job? = null
     private var currentSpeed = 1.0
     private var eofReportedFor: String? = null
     private var currentUrl: String? = null
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
+    /** 画质增强当前设置（面板改动即生效、AppStore 自动保存）。 */
+    private var picSettings: PictureSettings = PictureSettings()
+    /** 按住对比：true 时临时显示原片（全部增强关闭），松开恢复 picSettings。 */
+    private var compareOriginal: Boolean = false
+    /** vo 兜底标记：gpu-next 建不起来时退回 vo=gpu，CAS 改用预烘焙文件。 */
+    private var voFallback: Boolean = false
+    /** HDR 条件配置是否已生效：切回 SDR 频道时要把参数复位回 auto。 */
+    private var hdrProfileActive: Boolean = false
+    private var shadersCopied: Boolean = false
+
     /** D 斜杠焦点款同款思路：mpv 画面层就是一个 SurfaceView，选项在 initOptions 里定死。 */
-    private inner class MpvView(context: Context) : BaseMPVView(context, null as AttributeSet?) {
+    private inner class MpvView(context: Context, private val fallback: Boolean = false) :
+        BaseMPVView(context, null as AttributeSet?) {
         override fun initOptions() {
             // setOptionString 是 MPV 的方法（0.1.12 javap 实测），不在 BaseMPVView 上。
-            mpv.setOptionString("vo", "gpu")
+            // vo=gpu-next：glsl-shader-opts（CAS 锐度可调）只有 gpu-next 才认，
+            // vo=gpu 下调了也没用。老盒子驱动建不起 gpu-next 时走 fallback=vo=gpu。
+            mpv.setOptionString("vo", if (fallback) "gpu" else "gpu-next")
+            mpv.setOptionString("gpu-api", "opengl")
             mpv.setOptionString("gpu-context", "android")
             // 硬解换成 mediacodec-copy：直接 mediacodec 在切台重配解码器时
             // 容易在部分机型上崩（native 层，Kotlin 抓不住），copy 模式多一次拷
             // 贝但稳得多，切台不闪退；解不了的自动回落软解。
             mpv.setOptionString("hwdec", "mediacodec-copy")
-            mpv.setOptionString("ao", "audiotrack")
+            // 0.41 新的无 JNI AAudio 后端优先，个别设备不支持时自动往后试。
+            mpv.setOptionString("ao", "aaudio,audiotrack,opensles")
             mpv.setOptionString("cache", "yes")
-            mpv.setOptionString("demuxer-readahead-secs", "0.5") // 起播快：少预读，拿到关键帧就上屏
+            // 直播默认 display-vdrop（不插帧、不改速）；运动补偿是另外的手动开关。
+            mpv.setOptionString("video-sync", "display-vdrop")
+            // 缩放器：弱设备/手机用 spline36（省电不糊），dscale 固定 mitchell，
+            // cscale 固定 spline36；antiring 0.6 压振铃。
+            mpv.setOptionString("scale", "spline36")
+            mpv.setOptionString("dscale", "mitchell")
+            mpv.setOptionString("cscale", "spline36")
+            mpv.setOptionString("scale-antiring", "0.6")
+            mpv.setOptionString("dither-depth", "auto")
+            mpv.setOptionString("temporal-dither", "yes")
+            mpv.setOptionString("video-latency-hacks", "yes")
+            mpv.setOptionString("blend-subtitles", "video")
             mpv.setOptionString("audio-pitch-correction", "yes") // 变速时声音不变调
-            // 异常流缓冲硬上限：解复用缓存 32MB、缓存最多 30 秒，再烂的源也拖不垮内存。
-            mpv.setOptionString("demuxer-max-bytes", "33554432")
-            mpv.setOptionString("cache-secs", "30")
+            // 缓冲（2026-12-06 定稿）：cache-secs=10、demuxer-max-bytes=64MiB、
+            // readahead=10 秒、network-timeout=10 秒；demuxer-max-back-bytes
+            // 保持默认——用户要暂停/时移，置 0 会断了回看。
+            mpv.setOptionString("demuxer-max-bytes", "67108864")
+            mpv.setOptionString("cache-secs", "10")
+            mpv.setOptionString("demuxer-readahead-secs", "10")
+            mpv.setOptionString("network-timeout", "10")
             mpv.setOptionString("keep-open", "no")
             // 无后缀 HLS（如凤凰卫视 fhzw）：分片地址也没有后缀，ffmpeg 的 HLS 解复用
             // 默认挑格式，无后缀分片直接拒掉。只关 extension_picky 即可（ffprobe
@@ -90,6 +129,8 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             loadfile(v, url)
             v.mpv.setPropertyString("pause", "no")
             v.mpv.setPropertyString("speed", "1")
+            applyPictureSettingsNow()
+            schedulePicRefresh()
         }.onFailure { e ->
             onError?.invoke("mpv 调用失败：${e::class.java.simpleName}: ${e.message}")
             return
@@ -130,11 +171,25 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
 
     override fun createView(context: Context): View {
         if (view == null) {
-            view = MpvView(context).also {
-                it.initialize(
-                    context.filesDir.resolve("mpv").apply { mkdirs() }.absolutePath,
-                    context.cacheDir.resolve("mpv").apply { mkdirs() }.absolutePath,
-                )
+            // gpu-next 建不起来（老电视盒驱动）就自动退回 vo=gpu + 预烘焙 CAS，
+            // 不用用户动手；重试前把失败的 view 丢掉。
+            val created = runCatching {
+                MpvView(context).also {
+                    it.initialize(
+                        context.filesDir.resolve("mpv").apply { mkdirs() }.absolutePath,
+                        context.cacheDir.resolve("mpv").apply { mkdirs() }.absolutePath,
+                    )
+                }
+            }.getOrElse {
+                voFallback = true
+                MpvView(context, fallback = true).also {
+                    it.initialize(
+                        context.filesDir.resolve("mpv").apply { mkdirs() }.absolutePath,
+                        context.cacheDir.resolve("mpv").apply { mkdirs() }.absolutePath,
+                    )
+                }
+            }
+            view = created.also {
                 it.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
                     override fun onViewAttachedToWindow(v: View) {
                         surfaceReady = true
@@ -166,6 +221,8 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             loadfile(v, url)
             v.mpv.setPropertyString("pause", "no")
             v.mpv.setPropertyString("speed", "1")
+            applyPictureSettingsNow()
+            schedulePicRefresh()
         }.onFailure { e ->
             onError?.invoke("mpv 调用失败：${e::class.java.simpleName}: ${e.message}")
             return
@@ -195,15 +252,246 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
 
     private fun applyAspect() {
         // 读不到 mpv（刚销毁）就跳过，别崩。
+        // 原始：不改比例、不裁切；16:9/4:3：强制指定比例；铺满：原比例 + panscan=1
+        // 充满屏幕（裁掉溢出）；拉伸：比例改成屏幕比例，忽略原比例直接拉满。
         runCatching {
-            view?.mpv?.setPropertyString(
-                "video-aspect-override",
-                when (aspect) {
-                    AspectMode.AUTO, AspectMode.ORIGINAL -> "-1"
-                    AspectMode.FILL_16_9 -> "16:9"
-                    AspectMode.RATIO_4_3 -> "4:3"
-                },
-            )
+            val mpv = view?.mpv ?: return@runCatching
+            when (aspect) {
+                AspectMode.ORIGINAL -> {
+                    mpv.setPropertyString("video-aspect-override", "-1")
+                    mpv.setPropertyString("panscan", "0")
+                }
+                AspectMode.FILL_16_9 -> {
+                    mpv.setPropertyString("video-aspect-override", "16:9")
+                    mpv.setPropertyString("panscan", "0")
+                }
+                AspectMode.RATIO_4_3 -> {
+                    mpv.setPropertyString("video-aspect-override", "4:3")
+                    mpv.setPropertyString("panscan", "0")
+                }
+                AspectMode.FILL -> {
+                    mpv.setPropertyString("video-aspect-override", "-1")
+                    mpv.setPropertyString("panscan", "1")
+                }
+                AspectMode.STRETCH -> {
+                    mpv.setPropertyString("video-aspect-override", displayAspectRatio())
+                    mpv.setPropertyString("panscan", "0")
+                }
+            }
+        }
+    }
+
+    /** 屏幕比例（宽/高，小数）：拉伸模式用它把画面直接拉满屏。 */
+    private fun displayAspectRatio(): String {
+        val dm = appContext.resources.displayMetrics
+        val ratio = dm.widthPixels.toFloat() / dm.heightPixels.coerceAtLeast(1).toFloat()
+        return "%.4f".format(ratio)
+    }
+
+    // ---------- 画质增强 ----------
+
+    /** APK 里 assets/shaders 下的着色器文件（首次用时拷到 mpv 配置目录）。 */
+    private val SHADER_ASSETS = listOf(
+        "shaders/FSRCNNX_x2_8-0-4-1.glsl",
+        "shaders/FSRCNNX_x2_16-0-4-1.glsl",
+        "shaders/KrigBilateral.glsl",
+        "shaders/nlmeans_weak.glsl",
+        "shaders/nlmeans_medium.glsl",
+        "shaders/nlmeans_strong.glsl",
+        "shaders/CAS.glsl",
+        "shaders/CAS_0.3.glsl",
+        "shaders/CAS_0.5.glsl",
+        "shaders/CAS_0.8.glsl",
+        "shaders/CAS_1.0.glsl",
+        "shaders/anime4k/Anime4K_Clamp_Highlights.glsl",
+        "shaders/anime4k/Anime4K_Restore_CNN_M.glsl",
+        "shaders/anime4k/Anime4K_Restore_CNN_Soft_M.glsl",
+        "shaders/anime4k/Anime4K_Upscale_CNN_x2_M.glsl",
+        "shaders/anime4k/Anime4K_Upscale_CNN_x2_S.glsl",
+        "shaders/anime4k/Anime4K_AutoDownscalePre_x2.glsl",
+        "shaders/anime4k/Anime4K_AutoDownscalePre_x4.glsl",
+        "shaders/anime4k/Anime4K_Upscale_Denoise_CNN_x2_M.glsl",
+    )
+
+    private fun shaderDir() = appContext.filesDir.resolve("mpv/shaders").apply { mkdirs() }
+
+    private fun ensureShadersCopied() {
+        if (shadersCopied) return
+        shadersCopied = true
+        val dir = shaderDir()
+        // 版本文件：着色器更新后改这个号，App 下次启动会重新拷一遍。
+        val versionFile = dir.resolve("version.txt")
+        if (versionFile.exists() && versionFile.readText().trim() == SHADER_VERSION) return
+        for (asset in SHADER_ASSETS) {
+            val dest = dir.resolve(asset.substringAfterLast("/"))
+            runCatching {
+                appContext.assets.open(asset).use { input ->
+                    dest.outputStream().use { output -> input.copyTo(output) }
+                }
+            }
+        }
+        runCatching { versionFile.writeText(SHADER_VERSION) }
+    }
+
+    private fun shaderPath(name: String): String = shaderDir().resolve(name).absolutePath
+
+    override fun applyPictureSettings(settings: PictureSettings) {
+        picSettings = settings
+        applyPictureSettingsNow()
+    }
+
+    override fun setCompareOriginal(showOriginal: Boolean) {
+        compareOriginal = showOriginal
+        applyPictureSettingsNow()
+    }
+
+    /**
+     * 把当前画质设置应用到 mpv。链顺序固定：降噪 → 超分 → 锐化 CAS。
+     * 按住对比时临时用全关设置；4K 源自动旁路超分、降噪封顶弱、插帧关。
+     * video-params 刚换台时还读不到：立即应用一遍非条件部分，再由
+     * schedulePicRefresh() 3 秒后重算一遍条件部分（隔行/HDR/4K）。
+     */
+    private fun applyPictureSettingsNow() {
+        val mpv = view?.mpv ?: return
+        ensureShadersCopied()
+        val s = if (compareOriginal) PictureSettings() else picSettings
+        // 4K 判定：读不到分辨率（还没出画面）先按非 4K 处理，延时刷新会纠正。
+        val w = runCatching { mpv.getPropertyString("video-params/w")?.toIntOrNull() }.getOrNull() ?: 0
+        val h = runCatching { mpv.getPropertyString("video-params/h")?.toIntOrNull() }.getOrNull() ?: 0
+        val is4K = w >= 3840 || h >= 2160
+
+        val shaders = mutableListOf<String>()
+        val anime = s.anime4k
+        // Anime4K 开自动关 AI 超分和降噪（Restore 自带降噪）；关了不自动恢复。
+        val denoise = if (anime != "OFF" || compareOriginal) "OFF" else s.denoise
+        if (denoise != "OFF") {
+            // 4K 降噪封顶弱。
+            val tier = if (is4K) "weak" else denoise.lowercase()
+            shaders += shaderPath("nlmeans_$tier.glsl")
+        }
+        if (anime != "OFF" && !compareOriginal) {
+            // Anime4K 官方链顺序：先 Clamp_Highlights（压高光防 CNN 伪影），
+            // 再 Restore，最后 Upscale。A=老动画（Restore），B=720p（Restore_Soft），
+            // C=干净高清（Upscale_Denoise，不用 Restore）。
+            shaders += shaderPath("Anime4K_Clamp_Highlights.glsl")
+            when (anime) {
+                "A" -> {
+                    shaders += shaderPath("Anime4K_Restore_CNN_M.glsl")
+                    shaders += shaderPath("Anime4K_Upscale_CNN_x2_M.glsl")
+                }
+                "B" -> {
+                    shaders += shaderPath("Anime4K_Restore_CNN_Soft_M.glsl")
+                    shaders += shaderPath("Anime4K_Upscale_CNN_x2_M.glsl")
+                }
+                else -> shaders += shaderPath("Anime4K_Upscale_Denoise_CNN_x2_M.glsl")
+            }
+        } else if (s.aiUpscale && !is4K && !compareOriginal) {
+            when (s.upscaleLevel) {
+                "MEDIUM" -> shaders += shaderPath("FSRCNNX_x2_16-0-4-1.glsl")
+                "EXTREME" -> {
+                    shaders += shaderPath("FSRCNNX_x2_16-0-4-1.glsl")
+                    shaders += shaderPath("KrigBilateral.glsl")
+                }
+                else -> shaders += shaderPath("FSRCNNX_x2_8-0-4-1.glsl")
+            }
+        }
+        // 锐化 CAS 永远在链尾（按住对比时也不加，才是真原片）。
+        if (!compareOriginal) {
+            if (voFallback) {
+                // vo=gpu 下 glsl-shader-opts 不生效，用预烘焙好的对应锐度文件。
+                shaders += shaderPath("CAS_${s.sharpness}.glsl")
+            } else {
+                shaders += shaderPath("CAS.glsl")
+            }
+        }
+        runCatching { mpv.setPropertyString("glsl-shaders", shaders.joinToString(",")) }
+        if (!voFallback && !compareOriginal) {
+            // 注意：set glsl-shader-opts 会替换整个列表；目前只有 CAS 一个可调
+            // 着色器，一次写全就行。
+            runCatching { mpv.setPropertyString("glsl-shader-opts", "Sharpness=${s.sharpness}") }
+        }
+
+        // 去色带（关=deband=no，其余按档位给参数）。
+        runCatching {
+            if (s.deband == "OFF" || compareOriginal) {
+                mpv.setPropertyString("deband", "no")
+            } else {
+                val p = PictureSettings.DEBAND_PARAMS[s.deband] ?: PictureSettings.DEBAND_PARAMS["MEDIUM"]!!
+                mpv.setPropertyString("deband", "yes")
+                mpv.setPropertyString("deband-iterations", p[0].toString())
+                mpv.setPropertyString("deband-threshold", p[1].toString())
+                mpv.setPropertyString("deband-range", p[2].toString())
+                mpv.setPropertyString("deband-grain", p[3].toString())
+            }
+        }
+        // S 形放大（关=不改默认值，只在开时写死中心 0.75/斜率 6.5）。
+        runCatching {
+            if (s.sigmoid && !compareOriginal) {
+                mpv.setPropertyString("sigmoid-upscaling", "yes")
+                mpv.setPropertyString("sigmoid-center", "0.75")
+                mpv.setPropertyString("sigmoid-slope", "6.5")
+            } else {
+                mpv.setPropertyString("sigmoid-upscaling", "no")
+            }
+        }
+        // 色彩预设：mpv 原生均衡器（亮度/对比度/饱和度/伽马），不是 3D LUT。
+        runCatching {
+            val p = PictureSettings.COLOR_PRESETS[s.colorPreset] ?: PictureSettings.COLOR_PRESETS["ORIGINAL"]!!
+            mpv.setPropertyString("brightness", p[0].toString())
+            mpv.setPropertyString("contrast", p[1].toString())
+            mpv.setPropertyString("saturation", p[2].toString())
+            mpv.setPropertyString("gamma", p[3].toString())
+        }
+        // 运动补偿：mpv interpolation=yes 只是 tscale 插帧，不是真 MEMC，
+        // 只给 24/25fps 电影用；直播/球赛默认 display-vdrop + 不插帧。
+        // 4K 自动关插帧。
+        runCatching {
+            mpv.setPropertyString("interpolation", if (s.memc && !is4K && !compareOriginal) "yes" else "no")
+        }
+        applyConditionalProfiles()
+    }
+
+    /** 条件配置：隔行自动去隔行，HDR 自动转 SDR；切回 SDR 时把参数复位。 */
+    private fun applyConditionalProfiles() {
+        val mpv = view?.mpv ?: return
+        runCatching {
+            val interlaced = mpv.getPropertyString("video-frame-info/interlaced")
+            mpv.setPropertyString("deinterlace", if (interlaced == "yes") "yes" else "no")
+        }
+        runCatching {
+            val gamma = mpv.getPropertyString("video-params/gamma")
+            if (gamma == "pq" || gamma == "hlg") {
+                hdrProfileActive = true
+                mpv.setPropertyString("target-prim", "bt.709")
+                mpv.setPropertyString("target-trc", "bt.1886")
+                mpv.setPropertyString("tone-mapping", "bt.2446a")
+                mpv.setPropertyString("target-peak", "100")
+                mpv.setPropertyString("hdr-compute-peak", "yes")
+                // HDR 专属：高光峰值统计分位数 + 局部对比度恢复，只在 HDR 条件块里，
+                // 8 档 SDR 色彩预设只改均衡器，绝不碰这些参数。
+                mpv.setPropertyString("hdr-peak-percentile", "99.995")
+                mpv.setPropertyString("hdr-contrast-recovery", "0.30")
+            } else if (hdrProfileActive) {
+                hdrProfileActive = false
+                mpv.setPropertyString("target-prim", "auto")
+                mpv.setPropertyString("target-trc", "auto")
+                mpv.setPropertyString("tone-mapping", "auto")
+                mpv.setPropertyString("target-peak", "auto")
+                mpv.setPropertyString("hdr-compute-peak", "no")
+                // 回 SDR 时把 HDR 参数复位到 mpv 默认值（和上面 HDR 分支的值相同，
+                // 写出来是为了隔离：HDR 参数只属于这个条件块）。
+                mpv.setPropertyString("hdr-peak-percentile", "99.995")
+                mpv.setPropertyString("hdr-contrast-recovery", "0.30")
+            }
+        }
+    }
+
+    /** 换台后 3 秒重算一遍画质设置：这时 video-params（分辨率/隔行/HDR）已就绪。 */
+    private fun schedulePicRefresh() {
+        picRefreshJob?.cancel()
+        picRefreshJob = scope.launch {
+            delay(3000)
+            applyPictureSettingsNow()
         }
     }
 
@@ -280,6 +568,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         eofJob?.cancel()
         speedJob?.cancel()
         waiterJob?.cancel()
+        picRefreshJob?.cancel()
         // 必须用 view 自带的 destroy()：它先把 SurfaceHolder 回调摘掉、再销毁 mpv 实例。
         // 直接调 view.mpv.destroy() 会闪退：view 还贴在窗口上，之后 surfaceDestroyed
         // 会再调一次 detachSurface，native 层对着已销毁的句柄操作就崩了。
@@ -295,6 +584,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     }
 
     companion object {
+        private const val SHADER_VERSION = "1"
         private val KNOWN_SUFFIXES = listOf(
             ".m3u8", ".mp4", ".mpd", ".ts", ".flv", ".mkv",
             ".webm", ".mov", ".m4v", ".avi", ".mp3", ".aac",
