@@ -97,6 +97,13 @@ class PlayerController(
     private var media3Engine: PlayerEngine? = null
     private var mpvEngine: PlayerEngine? = null
 
+    /** mpv 被看门狗确认卡死（10 秒不出画面）：下次手动换到别的台时先重置 mpv 再播，
+     * 否则卡住的解复用器会挡住新台的 loadfile。平时不置位，不会反复重建。 */
+    private var mpvStuck = false
+    /** view 世代：mpv 重置时 +1，界面靠 key(engine, viewEpoch) 重建 AndroidView 换新画面。 */
+    private val _viewEpoch = MutableStateFlow(0)
+    val viewEpoch: StateFlow<Int> = _viewEpoch.asStateFlow()
+
     private val _state = MutableStateFlow(PlayerState.IDLE)
     val state: StateFlow<PlayerState> = _state.asStateFlow()
 
@@ -150,10 +157,26 @@ class PlayerController(
         if (url != null) play(url)
     }
 
+    /** mpv 卡死时重置：丢掉卡住的 mpv 实例（连同它的 view），下次播自动建个新的。
+     * 只在看门狗确认卡死、且用户手动换到别的台时调用；平时不走这里。 */
+    fun resetMpvEngine() {
+        if (currentKind != EngineKind.MPV) return
+        runCatching { mpvEngine?.release() }
+        mpvEngine = null
+        engine = null
+        cachedView = null
+        mpvStuck = false
+        _viewEpoch.value += 1
+    }
+
     fun play(url: String) {
         // 同一个地址正在播/正在加载：别重复加载（按下即连时按下和松手会各调一次）。
         if (url == currentUrl && _state.value != PlayerState.IDLE && _state.value != PlayerState.ERROR) {
             return
+        }
+        // mpv 卡死后手动换台：先丢掉卡住的实例再播新台，否则新台的 loadfile 会被挡住。
+        if (currentKind == EngineKind.MPV && mpvStuck && url != currentUrl) {
+            resetMpvEngine()
         }
         ensureEngine()
         reconnectJob?.cancel()
@@ -214,6 +237,9 @@ class PlayerController(
 
     private fun onEngineError(msg: String) {
         _lastError.value = msg
+        // 看门狗报“换台超时”= mpv 解复用器卡死，新台的 loadfile 会被挡住：记下来，
+        // 下次手动换台时先重置 mpv（丢掉卡住的实例）再播。
+        if (msg.contains("换台超时")) mpvStuck = true
         if (!autoReconnect || currentUrl == null) {
             _state.value = PlayerState.ERROR
             return

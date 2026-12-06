@@ -109,6 +109,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val engine by vm.engine.collectAsState()
+            val viewEpoch by controller.viewEpoch.collectAsState()
             val screen by vm.screen.collectAsState()
             val status by vm.status.collectAsState()
             val due by vm.dueReservation.collectAsState()
@@ -140,6 +141,12 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(picturePanelOpen) {
                 if (picturePanelOpen) {
                     controller.applyPictureSettings(pictureSettings)
+                    pictureDiag = controller.pictureDiagnostics()
+                }
+            }
+            // 面板开着时改设置（比如点锐度 0.3→1.0），诊断自动重读，不用再手动点“刷新诊断”。
+            LaunchedEffect(pictureSettings) {
+                if (picturePanelOpen) {
                     pictureDiag = controller.pictureDiagnostics()
                 }
             }
@@ -188,8 +195,9 @@ class MainActivity : ComponentActivity() {
                         else if (!vm.controlsVisible.value) vm.showControls()
                     },
             ) {
-                // 视频层：引擎切换时整个 AndroidView 重建（全屏，不缩放）
-                key(engine) {
+                // 视频层：引擎切换时整个 AndroidView 重建（全屏，不缩放）；
+                // mpv 卡死重置时 viewEpoch +1，同样重建换新画面。
+                key(engine, viewEpoch) {
                     AndroidView(
                         factory = { controller.currentView(it) },
                         modifier = Modifier.fillMaxSize(),
