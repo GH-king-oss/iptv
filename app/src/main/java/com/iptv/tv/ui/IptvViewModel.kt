@@ -44,6 +44,9 @@ enum class Screen {
     PLAYER, MENU, EPG, PROGRAMME, DETAIL, SETTINGS, SOURCES, EPG_SETTINGS,
 }
 
+/** 节目单新鲜度：12 小时内更新过且盘上有缓存，启动跳过下载。 */
+private const val EPG_FRESH_MS = 12 * 60 * 60 * 1000L
+
 /**
  * 界面状态与数据：频道、节目单、预约、设置。
  * 播放本身由 MainActivity 里的 PlayerController 管（引擎切换、断网重连），
@@ -110,6 +113,14 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _epg = MutableStateFlow<Map<String, List<Programme>>>(emptyMap())
     val epg: StateFlow<Map<String, List<Programme>>> = _epg.asStateFlow()
+
+    /** 节目单正在更新（下载/解析中）：节目单页空数据时显示“更新中…”，别误导成“没有节目单”。 */
+    private val _epgLoading = MutableStateFlow(true)
+    val epgLoading: StateFlow<Boolean> = _epgLoading.asStateFlow()
+
+    /** 已解析进内存的日期（yyyy-MM-dd）：3 天快取 + 后台补全 + 按需解析都记在这里，
+     * loadEpgFor 按日期查，不在里面才去本地文件现解析。 */
+    private val parsedEpgDates = mutableSetOf<String>()
 
     private val _epgDate = MutableStateFlow(startOfToday())
     val epgDate: StateFlow<Long> = _epgDate.asStateFlow()
@@ -373,17 +384,18 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _reservations.value = store.reservations()
             _playlistSources.value = store.playlistSources()
-            _epgSources.value = store.epgSources()
+            _epgSources.value = store.epgSourcesWithDefaults()
             _epgApis.value = store.epgApiSources()
             _epgIdMap.value = store.epgIdMap()
             epgRepo.setIdMap(_epgIdMap.value)
-            // 启动时更新全量节目单（EPG 设置里可关）。失败不报：手机网连不上节目单
-            // 服务器是常事（15~30 秒超时），按频道接口仍能看节目单，别每次打开都弹报错。
-            // 只有成功才提示；手动更新失败才在设置里显示。
+            // 启动：先读盘里的解析缓存（秒开），12 小时内更新过就不下载；
+            // 过期了也先显示旧数据，等播起来 8 秒后再后台更新，不跟启动抢资源。
+            // 当前台的节目单来自读盘缓存 / 3 天快解析，不走接口。
+            loadEpgDiskCache()
             if (store.epgUpdateOnStart.first()) {
-                refreshXmltv { msg ->
-                    if (msg.startsWith("节目单已更新")) reportStatus(msg)
-                }
+                scheduleDelayedEpgUpdate()
+            } else {
+                _epgLoading.value = false
             }
         }
         // 时钟（信息条进度条要实时同步，1 秒一跳；只改一个 Long 值，不占内存）
@@ -670,50 +682,165 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         goTo(Screen.DETAIL)
     }
 
-    /** 先查已下载的 XMLTV 全量，没有再走 112114 按频道接口（当天）。 */
+    /** 只查 XMLTV：先查内存缓存，没有再从本地文件现解析这一天（不联网）。
+     * 112114 接口已移除（用户侧被屏蔽），不走任何按频道接口；找不到就空着，
+     * 等后台更新补齐，界面显示“节目单更新中…”。 */
     fun loadEpgFor(channel: Channel, dateMillis: Long) {
         viewModelScope.launch {
             val key = epgRepo.epgKeyFor(channel)
             val date = fmtDateApi(dateMillis)
+            val dayEnd = dateMillis + 24 * 60 * 60 * 1000L
             xmltvCache[key]?.let { list ->
-                val day = list.filter { fmtDateApi(it.startMillis) == date }
+                val day = list.filter { it.startMillis in dateMillis until dayEnd }
                 if (day.isNotEmpty()) {
                     _epg.update { it + (channel.id to day) }
                     return@launch
                 }
             }
-            epgRepo.cached(channel.name, date)?.let { list ->
-                _epg.update { it + (channel.id to list) }
-                return@launch
+            if (date !in parsedEpgDates && epgRepo.hasXmltvFile()) {
+                val parsed = withContext(Dispatchers.IO) {
+                    runCatching { epgRepo.parseSavedXmltv(setOf(date)) }.getOrNull()
+                }
+                if (parsed != null) {
+                    mergeXmltv(parsed, setOf(date))
+                    xmltvCache[key]?.let { list ->
+                        val day = list.filter { it.startMillis in dateMillis until dayEnd }
+                        if (day.isNotEmpty()) {
+                            _epg.update { it + (channel.id to day) }
+                            return@launch
+                        }
+                    }
+                }
             }
-            val api = _epgApis.value.firstOrNull() ?: return@launch
-            // 同步请求放 IO 线程（主线程联网会抛 NetworkOnMainThreadException）。
-            withContext(Dispatchers.IO) { epgRepo.loadChannelDay(api, channel.name, date) }.onSuccess { list ->
-                _epg.update { it + (channel.id to list) }
+            // 这里没找到就不发任何网络请求：只等 XMLTV 后台更新补齐。
+        }
+    }
+
+    /** 3 天快取的日期：今天 + 明天 + 后天（yyyy-MM-dd）。 */
+    private fun fastEpgDates(): Set<String> {
+        val today = startOfToday()
+        return (0..2).map { fmtDateApi(dayOffset(today, it)) }.toSet()
+    }
+
+    /** 把新解析的节目单并进内存缓存（按 startMillis+标题去重），并记下已解析的日期。 */
+    private fun mergeXmltv(map: Map<String, List<Programme>>, dates: Set<String>) {
+        val merged = xmltvCache.toMutableMap()
+        for ((k, v) in map) {
+            merged[k] = (merged[k].orEmpty() + v).distinctBy { it.startMillis to it.title }
+        }
+        xmltvCache = merged
+        parsedEpgDates.addAll(dates)
+    }
+
+    /** 启动读盘：解析缓存还在，直接进内存秒开；没有也不报错，等后台更新。 */
+    private fun loadEpgDiskCache() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val cached = runCatching { epgRepo.loadParsedCache() }.getOrNull() ?: return@launch
+            withContext(Dispatchers.Main) {
+                xmltvCache = cached.map
+                parsedEpgDates.clear()
+                parsedEpgDates.addAll(cached.dates)
+                _epgLoading.value = false
             }
         }
     }
 
-    /** EPG 设置页：手动更新全量 XMLTV（带大小核对，过期文件不入库）。 */
+    /** 启动更新推迟 8 秒：等视频播起来再跑，不跟启动抢资源。
+     * 12 小时内更新过且盘上有缓存就跳过下载。失败给一句提示，不再静默。 */
+    private fun scheduleDelayedEpgUpdate() {
+        viewModelScope.launch {
+            delay(8_000)
+            var waited = 0
+            while (_current.value == null && waited < 20) {
+                delay(1_000)
+                waited++
+            }
+            val lastUpdate = runCatching { store.epgLastUpdate.first() }.getOrNull() ?: 0L
+            if (epgRepo.hasParsedCache() && System.currentTimeMillis() - lastUpdate < EPG_FRESH_MS) {
+                _epgLoading.value = false
+                return@launch
+            }
+            refreshXmltv { msg ->
+                if (msg.startsWith("节目单已更新")) reportStatus(msg)
+                else reportStatus("节目单更新失败，可稍后手动更新")
+            }
+        }
+    }
+
+    /** EPG 设置页：手动更新全量 XMLTV（带大小核对，过期文件不入库）。
+     * 分两步：先下载存盘、解析 3 天秒出节目单；再后台解析剩下 4 天合并入库。
+     * 3 天只是先上的快餐，7 天一根毛都不少。
+     * 下载按启用的源顺序逐个尝试：主源失败自动换备源，全部失败才报错。 */
     fun refreshXmltv(onDone: (String) -> Unit) {
         viewModelScope.launch {
-            val src = _epgSources.value.firstOrNull { it.enabled } ?: run {
+            _epgLoading.value = true
+            val sources = _epgSources.value.filter { it.enabled }
+            if (sources.isEmpty()) {
+                _epgLoading.value = false
                 onDone("先在 EPG 设置里加一个 XMLTV 地址")
                 return@launch
             }
-            // 同步下载必须放 IO 线程：在主线程联网会抛 NetworkOnMainThreadException。
-            withContext(Dispatchers.IO) { epgRepo.loadXmltv(src.url) }.onSuccess { map ->
-                xmltvCache = map
-                viewModelScope.launch { store.setEpgLastUpdate(System.currentTimeMillis()) }
-                onDone("节目单已更新：${map.size} 个频道")
-            }.onFailure {
-                onDone("节目单更新失败：${it.message ?: "下载出错"}，请检查网络或换个节目单地址")
+            // 1. 按顺序逐个下载，成功一个就用它，全部失败才报错（每个源只试一次）
+            var usedSrc: SourceEntry? = null
+            var bytes: ByteArray? = null
+            var lastError: Throwable? = null
+            for (src in sources) {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching { epgRepo.downloadXmltv(src.url) }
+                }
+                if (result.isSuccess) {
+                    usedSrc = src
+                    bytes = result.getOrNull()
+                    break
+                }
+                lastError = result.exceptionOrNull()
+            }
+            if (bytes == null || usedSrc == null) {
+                _epgLoading.value = false
+                onDone("节目单更新失败：已试 ${sources.size} 个源均失败（${lastError?.message ?: "下载出错"}），请检查网络或换个节目单地址")
+                return@launch
+            }
+            val data = bytes
+            // 下载并存盘（IO）
+            withContext(Dispatchers.IO) { epgRepo.saveXmltvFile(data) }
+            viewModelScope.launch { store.setEpgLastUpdate(System.currentTimeMillis()) }
+            // 2. 先解析 3 天（今天+明天+后天），秒出节目单（内存里已有 bytes，不用再读盘）
+            val fastDates = fastEpgDates()
+            val fastMap = withContext(Dispatchers.IO) {
+                runCatching { epgRepo.parseXmltvBytes(data, fastDates) }.getOrNull()
+            }
+            if (fastMap == null) {
+                _epgLoading.value = false
+                onDone("节目单更新失败：解析出错，请检查网络或换个节目单地址")
+                return@launch
+            }
+            xmltvCache = fastMap
+            parsedEpgDates.clear()
+            parsedEpgDates.addAll(fastDates)
+            withContext(Dispatchers.IO) {
+                epgRepo.saveParsedCache(fastMap, fastDates, System.currentTimeMillis())
+            }
+            _epgLoading.value = false
+            onDone("节目单已更新：${fastMap.size} 个频道（${usedSrc.name}）")
+            // 3. 后台继续解析剩下 4 天（本地文件，不联网），解析完合并入库并存盘
+            viewModelScope.launch(Dispatchers.IO) {
+                val fullMap = runCatching { epgRepo.parseSavedXmltv(null) }.getOrNull() ?: return@launch
+                val today = startOfToday()
+                val allDates = (0..6).map { fmtDateApi(dayOffset(today, it)) }.toSet()
+                withContext(Dispatchers.Main) {
+                    xmltvCache = fullMap
+                    parsedEpgDates.clear()
+                    parsedEpgDates.addAll(allDates)
+                }
+                epgRepo.saveParsedCache(fullMap, allDates, System.currentTimeMillis())
             }
         }
     }
 
     fun clearEpgCache() {
         xmltvCache = emptyMap()
+        parsedEpgDates.clear()
+        epgRepo.clearDiskCache()
         _epg.value = emptyMap()
         viewModelScope.launch { store.setEpgLastUpdate(0L) }
         _status.value = "节目单缓存已清除"
@@ -810,6 +937,8 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { store.saveEpgSources(list) }
         // 切源就把旧节目单缓存清掉，不然下载失败时还显示旧源的数据，看着像没换源。
         xmltvCache = emptyMap()
+        parsedEpgDates.clear()
+        epgRepo.clearDiskCache()
         _epg.value = emptyMap()
         if (_epgUpdateOnChange.value) refreshXmltv { _status.value = it }
     }
