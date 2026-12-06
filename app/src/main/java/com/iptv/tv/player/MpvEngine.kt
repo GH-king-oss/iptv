@@ -57,6 +57,10 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             mpv.setOptionString("demuxer-max-bytes", "33554432")
             mpv.setOptionString("cache-secs", "30")
             mpv.setOptionString("keep-open", "no")
+            // 无后缀 HLS（如凤凰卫视 fhzw）：分片地址也没有后缀，ffmpeg 的 HLS 解复用
+            // 默认只认白名单后缀且挑格式，无后缀分片直接拒掉。放开限制：允许所有分片
+            // 后缀、不挑格式；只影响 HLS 解复用，正常带后缀的流不受影响。
+            mpv.setOptionString("demuxer-lavf-o", "allowed_segment_extensions=ALL,extension_picky=0")
         }
 
         // BaseMPVView 的另外两个抽象方法：初始化后选项、属性观察。
@@ -82,7 +86,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         // command 是 String 变参（0.1.12 javap 实测），直接传多个字符串，别包 arrayOf。
         // 防崩溃：mpv 调用抛异常不闪退，报给控制器走重连/切引擎。
         runCatching {
-            v.mpv.command("loadfile", url, "replace")
+            loadfile(v, url)
             v.mpv.setPropertyString("pause", "no")
             v.mpv.setPropertyString("speed", "1")
         }.onFailure { e ->
@@ -92,6 +96,22 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         currentSpeed = 1.0
         startEofWatch()
         startSpeedWatch()
+    }
+
+    /**
+     * 无后缀的直播地址（如 http://cc.123.rr.kg/163189/fhzw，凤凰卫视）：
+     * mpv 靠后缀和 Content-Type 猜格式，没后缀 + text/plain 就认不出是 HLS。
+     * 这类地址基本都是 HLS，直接指定 demuxer=hls；有后缀的走默认探测。
+     */
+    private fun loadfile(v: View, url: String) {
+        val path = url.substringBefore("?").substringAfterLast("/")
+        val hasKnownSuffix = path.contains(".") &&
+            KNOWN_SUFFIXES.any { path.endsWith(it, ignoreCase = true) }
+        if (hasKnownSuffix) {
+            v.mpv.command("loadfile", url, "replace")
+        } else {
+            v.mpv.command("loadfile", url, "replace", "demuxer=hls")
+        }
     }
 
     private fun waitForSurface() {
@@ -140,7 +160,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         }
         // 防崩溃：mpv 调用抛异常不闪退，报给控制器走重连/切引擎。
         runCatching {
-            v.mpv.command("loadfile", url, "replace")
+            loadfile(v, url)
             v.mpv.setPropertyString("pause", "no")
             v.mpv.setPropertyString("speed", "1")
         }.onFailure { e ->
@@ -269,5 +289,12 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
 
     override fun setOnError(onError: (String) -> Unit) {
         this.onError = onError
+    }
+
+    companion object {
+        private val KNOWN_SUFFIXES = listOf(
+            ".m3u8", ".mp4", ".mpd", ".ts", ".flv", ".mkv",
+            ".webm", ".mov", ".m4v", ".avi", ".mp3", ".aac",
+        )
     }
 }
