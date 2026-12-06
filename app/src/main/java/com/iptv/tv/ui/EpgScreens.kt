@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -22,14 +23,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.tv.material3.Text
 import com.iptv.tv.data.Programme
 import com.iptv.tv.theme.IptvColors
@@ -158,6 +162,18 @@ private fun ProgrammeRow(
     }
 }
 
+/** 平行四边形白色磨砂填充：跟 dSlashFocus 同一个斜切形状（skew 14dp），填白 20% 磨砂。 */
+private fun Modifier.parallelogramFrost(enabled: Boolean): Modifier = this.drawBehind {
+    if (!enabled) return@drawBehind
+    val skew = 14.dp.toPx()
+    val w = size.width
+    val h = size.height
+    val path = Path().apply {
+        moveTo(-skew, 0f); lineTo(w, 0f); lineTo(w + skew, h); lineTo(0f, h); close()
+    }
+    drawPath(path, color = Color.White.copy(alpha = 0.20f))
+}
+
 /** 节目单 7 天日期条：今天 + 往后 6 天，点一下直接跳到那天。 */
 @Composable
 private fun DateStrip(vm: IptvViewModel) {
@@ -195,11 +211,8 @@ private fun DateStripItem(modifier: Modifier, day: Long, isToday: Boolean, isSel
             .focusable()
             .onFocusChanged { focused = it.isFocused }
             .clickable { onClick() }
+            .parallelogramFrost(isSelected)
             .dSlashFocus(focused || isSelected)
-            .background(
-                if (isSelected) Color.White.copy(alpha = 0.14f) else Color.Transparent,
-                RoundedCornerShape(8.dp),
-            )
             .padding(vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -250,6 +263,12 @@ fun ProgrammeListScreen(vm: IptvViewModel) {
     val nowMillis by vm.nowMillis.collectAsState()
     val epgMap by vm.epg.collectAsState()
     val programmes = epgMap[channel?.id].orEmpty().sortedBy { it.startMillis }
+    // 打开就把正在播的那一条顶到最上面；没在播就回顶部。
+    val listState = rememberLazyListState()
+    LaunchedEffect(programmes) {
+        val idx = programmes.indexOfFirst { nowMillis in it.startMillis until it.endMillis }.coerceAtLeast(0)
+        listState.scrollToItem(idx)
+    }
     Box(Modifier.fillMaxSize()) {
         MenuScrim()
         Column(Modifier.fillMaxSize()) {
@@ -281,7 +300,8 @@ fun ProgrammeListScreen(vm: IptvViewModel) {
                 EmptyEpgHint(channel?.name)
             } else {
                 LazyColumn(
-                    Modifier
+                    state = listState,
+                    modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
                         .padding(horizontal = 40.dp),
