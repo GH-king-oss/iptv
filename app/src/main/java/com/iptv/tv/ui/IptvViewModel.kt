@@ -610,6 +610,13 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         loadEpgFor(ch, _epgDate.value)
     }
 
+    /** 节目单日期条点选某一天：直接跳到那天的 0 点并拉节目单。 */
+    fun setEpgDate(dayStart: Long) {
+        val ch = _epgChannel.value ?: return
+        _epgDate.value = dayStart
+        loadEpgFor(ch, dayStart)
+    }
+
     fun openProgrammeDetail(programme: Programme) {
         _selectedProgramme.value = programme
         goTo(Screen.DETAIL)
