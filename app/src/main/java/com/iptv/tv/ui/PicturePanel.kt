@@ -123,7 +123,7 @@ fun PicturePanel(
             // 标签栏：连在一起的分段控制器，左右切标签。
             SegmentedTabs(tab) { tab = it }
             Spacer(Modifier.height(8.dp))
-            LazyColumn(Modifier.fillMaxSize()) {
+            LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
                 if (tab == 0) {
                     item {
                         SwitchRow(
