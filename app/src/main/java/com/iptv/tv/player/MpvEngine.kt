@@ -54,6 +54,8 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     private var compareOriginal: Boolean = false
     /** vo 兜底标记：gpu-next 建不起来时退回 vo=gpu，CAS 改用预烘焙文件。 */
     private var voFallback: Boolean = false
+    /** 上次链里实际用的 CAS 文件：诊断里显示，vo=gpu 时是预烘焙文件。 */
+    private var lastCasFile: String = "?"
     /** HDR 条件配置是否已生效：切回 SDR 频道时要把参数复位回 auto。 */
     private var hdrProfileActive: Boolean = false
     private var shadersCopied: Boolean = false
@@ -360,6 +362,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             val shaders = get("glsl-shaders")
             sb.append("glsl-shaders=${if (shaders.length > 220) shaders.take(220) + "…" else shaders}\n")
             sb.append("glsl-shader-opts=${get("glsl-shader-opts")}\n")
+            sb.append("CAS文件=$lastCasFile\n")
             sb.append("插帧=${get("interpolation")} 去色带=${get("deband")}\n")
         }
         val dir = shaderDir()
@@ -380,6 +383,12 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     private fun applyPictureSettingsNow() {
         val mpv = view?.mpv ?: return
         ensureShadersCopied()
+        // mpv 内部可能悄悄退回 vo=gpu（gpu-next 建不起来），app 的 voFallback
+        // 只在建 view 失败时才置 true，察觉不到。每次应用设置前读回真实 vo 校准。
+        if (!voFallback) {
+            val actualVo = runCatching { mpv.getPropertyString("vo") }.getOrNull()
+            if (actualVo == "gpu") voFallback = true
+        }
         val s = if (compareOriginal) PictureSettings() else picSettings
         // 4K 判定：读不到分辨率（还没出画面）先按非 4K 处理，延时刷新会纠正。
         val w = runCatching { mpv.getPropertyString("video-params/w")?.toIntOrNull() }.getOrNull() ?: 0
@@ -423,12 +432,15 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         }
         // 锐化 CAS 永远在链尾（按住对比时也不加，才是真原片）。
         if (!compareOriginal) {
-            if (voFallback) {
+            lastCasFile = if (voFallback) {
                 // vo=gpu 下 glsl-shader-opts 不生效，用预烘焙好的对应锐度文件。
-                shaders += shaderPath("CAS_${s.sharpness}.glsl")
+                "CAS_${s.sharpness}.glsl"
             } else {
-                shaders += shaderPath("CAS.glsl")
+                "CAS.glsl"
             }
+            shaders += shaderPath(lastCasFile)
+        } else {
+            lastCasFile = "无（对比原片）"
         }
         runCatching { mpv.setPropertyString("glsl-shaders", shaders.joinToString(",")) }
         if (!voFallback && !compareOriginal) {
