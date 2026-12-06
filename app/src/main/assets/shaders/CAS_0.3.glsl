@@ -70,7 +70,6 @@
 //!HOOK LUMA
 //!BIND HOOKED
 //!DESC FidelityFX Contrast Adaptive Upsampling and Sharpening (CAS) v1.2 (Linearization pass)
-//!WHEN OUTPUT.w OUTPUT.h * LUMA.w LUMA.h * >
 //!COMPONENTS 1
 
 vec4 hook() {
@@ -80,7 +79,6 @@ vec4 hook() {
 //!HOOK LUMA
 //!BIND HOOKED
 //!DESC FidelityFX Contrast Adaptive Upsampling and Sharpening (CAS) v1.2 (Upsampling and sharpening pass)
-//!WHEN OUTPUT.w OUTPUT.h * LUMA.w LUMA.h * >
 //!WIDTH OUTPUT.w OUTPUT.w LUMA.w 2 * < * LUMA.w 2 * OUTPUT.w LUMA.w 2 * > * + OUTPUT.w OUTPUT.w LUMA.w 2 * = * +
 //!HEIGHT OUTPUT.h OUTPUT.h LUMA.h 2 * < * LUMA.h 2 * OUTPUT.h LUMA.h 2 * > * + OUTPUT.h OUTPUT.h LUMA.h 2 * = * +
 //!COMPONENTS 1

@@ -461,7 +461,13 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         } else {
             lastCasFile = "无（对比原片）"
         }
-        runCatching { mpv.setPropertyString("glsl-shaders", shaders.joinToString(",")) }
+        // 多文件链不能用逗号拼成一个字符串设 glsl-shaders：这台 mpv 会把整个串当成
+        // 一个文件名去打开（日志里 Cannot open file），链一个都挂不上。改用 change-list
+        // 一个个 append，每个文件单独成项；先把列表清空再逐个加。
+        runCatching { mpv.setPropertyString("glsl-shaders", "") }
+        for (path in shaders) {
+            runCatching { mpv.command("change-list", "glsl-shaders", "append", path) }
+        }
         if (!voFallback && !compareOriginal) {
             // 注意：set glsl-shader-opts 会替换整个列表；目前只有 CAS 一个可调
             // 着色器，一次写全就行。
@@ -641,7 +647,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     }
 
     companion object {
-        private const val SHADER_VERSION = "1"
+        private const val SHADER_VERSION = "2"
         private val KNOWN_SUFFIXES = listOf(
             ".m3u8", ".mp4", ".mpd", ".ts", ".flv", ".mkv",
             ".webm", ".mov", ".m4v", ".avi", ".mp3", ".aac",
