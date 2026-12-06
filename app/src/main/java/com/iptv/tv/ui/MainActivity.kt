@@ -74,6 +74,8 @@ class MainActivity : ComponentActivity() {
     private var picturePanelOpen by mutableStateOf(false)
     /** 按住对比是否正在看原片。 */
     private var pictureComparing by mutableStateOf(false)
+    /** 画质诊断文本：面板打开时从 mpv 读回实际状态，定位着色器没挂上的原因。 */
+    private var pictureDiag by mutableStateOf("")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -132,6 +134,10 @@ class MainActivity : ComponentActivity() {
             // 按住对比：原片 / 增强切换。
             LaunchedEffect(pictureComparing) {
                 controller.setCompareOriginal(pictureComparing)
+            }
+            // 画质面板打开时读一次诊断（mpv 实际状态），面板里点“刷新诊断”可重读。
+            LaunchedEffect(picturePanelOpen) {
+                if (picturePanelOpen) pictureDiag = controller.pictureDiagnostics()
             }
 
             // 手机/电视自适应：UI 按电视 960×540dp 设计，字和间距都大；
@@ -243,6 +249,8 @@ class MainActivity : ComponentActivity() {
                                 settings = pictureSettings,
                                 maskStrength = maskStrength,
                                 comparing = pictureComparing,
+                                diagnostics = pictureDiag,
+                                onRefreshDiagnostics = { pictureDiag = controller.pictureDiagnostics() },
                                 onSettingChange = { vm.setPictureSettings(it) },
                                 onHoldCompare = { pictureComparing = it },
                                 onCompareToggle = { pictureComparing = !pictureComparing },
