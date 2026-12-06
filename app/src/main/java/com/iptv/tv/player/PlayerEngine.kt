@@ -62,6 +62,8 @@ interface PlayerEngine {
     fun applyPictureSettings(settings: PictureSettings) {}
     /** 按住对比：true 显示原片（全部增强临时关闭），false 恢复当前增强设置。 */
     fun setCompareOriginal(showOriginal: Boolean) {}
+    /** 画质诊断：读回 mpv 实际状态 + 磁盘着色器文件，供面板显示排查。 */
+    fun pictureDiagnostics(): String = ""
     /** 引擎自己判断“播不下去”（如持续卡住、报错）时回调，由 Controller 决定重连。 */
     fun setOnError(onError: (String) -> Unit)
 }
@@ -194,6 +196,11 @@ class PlayerController(
     /** 按住对比：原片 / 增强切换，转给当前引擎。 */
     fun setCompareOriginal(showOriginal: Boolean) {
         runCatching { engine?.setCompareOriginal(showOriginal) }
+    }
+
+    /** 画质诊断：读回当前引擎的 mpv 实际状态（Media3 返回空）。 */
+    fun pictureDiagnostics(): String {
+        return runCatching { engine?.pictureDiagnostics() }.getOrNull() ?: ""
     }
 
     fun onPlaying() {
