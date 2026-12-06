@@ -58,9 +58,10 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             mpv.setOptionString("cache-secs", "30")
             mpv.setOptionString("keep-open", "no")
             // 无后缀 HLS（如凤凰卫视 fhzw）：分片地址也没有后缀，ffmpeg 的 HLS 解复用
-            // 默认只认白名单后缀且挑格式，无后缀分片直接拒掉。放开限制：允许所有分片
-            // 后缀、不挑格式；只影响 HLS 解复用，正常带后缀的流不受影响。
-            mpv.setOptionString("demuxer-lavf-o", "allowed_segment_extensions=ALL,extension_picky=0")
+            // 默认挑格式，无后缀分片直接拒掉。只关 extension_picky 即可（ffprobe
+            // 实测单用它就能播）；别加 allowed_segment_extensions，那是 ffmpeg 7.0
+            // 才有的新选项，mpv 0.1.12 带的老 ffmpeg 不认，整个设置会失效。
+            mpv.setOptionString("demuxer-lavf-o", "extension_picky=0")
         }
 
         // BaseMPVView 的另外两个抽象方法：初始化后选项、属性观察。
