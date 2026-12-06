@@ -1,6 +1,8 @@
 package com.iptv.tv.ui
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
@@ -25,6 +27,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -32,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
+import com.iptv.tv.data.AspectMode
 import com.iptv.tv.data.Channel
 import com.iptv.tv.data.Programme
 import com.iptv.tv.data.Reservation
@@ -129,6 +133,51 @@ private fun ControlButton(
     }
 }
 
+/** 四角星矢量图标（画质增强按钮用）：Canvas 手绘，不用 emoji、不引新依赖。 */
+@Composable
+private fun SparkleIcon() {
+    Canvas(Modifier.size(18.dp)) {
+        val w = size.width
+        val h = size.height
+        val path = Path().apply {
+            moveTo(w * 0.5f, 0f)
+            quadraticTo(w * 0.58f, h * 0.42f, w, h * 0.5f)
+            quadraticTo(w * 0.58f, h * 0.58f, w * 0.5f, h)
+            quadraticTo(w * 0.42f, h * 0.58f, 0f, h * 0.5f)
+            quadraticTo(w * 0.42f, h * 0.42f, w * 0.5f, 0f)
+            close()
+        }
+        drawPath(path, color = Color(0xFFB8ECFF))
+    }
+}
+
+/** 画质增强入口按钮：青色描边 + 半透明青底 + 四角星图标，mpv 下才显示。 */
+@Composable
+private fun PictureControlButton(
+    label: String,
+    onClick: () -> Unit,
+) {
+    var focused = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    Row(
+        Modifier
+            .focusable()
+            .onFocusChanged { focused.value = it.isFocused }
+            .clickable { onClick() }
+            .dSlashFocus(focused.value)
+            .background(
+                if (focused.value) IptvColors.Cyan.copy(alpha = 0.38f) else IptvColors.Cyan.copy(alpha = 0.28f),
+                RoundedCornerShape(12.dp),
+            )
+            .border(1.5.dp, IptvColors.Cyan, RoundedCornerShape(12.dp))
+            .padding(horizontal = 16.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        SparkleIcon()
+        Text(text = label, color = Color(0xFFB8ECFF), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
 /**
  * 信息条：分两层。
  * 换台时只弹极简信息（台标、频道号、频道名、FHD/帧率/声道/码率、当前节目、下个节目），
@@ -149,13 +198,15 @@ fun InfoBar(
     showLogo: Boolean,
     controlsVisible: Boolean,
     stripFocusRequester: FocusRequester,
+    aspect: AspectMode,
+    showPictureButton: Boolean,
     onProgrammeList: () -> Unit,
     onCycleLine: () -> Unit,
     onTogglePlay: () -> Unit,
     onCycleAspect: () -> Unit,
     onToggleEngine: () -> Unit,
+    onOpenPicture: () -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenMenu: () -> Unit,
 ) {
     if (channel == null) return
     val now = epg.firstOrNull { nowMillis in it.startMillis until it.endMillis }
@@ -221,6 +272,8 @@ fun InfoBar(
                         info?.fps?.let { Chip("${it.toInt()} FPS") }
                         info?.audio?.let { Chip(it) }
                         info?.bitrateKbps?.let { Chip("${it / 1000.0} Mbps") }
+                        // 当前引擎：一眼看出在用 mpv 还是 Media3（画质增强只在 mpv 下有）。
+                        Chip(if (engine == Engine.MPV) "mpv" else "Media3")
                     }
                     if (next != null) {
                         Spacer(Modifier.height(8.dp))
@@ -254,9 +307,13 @@ fun InfoBar(
                         onCycleLine,
                     )
                     ControlButton("暂停 / 继续", onTogglePlay)
-                    ControlButton("比例", onCycleAspect)
+                    // 比例按钮显示当前模式：原始 → 16:9 → 4:3 → 铺满 → 拉伸 → 原始。
+                    ControlButton(aspect.label, onCycleAspect)
                     ControlButton(if (engine == Engine.MEDIA3) "切 mpv" else "切 Media3", onToggleEngine)
-                    ControlButton("主界面", onOpenMenu)
+                    // 画质增强：只在 mpv 下显示，点开右侧画质面板。
+                    if (showPictureButton) {
+                        PictureControlButton("画质增强", onOpenPicture)
+                    }
                     ControlButton("设置", onOpenSettings)
                 }
             }
