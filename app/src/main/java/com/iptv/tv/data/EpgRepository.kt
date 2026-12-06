@@ -4,24 +4,20 @@ import android.content.Context
 import android.util.Xml
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.io.InputStream
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Locale
-import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
 
 /**
  * 节目单（EPG）：
  * 1) XMLTV 文件源：evorit t.xml.gz（1410 个频道，2026-12-04 核实：有湖南卫视等 7 个湖南频道，
- *    没有湖南都市）、112114 pp.xml（频道 id 用中文名）、kuke31 等。支持 .gz。
- * 2) 按频道接口：https://epg.112114.xyz/?ch={name}&date={date}，2026-11-30 / 12-01 /
- *    2026-12-04 三次实测可用；湖南都市只有“精彩节目”占位时段，湖南卫视等是真节目名。
- *    erw.cc 同格式返回空，不要用。
+ *    没有湖南都市）、kuke31 等。支持 .gz。默认只用 kuke31 全量源。
+ * 2) 112114 按频道接口已移除：用户侧被屏蔽。节目单只走 XMLTV（下载一次存盘，解析结果也存盘）。
  * 3) 名字对数字 id 映射：有些节目单源用数字 id 做频道（如用户那份源里湖南卫视=39），
  *    在 EPG 设置里按名字填 id 才能对上节目单；默认只预置这一条已知映射。
  *
@@ -31,8 +27,8 @@ import java.util.zip.GZIPInputStream
 class EpgRepository(private val context: Context) {
 
     private val http = OkHttpClient.Builder()
-        .connectTimeout(60, TimeUnit.SECONDS) // 手机网下连节目单服务器常要 15 秒以上，GitHub 直连更慢
-        .readTimeout(60, TimeUnit.SECONDS) // 当年一条 curl 挂起 4 分钟的教训：必须有上限
+        .connectTimeout(15, TimeUnit.SECONDS) // 15 秒连不上就放弃，别让一次更新拖几分钟
+        .readTimeout(30, TimeUnit.SECONDS) // 读超时按字节间隙算，30 秒没数据就断
         .build()
 
     /** GitHub 原始文件在国内直连很慢，自动走 gh-proxy 国内加速；已经是加速地址的不动。 */
@@ -45,9 +41,6 @@ class EpgRepository(private val context: Context) {
             else -> url
         }
     }
-
-    /** 内存缓存：频道键 -> 日期(yyyy-MM-dd) -> 节目列表。 */
-    private val cache = mutableMapOf<String, MutableMap<String, List<Programme>>>()
 
     /** 名字 -> 节目单源里的频道 id（用户在 EPG 设置里维护，已停用，留着当兜底）。 */
     var idMap: Map<String, String> = mapOf("湖南卫视" to "39")
@@ -67,26 +60,132 @@ class EpgRepository(private val context: Context) {
 
     // ---------- XMLTV 文件 ----------
 
-    /** 下载并解析一个 XMLTV 文件（.xml 或 .xml.gz），返回频道键 -> 节目列表。 */
-    fun loadXmltv(url: String): Result<Map<String, List<Programme>>> = runCatching {
+    /** 只下载，不解析：下载一次存盘，下次打开直接读本地，不用重复下载。 */
+    fun downloadXmltv(url: String): ByteArray {
         val fetchUrl = accelerateGithub(url)
         val req = Request.Builder().url(fetchUrl).header("User-Agent", "IPTV-TV/1.0").build()
         http.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) error("EPG 下载失败：HTTP ${resp.code}")
-            val body = resp.body?.bytes() ?: error("EPG 内容为空")
-            val stream: InputStream =
-                if (url.endsWith(".gz") || isGzip(body)) GZIPInputStream(ByteArrayInputStream(body))
-                else ByteArrayInputStream(body)
-            parseXmltv(stream)
+            return resp.body?.bytes() ?: error("EPG 内容为空")
         }
+    }
+
+    /** 下载并解析一个 XMLTV 文件（.xml 或 .xml.gz），返回频道键 -> 节目列表。 */
+    fun loadXmltv(url: String): Result<Map<String, List<Programme>>> = runCatching {
+        val bytes = downloadXmltv(url)
+        saveXmltvFile(bytes)
+        parseXmltvBytes(bytes, null)
     }
 
     private fun isGzip(bytes: ByteArray): Boolean =
         bytes.size >= 2 && bytes[0] == 0x1f.toByte() && bytes[1] == 0x8b.toByte()
 
+    private fun openXmltv(bytes: ByteArray): InputStream =
+        if (isGzip(bytes)) GZIPInputStream(ByteArrayInputStream(bytes)) else ByteArrayInputStream(bytes)
+
+    fun parseXmltvBytes(bytes: ByteArray, keepDates: Set<String>? = null): Map<String, List<Programme>> =
+        openXmltv(bytes).use { parseXmltv(it, keepDates) }
+
+    // ---------- 本地缓存（filesDir/epg/） ----------
+
+    private val epgDir: File get() = File(context.filesDir, "epg").apply { mkdirs() }
+    private fun xmltvFile(): File = File(epgDir, "all.xml.gz")
+    private fun parsedCacheFile(): File = File(epgDir, "cache.json")
+
+    fun hasXmltvFile(): Boolean = xmltvFile().exists()
+    fun hasParsedCache(): Boolean = parsedCacheFile().exists()
+
+    /** 下载的原始文件存盘：下次打开直接读本地解析，不用重新下载。 */
+    fun saveXmltvFile(bytes: ByteArray) {
+        runCatching { xmltvFile().writeBytes(bytes) }
+    }
+
+    /** 从已下载的本地文件解析（不联网）。keepDates 为空 = 全量 7 天；否则只留这些日期。
+     * 按内容判断是否 gzip，不看文件名（存盘时文件名固定是 all.xml.gz，内容可能是纯 XML）。 */
+    fun parseSavedXmltv(keepDates: Set<String>?): Map<String, List<Programme>> =
+        parseXmltvBytes(xmltvFile().readBytes(), keepDates)
+
+    /** 解析结果存盘：下次打开直接读解析好的数据，不用重新下载也不用重新解析。 */
+    fun saveParsedCache(map: Map<String, List<Programme>>, dates: Set<String>, updated: Long) {
+        runCatching {
+            val root = JSONObject()
+            root.put("updated", updated)
+            val datesArr = JSONArray()
+            dates.forEach { datesArr.put(it) }
+            root.put("dates", datesArr)
+            val namesObj = JSONObject()
+            channelDisplayNames.forEach { (k, v) -> namesObj.put(k, v) }
+            root.put("names", namesObj)
+            val channelsObj = JSONObject()
+            for ((key, list) in map) {
+                val arr = JSONArray()
+                for (p in list) {
+                    val o = JSONObject()
+                    o.put("t", p.title)
+                    o.put("s", p.startMillis)
+                    o.put("e", p.endMillis)
+                    o.put("d", p.desc)
+                    arr.put(o)
+                }
+                channelsObj.put(key, arr)
+            }
+            root.put("channels", channelsObj)
+            parsedCacheFile().writeText(root.toString())
+        }
+    }
+
+    /** 读盘里的解析缓存：map = 频道键 -> 节目列表，dates = 缓存里包含的日期。 */
+    data class ParsedCache(val map: Map<String, List<Programme>>, val dates: Set<String>, val updated: Long)
+
+    fun loadParsedCache(): ParsedCache? {
+        val file = parsedCacheFile()
+        if (!file.exists()) return null
+        return runCatching {
+            val root = JSONObject(file.readText())
+            val updated = root.optLong("updated", 0L)
+            val dates = mutableSetOf<String>()
+            val datesArr = root.optJSONArray("dates")
+            if (datesArr != null) for (i in 0 until datesArr.length()) dates += datesArr.optString(i)
+            val names = mutableMapOf<String, String>()
+            val namesObj = root.optJSONObject("names")
+            if (namesObj != null) {
+                val keys = namesObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    names[k] = namesObj.optString(k)
+                }
+            }
+            channelDisplayNames = names
+            val map = mutableMapOf<String, List<Programme>>()
+            val channelsObj = root.optJSONObject("channels") ?: return@runCatching null
+            val keys = channelsObj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val arr = channelsObj.optJSONArray(key) ?: continue
+                val list = mutableListOf<Programme>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val s = o.optLong("s", 0L)
+                    val e = o.optLong("e", 0L)
+                    if (s > 0 && e > s) list += Programme(key, o.optString("t"), s, e, o.optString("d"))
+                }
+                if (list.isNotEmpty()) map[key] = list
+            }
+            ParsedCache(map, dates, updated)
+        }.getOrNull()
+    }
+
+    /** 清盘缓存：换源、清缓存时调，下次打开重新下载解析。 */
+    fun clearDiskCache() {
+        runCatching { xmltvFile().delete() }
+        runCatching { parsedCacheFile().delete() }
+    }
+
     /** XMLTV：<programme channel="id" start="20261204000000 +0800" stop="..."><title>..</title>；
-     * 顺手读 <channel id="39"><display-name>湖南卫视</display-name>，自动建名字->数字 id 表。 */
-    fun parseXmltv(stream: InputStream): Map<String, List<Programme>> {
+     * 顺手读 <channel id="39"><display-name>湖南卫视</display-name>，自动建名字->数字 id 表。
+     * keepDates 为空 = 全量解析；否则只留 start 落在这些日期（yyyy-MM-dd）里的节目，
+     * 频道定义照常全读。启动先解析 3 天秒出节目单，剩下 4 天后台再补。 */
+    fun parseXmltv(stream: InputStream, keepDates: Set<String>? = null): Map<String, List<Programme>> {
         val out = mutableMapOf<String, MutableList<Programme>>()
         val names = mutableMapOf<String, String>()
         val parser: XmlPullParser = Xml.newPullParser().apply {
@@ -97,6 +196,7 @@ class EpgRepository(private val context: Context) {
         var channel: String? = null
         var start = 0L
         var end = 0L
+        var dateKey: String? = null
         var title = ""
         var desc = ""
         var curTag: String? = null
@@ -112,8 +212,10 @@ class EpgRepository(private val context: Context) {
                     }
                     "programme" -> {
                         channel = parser.getAttributeValue(null, "channel")
-                        start = parseXmltvTime(parser.getAttributeValue(null, "start"))
+                        val rawStart = parser.getAttributeValue(null, "start")
+                        start = parseXmltvTime(rawStart)
                         end = parseXmltvTime(parser.getAttributeValue(null, "stop"))
+                        dateKey = xmltvDateKey(rawStart)
                         title = ""; desc = ""
                     }
                     "title", "desc", "display-name" -> curTag = parser.name
@@ -125,7 +227,9 @@ class EpgRepository(private val context: Context) {
                     "display-name" -> defDisplayName += parser.text
                 }
                 XmlPullParser.END_TAG -> {
-                    if (parser.name == "programme" && channel != null && start > 0 && end > start) {
+                    if (parser.name == "programme" && channel != null && start > 0 && end > start &&
+                        (keepDates == null || dateKey in keepDates)
+                    ) {
                         out.getOrPut(channel!!) { mutableListOf() }.add(
                             Programme(channel!!, title.trim(), start, end, desc.trim())
                         )
@@ -142,64 +246,40 @@ class EpgRepository(private val context: Context) {
         return out
     }
 
+    /** "20261204070000" 里前 8 位就是日期，直接拼成 yyyy-MM-dd，不用格式化。 */
+    private fun xmltvDateKey(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val digits = raw.trim().take(8)
+        if (digits.length < 8 || !digits.all { it.isDigit() }) return null
+        return "${digits.substring(0, 4)}-${digits.substring(4, 6)}-${digits.substring(6, 8)}"
+    }
+
+    /** 手动解析 "20261204070000 +0800"：直接算数字，不 new SimpleDateFormat。
+     * 原来每条节目 start/stop 各 new 一次，13 万条就是 26 万次实例化，手机上 15–60 秒；
+     * 现在一行算术搞定，零分配。Asia/Shanghai 固定 UTC+8、无夏令时，直接减 8 小时。 */
     private fun parseXmltvTime(raw: String?): Long {
         if (raw.isNullOrBlank()) return 0
-        // "20261204070000 +0800" 或 "20261204070000"
         val digits = raw.trim().take(14)
-        return try {
-            val sdf = SimpleDateFormat("yyyyMMddHHmmss", Locale.US).apply {
-                timeZone = TimeZone.getTimeZone("Asia/Shanghai")
-            }
-            sdf.parse(digits)?.time ?: 0
-        } catch (_: Exception) {
-            0
-        }
+        if (digits.length < 14 || !digits.all { it.isDigit() }) return 0
+        val y = digits.substring(0, 4).toInt()
+        val mo = digits.substring(4, 6).toInt()
+        val d = digits.substring(6, 8).toInt()
+        val h = digits.substring(8, 10).toInt()
+        val mi = digits.substring(10, 12).toInt()
+        val s = digits.substring(12, 14).toInt()
+        if (mo !in 1..12 || d !in 1..31 || h > 23 || mi > 59 || s > 59) return 0
+        val days = daysFromCivil(y, mo, d)
+        return days * 86_400_000L + (h * 3_600_000L + mi * 60_000L + s * 1_000L) - 8 * 3_600_000L
     }
 
-    // ---------- 按频道接口（112114） ----------
-
-    /** 查某频道某天的节目单。date 形如 2026-12-04。 */
-    fun loadChannelDay(
-        api: EpgApiSource,
-        channelName: String,
-        date: String,
-    ): Result<List<Programme>> = runCatching {
-        val url = api.urlTemplate
-            .replace("{name}", java.net.URLEncoder.encode(channelName, "UTF-8"))
-            .replace("{date}", date)
-        val req = Request.Builder().url(url).header("User-Agent", "IPTV-TV/1.0").build()
-        http.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) error("节目单接口失败：HTTP ${resp.code}")
-            val json = JSONObject(resp.body?.string() ?: "")
-            val arr = json.optJSONArray("epg_data") ?: return@runCatching emptyList()
-            val cal = Calendar.getInstance(TimeZone.getTimeZone("Asia/Shanghai")).apply {
-                val p = date.split("-")
-                set(p[0].toInt(), p[1].toInt() - 1, p[2].toInt(), 0, 0, 0)
-                set(Calendar.MILLISECOND, 0)
-            }
-            val dayStart = cal.timeInMillis
-            val list = mutableListOf<Programme>()
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val title = o.optString("title").ifEmpty { "精彩节目" }
-                val desc = o.optString("desc")
-                val s = parseHhMm(o.optString("start"), dayStart)
-                var e = parseHhMm(o.optString("end"), dayStart)
-                if (e <= s) e += 24 * 60 * 60 * 1000 // 跨午夜（如 22:00–23:59 正常，00:30 这种顺延）
-                if (s > 0 && e > s) list += Programme(channelName, title, s, e, desc)
-            }
-            cache.getOrPut(channelName) { mutableMapOf() }[date] = list
-            list
-        }
+    /** Howard Hinnant days-from-civil：公历年月日 -> epoch 天数（1970-01-01 = 0）。 */
+    private fun daysFromCivil(y: Int, m: Int, d: Int): Long {
+        val yy = if (m <= 2) y - 1 else y
+        val era = if (yy >= 0) yy / 400 else (yy - 399) / 400
+        val yoe = yy - era * 400 // [0, 399]
+        val mp = (m + 9) % 12 // [0, 11]
+        val doy = (153 * mp + 2) / 5 + d - 1 // [0, 365]
+        val doe = yoe * 365 + yoe / 4 - yoe / 100 + doy // [0, 146096]
+        return era * 146097L + doe - 719468L
     }
-
-    private fun parseHhMm(hhmm: String, dayStart: Long): Long {
-        val p = hhmm.split(":")
-        if (p.size != 2) return 0
-        val h = p[0].toIntOrNull() ?: return 0
-        val m = p[1].toIntOrNull() ?: return 0
-        return dayStart + (h * 60L + m) * 60_000L
-    }
-
-    fun cached(channelName: String, date: String): List<Programme>? = cache[channelName]?.get(date)
 }
