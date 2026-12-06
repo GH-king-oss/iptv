@@ -55,10 +55,53 @@ data class EpgApiSource(
 enum class Engine { MEDIA3, MPV }
 
 enum class AspectMode(val label: String) {
-    AUTO("自适应"),
-    FILL_16_9("16:9 拉满"),
+    ORIGINAL("原始"),
+    FILL_16_9("16:9"),
     RATIO_4_3("4:3"),
-    ORIGINAL("原始比例"),
+    FILL("铺满"),
+    STRETCH("拉伸"),
+}
+
+/**
+ * 画面增强设置（画质增强面板，mpv 专属；Media3 忽略）。
+ * 值全部用字符串存 DataStore，改动即生效、自动保存。
+ * 超分强度 LIGHT=FSRCNNX 8-0-4-1，MEDIUM=FSRCNNX 16-0-4-1，EXTREME=FSRCNNX 16 + KrigBilateral。
+ * 去色带/降噪 OFF/WEAK/MEDIUM/STRONG；Anime4K OFF/A/B/C；色彩预设见 COLOR_PRESETS。
+ */
+data class PictureSettings(
+    val aiUpscale: Boolean = false,
+    val upscaleLevel: String = "LIGHT",
+    val deband: String = "MEDIUM",
+    val sharpness: String = "0.5",
+    val denoise: String = "MEDIUM",
+    val sigmoid: Boolean = false,
+    val anime4k: String = "OFF",
+    val colorPreset: String = "ORIGINAL",
+    val memc: Boolean = false,
+) {
+    companion object {
+        /** mpv 均衡器：亮度/对比度/饱和度/伽马。 */
+        val COLOR_PRESETS: Map<String, List<Int>> = mapOf(
+            "ORIGINAL" to listOf(0, 0, 0, 0),
+            "NATURAL" to listOf(0, 4, 6, 2),
+            "VIVID" to listOf(0, 8, 14, 0),
+            "CLEAR" to listOf(0, 8, 4, -3),
+            "CINEMA" to listOf(0, 5, -5, 5),
+            "EYE" to listOf(0, -5, -10, 4),
+            "ANIME" to listOf(0, 6, 16, 2),
+            "SPORT" to listOf(0, 9, 10, -2),
+        )
+        val COLOR_PRESET_LABELS: List<Pair<String, String>> = listOf(
+            "ORIGINAL" to "原始", "NATURAL" to "自然", "VIVID" to "艳丽", "CLEAR" to "清晰",
+            "CINEMA" to "影院", "EYE" to "护眼", "ANIME" to "动漫", "SPORT" to "运动",
+        )
+        /** 去色带：迭代次数/阈值/范围/颗粒。 */
+        val DEBAND_PARAMS: Map<String, List<Int>> = mapOf(
+            "WEAK" to listOf(1, 32, 16, 16),
+            "MEDIUM" to listOf(2, 48, 16, 24),
+            "STRONG" to listOf(2, 64, 10, 36),
+        )
+    }
 }
 
 /** 预约：到点提醒，点一下切过去看。 */
