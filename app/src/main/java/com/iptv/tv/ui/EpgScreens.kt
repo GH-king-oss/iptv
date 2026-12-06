@@ -229,6 +229,7 @@ fun EpgTimelineScreen(vm: IptvViewModel) {
     val channel by vm.epgChannel.collectAsState()
     val nowMillis by vm.nowMillis.collectAsState()
     val epgMap by vm.epg.collectAsState()
+    val epgLoading by vm.epgLoading.collectAsState()
     val programmes = epgMap[channel?.id].orEmpty().sortedBy { it.startMillis }
     Box(Modifier.fillMaxSize()) {
         MenuScrim()
@@ -237,7 +238,7 @@ fun EpgTimelineScreen(vm: IptvViewModel) {
             DateSwitcher(vm)
             Spacer(Modifier.height(16.dp))
             if (programmes.isEmpty()) {
-                EmptyEpgHint(channel?.name)
+                EmptyEpgHint(channel?.name, epgLoading)
             } else {
                 LazyColumn(
                     Modifier
@@ -262,6 +263,7 @@ fun ProgrammeListScreen(vm: IptvViewModel) {
     val channel by vm.epgChannel.collectAsState()
     val nowMillis by vm.nowMillis.collectAsState()
     val epgMap by vm.epg.collectAsState()
+    val epgLoading by vm.epgLoading.collectAsState()
     val programmes = epgMap[channel?.id].orEmpty().sortedBy { it.startMillis }
     // 打开就把正在播的那一条顶到最上面；没在播就回顶部。
     val listState = rememberLazyListState()
@@ -298,7 +300,7 @@ fun ProgrammeListScreen(vm: IptvViewModel) {
             DateStrip(vm)
             Spacer(Modifier.height(16.dp))
             if (programmes.isEmpty()) {
-                EmptyEpgHint(channel?.name)
+                EmptyEpgHint(channel?.name, epgLoading)
             } else {
                 LazyColumn(
                     state = listState,
@@ -325,7 +327,7 @@ fun ProgrammeListScreen(vm: IptvViewModel) {
 }
 
 @Composable
-private fun EmptyEpgHint(channelName: String?) {
+private fun EmptyEpgHint(channelName: String?, loading: Boolean = false) {
     Box(
         Modifier
             .fillMaxWidth()
@@ -333,7 +335,8 @@ private fun EmptyEpgHint(channelName: String?) {
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = "${channelName ?: "这个台"}今天没有节目单——免费源里可能本来就没有（比如湖南都市只有占位时段）",
+            text = if (loading) "节目单更新中…，请稍等"
+            else "${channelName ?: "这个台"}今天没有节目单——免费源里可能本来就没有（比如湖南都市只有占位时段）",
             color = IptvColors.Muted,
             fontSize = 18.sp,
         )
