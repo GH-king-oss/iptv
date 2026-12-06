@@ -135,9 +135,13 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(pictureComparing) {
                 controller.setCompareOriginal(pictureComparing)
             }
-            // 画质面板打开时读一次诊断（mpv 实际状态），面板里点“刷新诊断”可重读。
+            // 画质面板打开时先重应用当前设置再读诊断，面板里点“刷新诊断”同理：
+            // 就算中间哪次同步漏了，打开/刷新就纠正过来，诊断显示的一定是最新的。
             LaunchedEffect(picturePanelOpen) {
-                if (picturePanelOpen) pictureDiag = controller.pictureDiagnostics()
+                if (picturePanelOpen) {
+                    controller.applyPictureSettings(pictureSettings)
+                    pictureDiag = controller.pictureDiagnostics()
+                }
             }
 
             // 手机/电视自适应：UI 按电视 960×540dp 设计，字和间距都大；
@@ -250,7 +254,10 @@ class MainActivity : ComponentActivity() {
                                 maskStrength = maskStrength,
                                 comparing = pictureComparing,
                                 diagnostics = pictureDiag,
-                                onRefreshDiagnostics = { pictureDiag = controller.pictureDiagnostics() },
+                                onRefreshDiagnostics = {
+                                    controller.applyPictureSettings(pictureSettings)
+                                    pictureDiag = controller.pictureDiagnostics()
+                                },
                                 onSettingChange = { vm.setPictureSettings(it) },
                                 onHoldCompare = { pictureComparing = it },
                                 onCompareToggle = { pictureComparing = !pictureComparing },
