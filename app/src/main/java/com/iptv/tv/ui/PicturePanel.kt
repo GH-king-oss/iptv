@@ -1,6 +1,6 @@
 package com.iptv.tv.ui
 
-import androidx.compose.animation.core.animateColorAsState
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -238,10 +238,10 @@ private fun SegmentedTabs(selectedTab: Int, onTabChange: (Int) -> Unit) {
             .onKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
                 when (event.key) {
-                    Key.DirectionLeft, Key.DpadLeft -> {
+                    Key.DirectionLeft -> {
                         onTabChange(if (selectedTab == 0) 1 else 0); true
                     }
-                    Key.DirectionRight, Key.DpadRight -> {
+                    Key.DirectionRight -> {
                         onTabChange(if (selectedTab == 0) 1 else 0); true
                     }
                     else -> false
@@ -326,7 +326,7 @@ private fun SwitchRow(
             .onKeyEvent { event ->
                 if (!enabled || event.type != KeyEventType.KeyDown) return@onKeyEvent false
                 when (event.key) {
-                    Key.DirectionLeft, Key.DpadLeft, Key.DirectionRight, Key.DpadRight -> {
+                    Key.DirectionLeft, Key.DirectionRight -> {
                         onToggle(); true
                     }
                     else -> false
@@ -368,10 +368,10 @@ private fun OptionRow(
                 if (!enabled || event.type != KeyEventType.KeyDown) return@onKeyEvent false
                 val idx = options.indexOfFirst { it.first == selected }.takeIf { it >= 0 } ?: 0
                 when (event.key) {
-                    Key.DirectionLeft, Key.DpadLeft -> {
+                    Key.DirectionLeft -> {
                         onSelect(options[(idx - 1 + options.size) % options.size].first); true
                     }
-                    Key.DirectionRight, Key.DpadRight -> {
+                    Key.DirectionRight -> {
                         onSelect(options[(idx + 1) % options.size].first); true
                     }
                     else -> false
