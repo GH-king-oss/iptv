@@ -11,6 +11,7 @@ import coil.Coil
 import coil.request.ImageRequest
 import com.iptv.tv.data.AppStore
 import com.iptv.tv.data.AspectMode
+import com.iptv.tv.data.PictureSettings
 import com.iptv.tv.data.Channel
 import com.iptv.tv.data.Engine
 import com.iptv.tv.data.EpgApiSource
@@ -128,7 +129,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     private val _engine = MutableStateFlow(Engine.MEDIA3)
     val engine: StateFlow<Engine> = _engine.asStateFlow()
 
-    private val _aspect = MutableStateFlow(AspectMode.AUTO)
+    private val _aspect = MutableStateFlow(AspectMode.ORIGINAL)
     val aspect: StateFlow<AspectMode> = _aspect.asStateFlow()
 
     private val _autoResume = MutableStateFlow(true)
@@ -176,6 +177,26 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     private val _logoSource = MutableStateFlow("folder")
     val logoSource: StateFlow<String> = _logoSource.asStateFlow()
     fun setLogoSource(v: String) = viewModelScope.launch { store.setLogoSource(v) }
+
+    /** 画质增强设置（mpv 专属）：面板改动即生效，写回 AppStore 自动保存。 */
+    private val _pictureSettings = MutableStateFlow(PictureSettings())
+    val pictureSettings: StateFlow<PictureSettings> = _pictureSettings.asStateFlow()
+    fun setPictureSettings(s: PictureSettings) {
+        _pictureSettings.value = s
+        viewModelScope.launch {
+            // Anime4K 开自动关 AI 超分和降噪（Restore 自带降噪）；关了不自动恢复，
+            // 所以这里原样存 UI 传来的值，互斥逻辑在面板里做。
+            store.setPicAiUpscale(s.aiUpscale)
+            store.setPicUpscaleLevel(s.upscaleLevel)
+            store.setPicDeband(s.deband)
+            store.setPicSharpness(s.sharpness)
+            store.setPicDenoise(s.denoise)
+            store.setPicSigmoid(s.sigmoid)
+            store.setPicAnime4k(s.anime4k)
+            store.setPicColorPreset(s.colorPreset)
+            store.setPicMemc(s.memc)
+        }
+    }
 
     /** 信息栏按钮排是否展开：换台时只显示极简信息，按确认/下键才展开按钮排。 */
     private val _controlsVisible = MutableStateFlow(false)
@@ -312,6 +333,33 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             store.logoSource.collect { _logoSource.value = it }
+        }
+        viewModelScope.launch {
+            store.picAiUpscale.collect { _pictureSettings.value = _pictureSettings.value.copy(aiUpscale = it) }
+        }
+        viewModelScope.launch {
+            store.picUpscaleLevel.collect { _pictureSettings.value = _pictureSettings.value.copy(upscaleLevel = it) }
+        }
+        viewModelScope.launch {
+            store.picDeband.collect { _pictureSettings.value = _pictureSettings.value.copy(deband = it) }
+        }
+        viewModelScope.launch {
+            store.picSharpness.collect { _pictureSettings.value = _pictureSettings.value.copy(sharpness = it) }
+        }
+        viewModelScope.launch {
+            store.picDenoise.collect { _pictureSettings.value = _pictureSettings.value.copy(denoise = it) }
+        }
+        viewModelScope.launch {
+            store.picSigmoid.collect { _pictureSettings.value = _pictureSettings.value.copy(sigmoid = it) }
+        }
+        viewModelScope.launch {
+            store.picAnime4k.collect { _pictureSettings.value = _pictureSettings.value.copy(anime4k = it) }
+        }
+        viewModelScope.launch {
+            store.picColorPreset.collect { _pictureSettings.value = _pictureSettings.value.copy(colorPreset = it) }
+        }
+        viewModelScope.launch {
+            store.picMemc.collect { _pictureSettings.value = _pictureSettings.value.copy(memc = it) }
         }
         viewModelScope.launch {
             store.showChannelNumbers.collect { _showChannelNumbers.value = it }
