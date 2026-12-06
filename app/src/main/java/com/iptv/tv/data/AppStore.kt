@@ -46,6 +46,16 @@ class AppStore(private val context: Context) {
         private val SHOW_LOGO = booleanPreferencesKey("show_logo")
         private val MASK_STRENGTH = intPreferencesKey("mask_strength")
         private val LOGO_SOURCE = stringPreferencesKey("logo_source")
+        // 画质增强（mpv 专属）：改动即生效、自动保存。
+        private val PIC_AI_UPSCALE = booleanPreferencesKey("pic_ai_upscale")
+        private val PIC_UPSCALE_LEVEL = stringPreferencesKey("pic_upscale_level")
+        private val PIC_DEBAND = stringPreferencesKey("pic_deband")
+        private val PIC_SHARPNESS = stringPreferencesKey("pic_sharpness")
+        private val PIC_DENOISE = stringPreferencesKey("pic_denoise")
+        private val PIC_SIGMOID = booleanPreferencesKey("pic_sigmoid")
+        private val PIC_ANIME4K = stringPreferencesKey("pic_anime4k")
+        private val PIC_COLOR_PRESET = stringPreferencesKey("pic_color_preset")
+        private val PIC_MEMC = booleanPreferencesKey("pic_memc")
     }
 
     // 默认源：112114 按频道接口（已验证）+ kuke31 全量 XMLTV（gh-proxy 国内加速，510 频道）。
@@ -75,7 +85,8 @@ class AppStore(private val context: Context) {
     }
 
     val aspect: Flow<AspectMode> = context.dataStore.data.map {
-        runCatching { AspectMode.valueOf(it[ASPECT] ?: "AUTO") }.getOrDefault(AspectMode.AUTO)
+        // 旧版存的 "AUTO" 在新版枚举里已删掉：valueOf 抛异常就回落到原始。
+        runCatching { AspectMode.valueOf(it[ASPECT] ?: "ORIGINAL") }.getOrDefault(AspectMode.ORIGINAL)
     }
 
     val autoResume: Flow<Boolean> = context.dataStore.data.map { it[AUTO_RESUME] ?: true }
@@ -92,6 +103,17 @@ class AppStore(private val context: Context) {
     val maskStrength: Flow<Int> = context.dataStore.data.map { it[MASK_STRENGTH] ?: 70 }
     // 台标来源：folder = APK 里 assets/logos 文件夹（默认），source = 直播源自带 tvg-logo。
     val logoSource: Flow<String> = context.dataStore.data.map { it[LOGO_SOURCE] ?: "folder" }
+
+    // 画质增强设置（mpv 专属）。
+    val picAiUpscale: Flow<Boolean> = context.dataStore.data.map { it[PIC_AI_UPSCALE] ?: false }
+    val picUpscaleLevel: Flow<String> = context.dataStore.data.map { it[PIC_UPSCALE_LEVEL] ?: "LIGHT" }
+    val picDeband: Flow<String> = context.dataStore.data.map { it[PIC_DEBAND] ?: "MEDIUM" }
+    val picSharpness: Flow<String> = context.dataStore.data.map { it[PIC_SHARPNESS] ?: "0.5" }
+    val picDenoise: Flow<String> = context.dataStore.data.map { it[PIC_DENOISE] ?: "MEDIUM" }
+    val picSigmoid: Flow<Boolean> = context.dataStore.data.map { it[PIC_SIGMOID] ?: false }
+    val picAnime4k: Flow<String> = context.dataStore.data.map { it[PIC_ANIME4K] ?: "OFF" }
+    val picColorPreset: Flow<String> = context.dataStore.data.map { it[PIC_COLOR_PRESET] ?: "ORIGINAL" }
+    val picMemc: Flow<Boolean> = context.dataStore.data.map { it[PIC_MEMC] ?: false }
 
     suspend fun playlistSources(): List<SourceEntry> {
         val json = context.dataStore.data.first()[PLAYLIST_SOURCES] ?: return emptyList()
@@ -142,6 +164,15 @@ class AppStore(private val context: Context) {
     suspend fun setShowLogo(v: Boolean) = context.dataStore.edit { it[SHOW_LOGO] = v }
     suspend fun setMaskStrength(v: Int) = context.dataStore.edit { it[MASK_STRENGTH] = v }
     suspend fun setLogoSource(v: String) = context.dataStore.edit { it[LOGO_SOURCE] = v }
+    suspend fun setPicAiUpscale(v: Boolean) = context.dataStore.edit { it[PIC_AI_UPSCALE] = v }
+    suspend fun setPicUpscaleLevel(v: String) = context.dataStore.edit { it[PIC_UPSCALE_LEVEL] = v }
+    suspend fun setPicDeband(v: String) = context.dataStore.edit { it[PIC_DEBAND] = v }
+    suspend fun setPicSharpness(v: String) = context.dataStore.edit { it[PIC_SHARPNESS] = v }
+    suspend fun setPicDenoise(v: String) = context.dataStore.edit { it[PIC_DENOISE] = v }
+    suspend fun setPicSigmoid(v: Boolean) = context.dataStore.edit { it[PIC_SIGMOID] = v }
+    suspend fun setPicAnime4k(v: String) = context.dataStore.edit { it[PIC_ANIME4K] = v }
+    suspend fun setPicColorPreset(v: String) = context.dataStore.edit { it[PIC_COLOR_PRESET] = v }
+    suspend fun setPicMemc(v: Boolean) = context.dataStore.edit { it[PIC_MEMC] = v }
     suspend fun setActivePlaylistId(id: String) = context.dataStore.edit { it[ACTIVE_PLAYLIST_ID] = id }
     suspend fun setActiveEpgId(id: String) = context.dataStore.edit { it[ACTIVE_EPG_ID] = id }
 
@@ -211,6 +242,15 @@ class AppStore(private val context: Context) {
                     "epg_api_sources_json" -> prefs[EPG_API_SOURCES] = v
                     "epg_id_map_json" -> prefs[EPG_ID_MAP] = v
                     "reservations_json" -> prefs[RESERVATIONS] = v
+                    "pic_ai_upscale" -> prefs[PIC_AI_UPSCALE] = v.toBoolean()
+                    "pic_upscale_level" -> prefs[PIC_UPSCALE_LEVEL] = v
+                    "pic_deband" -> prefs[PIC_DEBAND] = v
+                    "pic_sharpness" -> prefs[PIC_SHARPNESS] = v
+                    "pic_denoise" -> prefs[PIC_DENOISE] = v
+                    "pic_sigmoid" -> prefs[PIC_SIGMOID] = v.toBoolean()
+                    "pic_anime4k" -> prefs[PIC_ANIME4K] = v
+                    "pic_color_preset" -> prefs[PIC_COLOR_PRESET] = v
+                    "pic_memc" -> prefs[PIC_MEMC] = v.toBoolean()
                 }
             }
         }
