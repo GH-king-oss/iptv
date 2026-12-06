@@ -4,6 +4,7 @@ import android.content.Context
 import android.view.View
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
@@ -115,7 +116,7 @@ class Media3Engine(context: Context) : PlayerEngine {
         currentSpeed = 1.0f
         runCatching {
             player.setPlaybackParameters(PlaybackParameters(1.0f, 1.0f))
-            player.setMediaItem(MediaItem.fromUri(url))
+            player.setMediaItem(buildMediaItem(url))
             player.prepare()
             player.play()
         }.onFailure { e ->
@@ -123,6 +124,26 @@ class Media3Engine(context: Context) : PlayerEngine {
             return
         }
         startSpeedWatch()
+    }
+
+    /**
+     * 无后缀的直播地址（如 http://cc.123.rr.kg/163189/fhzw，凤凰卫视）：
+     * Media3 靠后缀判断类型，没后缀就认不出来，报 UnrecognizedInputFormatException。
+     * 这类地址基本都是 HLS（m3u8 列表），直接指定 HLS 类型；万一不是 HLS，
+     * 播失败会走现有的切线路 / 切 mpv 兜底。
+     */
+    private fun buildMediaItem(url: String): MediaItem {
+        val path = url.substringBefore("?").substringAfterLast("/")
+        val hasKnownSuffix = path.contains(".") &&
+            KNOWN_SUFFIXES.any { path.endsWith(it, ignoreCase = true) }
+        return if (hasKnownSuffix) {
+            MediaItem.fromUri(url)
+        } else {
+            MediaItem.Builder()
+                .setUri(url)
+                .setMimeType(MimeTypes.APPLICATION_M3U8)
+                .build()
+        }
     }
 
     /** 缓冲不够时 0.92 倍速边播边攒（声音变速不变调），攒够了回到正常速度。 */
@@ -229,5 +250,12 @@ class Media3Engine(context: Context) : PlayerEngine {
 
     override fun setOnError(onError: (String) -> Unit) {
         this.onError = onError
+    }
+
+    companion object {
+        private val KNOWN_SUFFIXES = listOf(
+            ".m3u8", ".mp4", ".mpd", ".ts", ".flv", ".mkv",
+            ".webm", ".mov", ".m4v", ".avi", ".mp3", ".aac",
+        )
     }
 }
