@@ -345,6 +345,32 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         applyPictureSettingsNow()
     }
 
+    /** 画质诊断：读回 mpv 实际持有的值 + 磁盘着色器文件，定位“设置写了但没效果”。
+     * 着色器写失败时 mpv 只记日志不报错，面板上看不到，只能靠读回来确认。 */
+    override fun pictureDiagnostics(): String {
+        val mpv = view?.mpv
+        val sb = StringBuilder()
+        sb.append("引擎=mpv voFallback=$voFallback 对比原片=$compareOriginal\n")
+        if (mpv == null) {
+            sb.append("mpv view 为空（未建好）\n")
+        } else {
+            fun get(key: String) = runCatching { mpv.getPropertyString(key) }.getOrNull() ?: "?"
+            sb.append("vo=${get("vo")} 分辨率=${get("video-params/w")}x${get("video-params/h")}\n")
+            sb.append("亮度=${get("brightness")} 对比=${get("contrast")} 饱和=${get("saturation")} 伽马=${get("gamma")}\n")
+            val shaders = get("glsl-shaders")
+            sb.append("glsl-shaders=${if (shaders.length > 220) shaders.take(220) + "…" else shaders}\n")
+            sb.append("glsl-shader-opts=${get("glsl-shader-opts")}\n")
+            sb.append("插帧=${get("interpolation")} 去色带=${get("deband")}\n")
+        }
+        val dir = shaderDir()
+        val files = runCatching { dir.listFiles()?.toList().orEmpty() }.getOrNull().orEmpty()
+        val names = files.map { it.name }.toSet()
+        sb.append("着色器目录=${dir.absolutePath}\n")
+        sb.append("文件数=${files.size} FSRCNNX8=${names.contains("FSRCNNX_x2_8-0-4-1.glsl")} FSRCNNX16=${names.contains("FSRCNNX_x2_16-0-4-1.glsl")} CAS=${names.contains("CAS.glsl")} nlmeans中=${names.contains("nlmeans_medium.glsl")}\n")
+        sb.append("当前设置：超分=${picSettings.aiUpscale}/${picSettings.upscaleLevel} 锐度=${picSettings.sharpness} 降噪=${picSettings.denoise} 色彩=${picSettings.colorPreset}")
+        return sb.toString()
+    }
+
     /**
      * 把当前画质设置应用到 mpv。链顺序固定：降噪 → 超分 → 锐化 CAS。
      * 按住对比时临时用全关设置；4K 源自动旁路超分、降噪封顶弱、插帧关。
