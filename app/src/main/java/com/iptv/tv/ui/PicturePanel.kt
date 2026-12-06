@@ -80,17 +80,16 @@ fun PicturePanel(
     }
 
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
-        // 遮罩：点面板外面关闭。
+        // 点面板外面关闭：不加黑罩，左边视频保持原亮度不受影响。
         Box(
             Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.35f))
                 .clickable { onClose() },
         )
         Column(
             Modifier
                 .fillMaxHeight()
-                .fillMaxWidth(0.92f)
+                .fillMaxWidth(0.5f)
                 .widthIn(max = 560.dp)
                 .background(
                     Color.Black.copy(alpha = (maskStrength / 100f).coerceIn(0.45f, 0.85f)),
