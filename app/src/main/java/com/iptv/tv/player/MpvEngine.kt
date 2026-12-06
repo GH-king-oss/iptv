@@ -70,6 +70,11 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             mpv.setOptionString("vo", if (fallback) "gpu" else "gpu-next")
             mpv.setOptionString("gpu-api", "opengl")
             mpv.setOptionString("gpu-context", "android")
+            // mpv 日志：着色器编译失败只写日志不报错，靠日志定位“挂上了但没执行”。
+            // 写到 files/mpv/mpv.log，vo 模块详细级；诊断里读尾巴。
+            appContext.filesDir.resolve("mpv").mkdirs()
+            mpv.setOptionString("log-file", appContext.filesDir.resolve("mpv/mpv.log").absolutePath)
+            mpv.setOptionString("msg-level", "vo=v")
             // 硬解换成 mediacodec-copy：直接 mediacodec 在切台重配解码器时
             // 容易在部分机型上崩（native 层，Kotlin 抓不住），copy 模式多一次拷
             // 贝但稳得多，切台不闪退；解不了的自动回落软解。
@@ -173,6 +178,8 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
 
     override fun createView(context: Context): View {
         if (view == null) {
+            // 每次建 view 清空旧 mpv 日志，诊断读到的就是这次启动的记录。
+            runCatching { context.filesDir.resolve("mpv/mpv.log").delete() }
             // gpu-next 建不起来（老电视盒驱动）就自动退回 vo=gpu + 预烘焙 CAS，
             // 不用用户动手；重试前把失败的 view 丢掉。
             val created = runCatching {
@@ -370,7 +377,19 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         val names = files.map { it.name }.toSet()
         sb.append("着色器目录=${dir.absolutePath}\n")
         sb.append("文件数=${files.size} FSRCNNX8=${names.contains("FSRCNNX_x2_8-0-4-1.glsl")} FSRCNNX16=${names.contains("FSRCNNX_x2_16-0-4-1.glsl")} CAS=${names.contains("CAS.glsl")} nlmeans中=${names.contains("nlmeans_medium.glsl")}\n")
-        sb.append("当前设置：超分=${picSettings.aiUpscale}/${picSettings.upscaleLevel} 锐度=${picSettings.sharpness} 降噪=${picSettings.denoise} 色彩=${picSettings.colorPreset}")
+        sb.append("当前设置：超分=${picSettings.aiUpscale}/${picSettings.upscaleLevel} 锐度=${picSettings.sharpness} 降噪=${picSettings.denoise} 色彩=${picSettings.colorPreset}\n")
+        // mpv 日志尾巴：着色器编译失败只写日志，面板上看不到，靠这个定位。
+        val logFile = appContext.filesDir.resolve("mpv/mpv.log")
+        val logLines = runCatching {
+            logFile.bufferedReader().lineSequence()
+                .filter { l ->
+                    l.contains("shader", ignoreCase = true) || l.contains("glsl", ignoreCase = true) ||
+                    l.contains("error", ignoreCase = true) || l.contains("failed", ignoreCase = true)
+                }.toList().takeLast(6)
+        }.getOrNull().orEmpty()
+        sb.append("mpv日志：\n")
+        if (logLines.isEmpty()) sb.append("（无着色器相关行）")
+        else logLines.forEach { sb.append(it.take(140)).append("\n") }
         return sb.toString()
     }
 
