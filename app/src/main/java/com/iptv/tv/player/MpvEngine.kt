@@ -111,7 +111,9 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         if (hasKnownSuffix) {
             v.mpv.command("loadfile", url, "replace")
         } else {
-            v.mpv.command("loadfile", url, "replace", "demuxer=hls")
+            // 无后缀 HLS：loadfile 时直接带参数，强制 lavf 用 HLS 解复用并关掉
+            // 后缀检查。参数跟着这次播放走，不依赖全局 demuxer-lavf-o 有没有生效。
+            v.mpv.command("loadfile", url, "replace", "demuxer-lavf-format=hls,demuxer-lavf-o=extension_picky=0")
         }
     }
 
