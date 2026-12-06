@@ -409,12 +409,13 @@ private fun PlaybackSettingsPanel(vm: IptvViewModel) {
             val idx = options.indexOf(maskStrength).takeIf { it >= 0 } ?: 2
             vm.setMaskStrength(options[(idx + 1) % options.size])
         }
-        CycleRow("画面比例", "老节目 4:3 的可以拉满屏", aspect.label) {
+        CycleRow("画面比例", "老节目 4:3 的可以拉满屏；铺满裁掉黑边，拉伸直接拉满", aspect.label) {
             val next = when (aspect) {
-                AspectMode.AUTO -> AspectMode.FILL_16_9
+                AspectMode.ORIGINAL -> AspectMode.FILL_16_9
                 AspectMode.FILL_16_9 -> AspectMode.RATIO_4_3
-                AspectMode.RATIO_4_3 -> AspectMode.ORIGINAL
-                AspectMode.ORIGINAL -> AspectMode.AUTO
+                AspectMode.RATIO_4_3 -> AspectMode.FILL
+                AspectMode.FILL -> AspectMode.STRETCH
+                AspectMode.STRETCH -> AspectMode.ORIGINAL
             }
             vm.setAspect(next)
         }
