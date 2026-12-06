@@ -262,8 +262,11 @@ class MainActivity : ComponentActivity() {
                         Button(onClick = { vm.clearStatus() }) { Text("知道了") }
                     }
                 }
+            } else if (status != null && status!!.contains("mpv") && status!!.contains("已切回")) {
+                FrostedStatusToast(text = status!!, onDismiss = { vm.clearStatus() })
             } else if (status != null && status!!.contains("节目单已更新")) {
-                FrostedUpdateToast(status = status!!, onDismiss = { vm.clearStatus() })
+                // 节目单更新不弹窗，静默清除。
+                vm.clearStatus()
             } else if (status != null) {
                 Toast.makeText(this@MainActivity, status, Toast.LENGTH_SHORT).show()
                 vm.clearStatus()
@@ -344,11 +347,10 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-/** 节目单更新完成后的磨砂玻璃提示：蓝播放图标 + 白字标题 + 青色频道数 + 右侧“刚刚”，3 秒自动消失。 */
+/** 通用磨砂玻璃状态提示：青色播放图标 + 白字 + 右侧“刚刚”，3 秒自动消失。 */
 @androidx.compose.runtime.Composable
-private fun FrostedUpdateToast(status: String, onDismiss: () -> Unit) {
-    val count = Regex("\\d+").find(status)?.value ?: ""
-    LaunchedEffect(status) {
+private fun FrostedStatusToast(text: String, onDismiss: () -> Unit) {
+    LaunchedEffect(text) {
         delay(3000)
         onDismiss()
     }
@@ -364,26 +366,16 @@ private fun FrostedUpdateToast(status: String, onDismiss: () -> Unit) {
                 .padding(horizontal = 28.dp, vertical = 20.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            // 蓝色播放图标
+            // 青色播放三角（按参考图：直接是青色三角，不带底色方块）
             Box(
-                Modifier
-                    .size(64.dp)
-                    .background(Color(0xFF2D9CDB), RoundedCornerShape(16.dp)),
+                Modifier.size(64.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(text = "▶", color = Color.White, fontSize = 30.sp)
+                Text(text = "▶", color = IptvColors.Cyan, fontSize = 36.sp)
             }
             Spacer(Modifier.width(20.dp))
-            Column {
-                Text(text = "节目单已更新", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(6.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(text = count, color = IptvColors.Cyan, fontSize = 28.sp, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.width(8.dp))
-                    Text(text = "个频道", color = Color.White, fontSize = 26.sp)
-                }
-            }
-            Spacer(Modifier.weight(1f))
+            Text(text = text, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            Spacer(Modifier.width(16.dp))
             Text(text = "刚刚", color = Color.White, fontSize = 24.sp)
         }
     }
