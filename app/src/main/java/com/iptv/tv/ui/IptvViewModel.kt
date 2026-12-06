@@ -712,7 +712,10 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
             }
+            // 这天没数据就把列表清空，别偷偷留着上一天的节目单误导人：
+            // 界面会显示“这天没有节目单”（更新中则显示“节目单更新中…”）。
             // 这里没找到就不发任何网络请求：只等 XMLTV 后台更新补齐。
+            _epg.update { it + (channel.id to emptyList()) }
         }
     }
 
