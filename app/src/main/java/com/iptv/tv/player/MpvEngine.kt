@@ -443,11 +443,19 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             mpv.setPropertyString("scale", scale)
         }
         // 锐度：内置 unsharp 滤镜。按住对比（原片）时不加，才是真原片。
+        // 2026-12-07 #175：用户实测 #174“有一点改观，但没画质修复那么完美”，
+        // unsharp 1:1 映射太温和。把锐度档位放大：0.3→0.5、0.5→1.0、
+        // 0.8→1.5、1.0→2.0，让 1.0 档真正看得出锐化。
         runCatching {
             if (compareOriginal) {
                 mpv.setPropertyString("vf", "")
             } else {
-                val amount = s.sharpness
+                val amount = when (s.sharpness) {
+                    "0.3" -> "0.5"
+                    "0.5" -> "1.0"
+                    "0.8" -> "1.5"
+                    else -> "2.0" // 1.0
+                }
                 mpv.setPropertyString("vf", "unsharp=5:5:$amount:5:5:0")
             }
         }
