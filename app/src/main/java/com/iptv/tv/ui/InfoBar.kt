@@ -99,7 +99,7 @@ private fun Chip(label: String) {
             .background(Color.White.copy(alpha = 0.16f), RoundedCornerShape(8.dp))
             .padding(horizontal = 10.dp, vertical = 5.dp)
     ) {
-        Text(text = label, color = Color.White, fontSize = 18.sp)
+        Text(text = label, color = Color.White, fontSize = 16.sp)
     }
 }
 
