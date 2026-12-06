@@ -70,9 +70,11 @@ class Media3Engine(context: Context) : PlayerEngine {
         .build()
 
     private var playerView: PlayerView? = null
+    /** PlayerView 内部的画面框：强制 16:9/4:3 要改它的比例，resizeMode 做不到。 */
+    private var contentFrame: AspectRatioFrameLayout? = null
     private var onError: ((String) -> Unit)? = null
     private var lastVideoSize: VideoSize? = null
-    private var aspect: AspectMode = AspectMode.AUTO
+    private var aspect: AspectMode = AspectMode.ORIGINAL
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var speedJob: Job? = null
     private var currentSpeed = 1.0f
@@ -80,6 +82,9 @@ class Media3Engine(context: Context) : PlayerEngine {
     private val listener = object : Player.Listener {
         override fun onVideoSizeChanged(videoSize: VideoSize) {
             lastVideoSize = videoSize
+            // PlayerView 内部监听器在视频尺寸变化时会把画面框比例改回视频原比例，
+            // 它在我们之后跑：post 到下一帧再重算，强制比例才不会被盖掉。
+            playerView?.post { playerView?.let { applyAspect(it) } }
         }
 
         override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
@@ -105,6 +110,7 @@ class Media3Engine(context: Context) : PlayerEngine {
         view.useController = false // 遥控 UI 由 App 自己的信息条/控制条负责
         view.setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER) // 不要转圈图标：拿到关键帧就直接出画面
         view.setKeepContentOnPlayerReset(true)
+        contentFrame = view.findViewById(androidx.media3.ui.R.id.exo_content_frame)
         applyAspect(view)
         playerView = view
         return view
@@ -192,11 +198,30 @@ class Media3Engine(context: Context) : PlayerEngine {
     }
 
     private fun applyAspect(view: PlayerView) {
-        view.resizeMode = when (aspect) {
-            AspectMode.AUTO -> AspectRatioFrameLayout.RESIZE_MODE_FIT
-            AspectMode.FILL_16_9 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-            AspectMode.RATIO_4_3 -> AspectRatioFrameLayout.RESIZE_MODE_FIXED_WIDTH
-            AspectMode.ORIGINAL -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+        // 原始：原比例适配；16:9/4:3：强制画面框比例（resizeMode 做不到）；
+        // 铺满：原比例放大裁切；拉伸：直接拉满屏忽略比例。
+        // 强制比例后 resizeMode 用 FIT，让画面框按指定比例显示。
+        when (aspect) {
+            AspectMode.ORIGINAL -> {
+                contentFrame?.setAspectRatio(0f)
+                view.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+            }
+            AspectMode.FILL_16_9 -> {
+                contentFrame?.setAspectRatio(16f / 9f)
+                view.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+            }
+            AspectMode.RATIO_4_3 -> {
+                contentFrame?.setAspectRatio(4f / 3f)
+                view.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+            }
+            AspectMode.FILL -> {
+                contentFrame?.setAspectRatio(0f)
+                view.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            }
+            AspectMode.STRETCH -> {
+                contentFrame?.setAspectRatio(0f)
+                view.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FILL
+            }
         }
     }
 
