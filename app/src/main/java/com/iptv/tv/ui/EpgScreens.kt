@@ -229,7 +229,6 @@ fun EpgTimelineScreen(vm: IptvViewModel) {
     val channel by vm.epgChannel.collectAsState()
     val nowMillis by vm.nowMillis.collectAsState()
     val epgMap by vm.epg.collectAsState()
-    val epgLoading by vm.epgLoading.collectAsState()
     val programmes = epgMap[channel?.id].orEmpty().sortedBy { it.startMillis }
     Box(Modifier.fillMaxSize()) {
         MenuScrim()
@@ -238,7 +237,7 @@ fun EpgTimelineScreen(vm: IptvViewModel) {
             DateSwitcher(vm)
             Spacer(Modifier.height(16.dp))
             if (programmes.isEmpty()) {
-                EmptyEpgHint(channel?.name, epgLoading)
+                Spacer(Modifier.weight(1f))
             } else {
                 LazyColumn(
                     Modifier
@@ -252,7 +251,7 @@ fun EpgTimelineScreen(vm: IptvViewModel) {
                     }
                 }
             }
-            HintBar("←→ 切换日期", "↑↓ 选节目", "OK 看详情", "返回 退出")
+            if (programmes.isNotEmpty()) HintBar("←→ 切换日期", "↑↓ 选节目", "OK 看详情", "返回 退出")
         }
     }
 }
@@ -263,7 +262,6 @@ fun ProgrammeListScreen(vm: IptvViewModel) {
     val channel by vm.epgChannel.collectAsState()
     val nowMillis by vm.nowMillis.collectAsState()
     val epgMap by vm.epg.collectAsState()
-    val epgLoading by vm.epgLoading.collectAsState()
     val programmes = epgMap[channel?.id].orEmpty().sortedBy { it.startMillis }
     // 打开就把正在播的那一条顶到最上面；没在播就回顶部。
     val listState = rememberLazyListState()
@@ -300,7 +298,7 @@ fun ProgrammeListScreen(vm: IptvViewModel) {
             DateStrip(vm)
             Spacer(Modifier.height(16.dp))
             if (programmes.isEmpty()) {
-                EmptyEpgHint(channel?.name, epgLoading)
+                Spacer(Modifier.weight(1f))
             } else {
                 LazyColumn(
                     state = listState,
@@ -321,25 +319,8 @@ fun ProgrammeListScreen(vm: IptvViewModel) {
                     }
                 }
             }
-            HintBar("左右 切日期", "上下 选节目", "OK 回看 / 预约", "返回 退出")
+            if (programmes.isNotEmpty()) HintBar("左右 切日期", "上下 选节目", "OK 回看 / 预约", "返回 退出")
         }
-    }
-}
-
-@Composable
-private fun EmptyEpgHint(channelName: String?, loading: Boolean = false) {
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .padding(48.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = if (loading) "节目单更新中…，请稍等"
-            else "${channelName ?: "这个台"}今天没有节目单——免费源里可能本来就没有（比如湖南都市只有占位时段）",
-            color = IptvColors.Muted,
-            fontSize = 18.sp,
-        )
     }
 }
 
