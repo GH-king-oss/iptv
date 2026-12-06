@@ -266,6 +266,7 @@ fun ProgrammeListScreen(vm: IptvViewModel) {
     // 打开就把正在播的那一条顶到最上面；没在播就回顶部。
     val listState = rememberLazyListState()
     LaunchedEffect(programmes) {
+        if (programmes.isEmpty()) return@LaunchedEffect
         val idx = programmes.indexOfFirst { nowMillis in it.startMillis until it.endMillis }.coerceAtLeast(0)
         listState.scrollToItem(idx)
     }
