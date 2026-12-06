@@ -270,7 +270,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
                     // setEngine 会清标记、写回 DataStore、通知 Activity 切引擎。
                     if (saved == Engine.MPV && isMpvCrashMarkerSet()) {
                         setEngine(Engine.MEDIA3)
-                        _status.value = "mpv 上次异常退出，已切回 Media3（切台不黑屏、秒开都在）"
+                        _status.value = "mpv 异常退出，已切回 Media3"
                         return@collect
                     }
                 }
@@ -407,7 +407,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
             val req = Request.Builder().url(source.url).build()
             val resp = http.newCall(req).execute()
             if (!resp.isSuccessful) error("HTTP ${resp.code}")
-            resp.body!!.byteStream()
+            resp.body?.byteStream() ?: error("直播源内容为空")
         } else {
             FileInputStream(File(source.url))
         }
