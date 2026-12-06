@@ -422,78 +422,34 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         val h = runCatching { mpv.getPropertyString("video-params/h")?.toIntOrNull() }.getOrNull() ?: 0
         val is4K = w >= 3840 || h >= 2160
 
-        val shaders = mutableListOf<String>()
-        val anime = s.anime4k
-        // Anime4K 开自动关 AI 超分和降噪（Restore 自带降噪）；关了不自动恢复。
-        val denoise = if (anime != "OFF" || compareOriginal) "OFF" else s.denoise
-        // nlmeans 已禁用：2026-12-07 用户实测 #172，降噪开任意档都花屏/蓝屏，
-        // 诊断日志明确报 fragment shader 编译失败、link failed（vo/gpu 的
-        // OpenGL ES 编不过 nlmeans 生成的代码，NG=1 关 textureGather 也没用）。
-        // 只要 nlmeans 在链里，整个着色器程序 link 失败，连 CAS/FSRCNNX 也
-        // 一起失效。先不把 nlmeans 加进链，等找到能在这台手机上编译过的降噪
-        // 方案再恢复。面板上的降噪按钮暂时不起作用。
-        if (false && denoise != "OFF") {
-            // 4K 降噪封顶弱。
-            val tier = if (is4K) "weak" else denoise.lowercase()
-            shaders += shaderPath("nlmeans_$tier.glsl")
-        }
-        if (anime != "OFF" && !compareOriginal) {
-            // Anime4K 官方链顺序：先 Clamp_Highlights（压高光防 CNN 伪影），
-            // 再 Restore，最后 Upscale。A=老动画（Restore），B=720p（Restore_Soft），
-            // C=干净高清（Upscale_Denoise，不用 Restore）。
-            shaders += shaderPath("Anime4K_Clamp_Highlights.glsl")
-            when (anime) {
-                "A" -> {
-                    shaders += shaderPath("Anime4K_Restore_CNN_M.glsl")
-                    shaders += shaderPath("Anime4K_Upscale_CNN_x2_M.glsl")
-                }
-                "B" -> {
-                    shaders += shaderPath("Anime4K_Restore_CNN_Soft_M.glsl")
-                    shaders += shaderPath("Anime4K_Upscale_CNN_x2_M.glsl")
-                }
-                else -> shaders += shaderPath("Anime4K_Upscale_Denoise_CNN_x2_M.glsl")
+        // 2026-12-07 #174：用户着色器（FSRCNNX/CAS/Anime4K/nlmeans）在这台手机的
+        // vo=gpu 上编过了也挂上了，但画面上看不出效果（#173 实测：链里只有
+        // FSRCNNX+CAS、link status=1，锐度 1.0 vs 0.3 两张图完全一样）。
+        // 改用 mpv 内置功能，不再用用户着色器：
+        //  - 锐度：内置 unsharp 视频滤镜（vf），0.3/0.5/0.8/1.0 四档。
+        //  - 超分：内置缩放器切换，关=spline36，开按档切更锐的缩放器。
+        //  - 降噪/Anime4K：无内置等价物，暂时不用（降噪只留去色带）。
+        // 先把 glsl-shaders 清空，避免残留着色器干扰。
+        runCatching { mpv.setPropertyString("glsl-shaders", "") }
+        lastCasFile = "内置 unsharp（无着色器）"
+        // 超分：切内置缩放器。关=spline36（默认），开按档切更锐的缩放器。
+        runCatching {
+            val scale = when {
+                compareOriginal || !s.aiUpscale || is4K -> "spline36"
+                s.upscaleLevel == "MEDIUM" -> "ewa_lanczossharp"
+                s.upscaleLevel == "EXTREME" -> "ewa_lanczossharp"
+                else -> "ewa_lanczos" // LIGHT
             }
-        } else if (s.aiUpscale && !is4K && !compareOriginal) {
-            when (s.upscaleLevel) {
-                "MEDIUM" -> shaders += shaderPath("FSRCNNX_x2_16-0-4-1.glsl")
-                "EXTREME" -> {
-                    shaders += shaderPath("FSRCNNX_x2_16-0-4-1.glsl")
-                    shaders += shaderPath("KrigBilateral.glsl")
-                }
-                else -> shaders += shaderPath("FSRCNNX_x2_8-0-4-1.glsl")
-            }
+            mpv.setPropertyString("scale", scale)
         }
-        // 锐化 CAS 永远在链尾（按住对比时也不加，才是真原片）。
-        if (!compareOriginal) {
-            lastCasFile = if (voFallback) {
-                // vo=gpu 下 glsl-shader-opts 不生效，用预烘焙好的对应锐度文件。
-                "CAS_${s.sharpness}.glsl"
+        // 锐度：内置 unsharp 滤镜。按住对比（原片）时不加，才是真原片。
+        runCatching {
+            if (compareOriginal) {
+                mpv.setPropertyString("vf", "")
             } else {
-                "CAS.glsl"
+                val amount = s.sharpness
+                mpv.setPropertyString("vf", "unsharp=5:5:$amount:5:5:0")
             }
-            shaders += shaderPath(lastCasFile)
-        } else {
-            lastCasFile = "无（对比原片）"
-        }
-        // 多文件链不能用逗号拼成一个字符串设 glsl-shaders：这台 mpv 会把整个串当成
-        // 一个文件名去打开（日志里 Cannot open file），链一个都挂不上。
-        // 但只用 change-list append 有个隐患：先 setPropertyString("") 清空会让 VO
-        // 先切到“无着色器”，而 append 未必每次都触发 VO 重新配置，结果链在属性里
-        // 有、画面上却没效果（超分/锐化调了没反应）。改成：第一个文件直接用
-        // setPropertyString 设进去（set 一定触发 VO 重配），剩下的再 change-list
-        // append。这样至少首个着色器一定生效，单文件链（只剩 CAS 时）必定生效。
-        if (shaders.isNotEmpty()) {
-            runCatching { mpv.setPropertyString("glsl-shaders", shaders[0]) }
-            for (i in 1 until shaders.size) {
-                runCatching { mpv.command("change-list", "glsl-shaders", "append", shaders[i]) }
-            }
-        } else {
-            runCatching { mpv.setPropertyString("glsl-shaders", "") }
-        }
-        if (!voFallback && !compareOriginal) {
-            // 注意：set glsl-shader-opts 会替换整个列表；目前只有 CAS 一个可调
-            // 着色器，一次写全就行。
-            runCatching { mpv.setPropertyString("glsl-shader-opts", "Sharpness=${s.sharpness}") }
         }
 
         // 去色带（关=deband=no，其余按档位给参数）。
