@@ -347,7 +347,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-/** 通用磨砂玻璃状态提示：青色播放图标 + 白字 + 右侧“刚刚”，3 秒自动消失。 */
+/** 通用磨砂玻璃状态提示：顶部小横条，青色播放三角 + 白字 + 右侧“刚刚”，3 秒自动消失。 */
 @androidx.compose.runtime.Composable
 private fun FrostedStatusToast(text: String, onDismiss: () -> Unit) {
     LaunchedEffect(text) {
@@ -355,28 +355,30 @@ private fun FrostedStatusToast(text: String, onDismiss: () -> Unit) {
         onDismiss()
     }
     Box(
-        Modifier.fillMaxSize(),
-        contentAlignment = Alignment.Center,
+        Modifier
+            .fillMaxSize()
+            .padding(top = 48.dp),
+        contentAlignment = Alignment.TopCenter,
     ) {
         Row(
             Modifier
-                .fillMaxWidth(0.72f)
-                .background(Color.White.copy(alpha = 0.28f), RoundedCornerShape(28.dp))
-                .border(1.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(28.dp))
-                .padding(horizontal = 28.dp, vertical = 20.dp),
+                .fillMaxWidth(0.5f)
+                .background(Color.White.copy(alpha = 0.28f), RoundedCornerShape(20.dp))
+                .border(1.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(20.dp))
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // 青色播放三角（按参考图：直接是青色三角，不带底色方块）
             Box(
-                Modifier.size(64.dp),
+                Modifier.size(40.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(text = "▶", color = IptvColors.Cyan, fontSize = 36.sp)
+                Text(text = "▶", color = IptvColors.Cyan, fontSize = 28.sp)
             }
-            Spacer(Modifier.width(20.dp))
-            Text(text = text, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-            Spacer(Modifier.width(16.dp))
-            Text(text = "刚刚", color = Color.White, fontSize = 24.sp)
+            Spacer(Modifier.width(12.dp))
+            Text(text = text, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            Spacer(Modifier.width(12.dp))
+            Text(text = "刚刚", color = Color.White, fontSize = 18.sp)
         }
     }
 }
