@@ -479,9 +479,9 @@
 
 // Force disable textureGather
 #ifdef LUMA_raw
-#define NG 0
+#define NG 1
 #else
-#define NG 0
+#define NG 1
 #endif
 
 // Patch donut (probably useless)
@@ -1825,9 +1825,9 @@ vec4 hook()
 
 // Force disable textureGather
 #ifdef LUMA_raw
-#define NG 0
+#define NG 1
 #else
-#define NG 0
+#define NG 1
 #endif
 
 // Patch donut (probably useless)
