@@ -378,7 +378,8 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             sb.append("glsl-shaders=${if (shaders.length > 220) shaders.take(220) + "…" else shaders}\n")
             sb.append("glsl-shader-opts=${get("glsl-shader-opts")}\n")
             sb.append("CAS文件=$lastCasFile\n")
-            sb.append("插帧=${get("interpolation")} 去色带=${get("deband")}\n")
+            sb.append("插帧=${get("interpolation")} 去色带=${get("deband")} S型=${get("sigmoid-upscaling")}\n")
+            sb.append("缩放器=${get("scale")} vf=${get("vf")}\n")
         }
         val dir = shaderDir()
         val files = runCatching { dir.listFiles()?.toList().orEmpty() }.getOrNull().orEmpty()
