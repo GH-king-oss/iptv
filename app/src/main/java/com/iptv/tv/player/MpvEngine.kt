@@ -470,11 +470,19 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             lastCasFile = "无（对比原片）"
         }
         // 多文件链不能用逗号拼成一个字符串设 glsl-shaders：这台 mpv 会把整个串当成
-        // 一个文件名去打开（日志里 Cannot open file），链一个都挂不上。改用 change-list
-        // 一个个 append，每个文件单独成项；先把列表清空再逐个加。
-        runCatching { mpv.setPropertyString("glsl-shaders", "") }
-        for (path in shaders) {
-            runCatching { mpv.command("change-list", "glsl-shaders", "append", path) }
+        // 一个文件名去打开（日志里 Cannot open file），链一个都挂不上。
+        // 但只用 change-list append 有个隐患：先 setPropertyString("") 清空会让 VO
+        // 先切到“无着色器”，而 append 未必每次都触发 VO 重新配置，结果链在属性里
+        // 有、画面上却没效果（超分/锐化调了没反应）。改成：第一个文件直接用
+        // setPropertyString 设进去（set 一定触发 VO 重配），剩下的再 change-list
+        // append。这样至少首个着色器一定生效，单文件链（只剩 CAS 时）必定生效。
+        if (shaders.isNotEmpty()) {
+            runCatching { mpv.setPropertyString("glsl-shaders", shaders[0]) }
+            for (i in 1 until shaders.size) {
+                runCatching { mpv.command("change-list", "glsl-shaders", "append", shaders[i]) }
+            }
+        } else {
+            runCatching { mpv.setPropertyString("glsl-shaders", "") }
         }
         if (!voFallback && !compareOriginal) {
             // 注意：set glsl-shader-opts 会替换整个列表；目前只有 CAS 一个可调
@@ -681,7 +689,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     }
 
     companion object {
-        private const val SHADER_VERSION = "2"
+        private const val SHADER_VERSION = "3"
         private val KNOWN_SUFFIXES = listOf(
             ".m3u8", ".mp4", ".mpd", ".ts", ".flv", ".mkv",
             ".webm", ".mov", ".m4v", ".avi", ".mp3", ".aac",
