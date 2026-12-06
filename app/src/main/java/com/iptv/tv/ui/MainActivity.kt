@@ -6,16 +6,24 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.lifecycle.viewModelScope
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
@@ -38,6 +46,8 @@ import com.iptv.tv.data.Engine
 import com.iptv.tv.player.Media3Engine
 import com.iptv.tv.player.MpvEngine
 import com.iptv.tv.player.PlayerController
+import com.iptv.tv.theme.IptvColors
+import kotlinx.coroutines.delay
 
 /**
  * 单 Activity：视频永远在最底层播，菜单/节目单/设置都盖在上面。
@@ -158,7 +168,11 @@ class MainActivity : ComponentActivity() {
                 CompositionLocalProvider(LocalDensity provides scaledDensity) {
                 when (screen) {
                     Screen.PLAYER -> {
-                        if (infoVisible) {
+                        AnimatedVisibility(
+                            visible = infoVisible,
+                            enter = fadeIn(animationSpec = tween(300)),
+                            exit = fadeOut(animationSpec = tween(500)),
+                        ) {
                             InfoBar(
                                 channel = current,
                                 logo = current?.let { vm.logoFor(it) },
@@ -248,6 +262,8 @@ class MainActivity : ComponentActivity() {
                         Button(onClick = { vm.clearStatus() }) { Text("知道了") }
                     }
                 }
+            } else if (status != null && status!!.contains("节目单已更新")) {
+                FrostedUpdateToast(status = status!!, onDismiss = { vm.clearStatus() })
             } else if (status != null) {
                 Toast.makeText(this@MainActivity, status, Toast.LENGTH_SHORT).show()
                 vm.clearStatus()
@@ -325,5 +341,50 @@ class MainActivity : ComponentActivity() {
         if (isFinishing) vm.onCleanExit()
         controller.release()
         super.onDestroy()
+    }
+}
+
+/** 节目单更新完成后的磨砂玻璃提示：蓝播放图标 + 白字标题 + 青色频道数 + 右侧“刚刚”，3 秒自动消失。 */
+@androidx.compose.runtime.Composable
+private fun FrostedUpdateToast(status: String, onDismiss: () -> Unit) {
+    val count = Regex("\\d+").find(status)?.value ?: ""
+    LaunchedEffect(status) {
+        delay(3000)
+        onDismiss()
+    }
+    Box(
+        Modifier.fillMaxSize(),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth(0.72f)
+                .background(Color.White.copy(alpha = 0.28f), RoundedCornerShape(28.dp))
+                .border(1.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(28.dp))
+                .padding(horizontal = 28.dp, vertical = 20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // 蓝色播放图标
+            Box(
+                Modifier
+                    .size(64.dp)
+                    .background(Color(0xFF2D9CDB), RoundedCornerShape(16.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(text = "▶", color = Color.White, fontSize = 30.sp)
+            }
+            Spacer(Modifier.width(20.dp))
+            Column {
+                Text(text = "节目单已更新", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(text = count, color = IptvColors.Cyan, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.width(8.dp))
+                    Text(text = "个频道", color = Color.White, fontSize = 26.sp)
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            Text(text = "刚刚", color = Color.White, fontSize = 24.sp)
+        }
     }
 }
