@@ -62,6 +62,8 @@ fun PicturePanel(
     settings: PictureSettings,
     maskStrength: Int,
     comparing: Boolean,
+    diagnostics: String,
+    onRefreshDiagnostics: () -> Unit,
     onSettingChange: (PictureSettings) -> Unit,
     onHoldCompare: (Boolean) -> Unit,
     onCompareToggle: () -> Unit,
@@ -221,6 +223,26 @@ fun PicturePanel(
                     }
                 }
             }
+            // 画质诊断：读回 mpv 实际状态，定位着色器没挂上的原因；点“刷新诊断”重读。
+            Spacer(Modifier.height(14.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(text = "诊断", color = Color.White.copy(alpha = 0.75f), fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.weight(1f))
+                Box(
+                    Modifier
+                        .clickable { onRefreshDiagnostics() }
+                        .background(Color.White.copy(alpha = 0.10f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                ) {
+                    Text(text = "刷新诊断", color = Color.White, fontSize = 14.sp)
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = diagnostics.ifBlank { "暂无诊断信息" },
+                color = Color.White.copy(alpha = 0.65f),
+                fontSize = 12.sp,
+            )
         }
     }
 }
