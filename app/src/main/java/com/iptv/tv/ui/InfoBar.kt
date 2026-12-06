@@ -99,7 +99,7 @@ private fun Chip(label: String) {
             .background(Color.White.copy(alpha = 0.16f), RoundedCornerShape(8.dp))
             .padding(horizontal = 10.dp, vertical = 5.dp)
     ) {
-        Text(text = label, color = Color.White, fontSize = 16.sp)
+        Text(text = label, color = Color.White, fontSize = 15.sp)
     }
 }
 
@@ -122,10 +122,10 @@ private fun ControlButton(
             if (focused.value) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.10f),
             RoundedCornerShape(12.dp),
         )
-        .padding(horizontal = 18.dp, vertical = 10.dp)
+        .padding(horizontal = 16.dp, vertical = 9.dp)
     val mod2 = if (focusRequester != null) mod.focusRequester(focusRequester) else mod
     Box(mod2, contentAlignment = Alignment.Center) {
-        Text(text = label, color = Color.White, fontSize = 20.sp)
+        Text(text = label, color = Color.White, fontSize = 18.sp)
     }
 }
 
