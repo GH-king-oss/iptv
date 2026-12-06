@@ -103,7 +103,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
      * mpv 靠后缀和 Content-Type 猜格式，没后缀 + text/plain 就认不出是 HLS。
      * 这类地址基本都是 HLS，直接指定 demuxer=hls；有后缀的走默认探测。
      */
-    private fun loadfile(v: View, url: String) {
+    private fun loadfile(v: MpvView, url: String) {
         val path = url.substringBefore("?").substringAfterLast("/")
         val hasKnownSuffix = path.contains(".") &&
             KNOWN_SUFFIXES.any { path.endsWith(it, ignoreCase = true) }
