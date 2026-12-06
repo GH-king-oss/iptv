@@ -426,7 +426,13 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         val anime = s.anime4k
         // Anime4K 开自动关 AI 超分和降噪（Restore 自带降噪）；关了不自动恢复。
         val denoise = if (anime != "OFF" || compareOriginal) "OFF" else s.denoise
-        if (denoise != "OFF") {
+        // nlmeans 已禁用：2026-12-07 用户实测 #172，降噪开任意档都花屏/蓝屏，
+        // 诊断日志明确报 fragment shader 编译失败、link failed（vo/gpu 的
+        // OpenGL ES 编不过 nlmeans 生成的代码，NG=1 关 textureGather 也没用）。
+        // 只要 nlmeans 在链里，整个着色器程序 link 失败，连 CAS/FSRCNNX 也
+        // 一起失效。先不把 nlmeans 加进链，等找到能在这台手机上编译过的降噪
+        // 方案再恢复。面板上的降噪按钮暂时不起作用。
+        if (false && denoise != "OFF") {
             // 4K 降噪封顶弱。
             val tier = if (is4K) "weak" else denoise.lowercase()
             shaders += shaderPath("nlmeans_$tier.glsl")
