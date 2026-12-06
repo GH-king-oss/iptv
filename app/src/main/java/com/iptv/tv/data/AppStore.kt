@@ -58,19 +58,19 @@ class AppStore(private val context: Context) {
         private val PIC_MEMC = booleanPreferencesKey("pic_memc")
     }
 
-    // 默认源：112114 按频道接口（已验证）+ kuke31 全量 XMLTV（gh-proxy 国内加速，510 频道）。
-    private fun defaultEpgApis() = listOf(
-        EpgApiSource(
-            id = "epg112114",
-            name = "112114 接口",
-            urlTemplate = "https://epg.112114.xyz/?ch={name}&date={date}",
-        )
-    )
+    // 默认按频道接口：无。112114 接口已移除（用户侧被屏蔽），只用默认 XMLTV 源（kuke31）。
+    private fun defaultEpgApis(): List<EpgApiSource> = emptyList()
 
+    // 默认 XMLTV 源：同一个 kuke31 文件，两条路拿。主源 gh-proxy 挂了就自动换 dpik 备源。
+    // 注意：raw.githubusercontent.com 直连在用户侧也被屏蔽，不做备源。
     private fun defaultEpgSources() = listOf(
         SourceEntry(
             id = "kuke31", name = "kuke31 all.xml.gz",
             url = "https://gh-proxy.com/https://raw.githubusercontent.com/kuke31/xmlgz/main/all.xml.gz", kind = SourceKind.EPG_XMLTV,
+        ),
+        SourceEntry(
+            id = "kuke31-dpik", name = "kuke31 all.xml.gz（备用·dpik）",
+            url = "https://gh.dpik.top/https://raw.githubusercontent.com/kuke31/xmlgz/main/all.xml.gz", kind = SourceKind.EPG_XMLTV,
         )
     )
 
@@ -123,6 +123,16 @@ class AppStore(private val context: Context) {
     suspend fun epgSources(): List<SourceEntry> {
         val json = context.dataStore.data.first()[EPG_SOURCES] ?: return defaultEpgSources()
         return decodeSources(json)
+    }
+
+    /** 启动加载 EPG 源：已存列表里缺了哪个默认源就补上（老版本装机只存了主源，升级后备源自动补齐），补完存盘。 */
+    suspend fun epgSourcesWithDefaults(): List<SourceEntry> {
+        val stored = epgSources()
+        val missing = defaultEpgSources().filter { d -> stored.none { it.id == d.id } }
+        if (missing.isEmpty()) return stored
+        val merged = stored + missing
+        saveEpgSources(merged)
+        return merged
     }
 
     suspend fun epgApiSources(): List<EpgApiSource> {
