@@ -2,7 +2,6 @@ package com.iptv.tv.ui
 
 import android.os.Bundle
 import android.view.KeyEvent
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
@@ -238,38 +237,17 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // 失败要完整显示（Toast 会截断还一闪而过）：居中弹窗常驻，截图就能反馈。
-            // 只有直播源失败才弹窗（没频道就没法看）；节目单更新失败不致命（按频道接口仍可用），
-            // 用 Toast 提示就行，别每次打开都挡住画面。
+            // 所有提示统一用顶部毛玻璃条（和 mpv 提示同款）：
+            // 预约/收藏等一般提示 3 秒自动消失；直播源加载失败用加宽的毛玻璃条，
+            // 不自动消失、带“知道了”按钮，方便看清完整报错和截图反馈。
             CompositionLocalProvider(LocalDensity provides scaledDensity) {
             if (status != null && status!!.contains("直播源加载失败")) {
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.88f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(
-                        Modifier
-                            .fillMaxWidth(0.82f)
-                            .background(Color.White.copy(alpha = 0.10f), RoundedCornerShape(12.dp))
-                            .padding(24.dp),
-                    ) {
-                        Text("出错了", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(12.dp))
-                        Text(status!!, color = Color.White, fontSize = 17.sp)
-                        Spacer(Modifier.height(20.dp))
-                        Button(onClick = { vm.clearStatus() }) { Text("知道了") }
-                    }
-                }
-            } else if (status != null && status!!.contains("mpv") && status!!.contains("已切回")) {
-                FrostedStatusToast(text = status!!, onDismiss = { vm.clearStatus() })
+                FrostedErrorBar(text = status!!, onDismiss = { vm.clearStatus() })
             } else if (status != null && status!!.contains("节目单已更新")) {
                 // 节目单更新不弹窗，静默清除。
                 vm.clearStatus()
             } else if (status != null) {
-                Toast.makeText(this@MainActivity, status, Toast.LENGTH_SHORT).show()
-                vm.clearStatus()
+                FrostedStatusToast(text = status!!, onDismiss = { vm.clearStatus() })
             }
             }
         }
@@ -379,6 +357,35 @@ private fun FrostedStatusToast(text: String, onDismiss: () -> Unit) {
             Text(text = text, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
             Spacer(Modifier.width(12.dp))
             Text(text = "刚刚", color = Color.White, fontSize = 18.sp)
+        }
+    }
+}
+
+/** 报错毛玻璃条：和 FrostedStatusToast 同款样式，但更宽、不自动消失，带“知道了”按钮，方便看清完整报错和截图。 */
+@androidx.compose.runtime.Composable
+private fun FrostedErrorBar(text: String, onDismiss: () -> Unit) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .padding(top = 48.dp),
+        contentAlignment = Alignment.TopCenter,
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth(0.8f)
+                .background(Color.White.copy(alpha = 0.28f), RoundedCornerShape(20.dp))
+                .border(1.dp, Color.White.copy(alpha = 0.45f), RoundedCornerShape(20.dp))
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(text = "▶", color = IptvColors.Cyan, fontSize = 28.sp)
+                Spacer(Modifier.width(12.dp))
+                Text(text = "出错了", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            }
+            Spacer(Modifier.height(12.dp))
+            Text(text = text, color = Color.White, fontSize = 18.sp)
+            Spacer(Modifier.height(16.dp))
+            Button(onClick = onDismiss) { Text("知道了") }
         }
     }
 }
