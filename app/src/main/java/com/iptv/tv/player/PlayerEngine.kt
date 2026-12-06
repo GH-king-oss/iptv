@@ -3,6 +3,7 @@ package com.iptv.tv.player
 import android.content.Context
 import android.view.View
 import com.iptv.tv.data.AspectMode
+import com.iptv.tv.data.PictureSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -57,6 +58,10 @@ interface PlayerEngine {
     fun setAspect(mode: AspectMode)
     fun streamInfo(): StreamInfo?
     fun release()
+    /** 画质增强设置：默认空实现（Media3 忽略）；mpv 重写应用着色器/均衡器。 */
+    fun applyPictureSettings(settings: PictureSettings) {}
+    /** 按住对比：true 显示原片（全部增强临时关闭），false 恢复当前增强设置。 */
+    fun setCompareOriginal(showOriginal: Boolean) {}
     /** 引擎自己判断“播不下去”（如持续卡住、报错）时回调，由 Controller 决定重连。 */
     fun setOnError(onError: (String) -> Unit)
 }
@@ -179,6 +184,16 @@ class PlayerController(
     fun setAspect(mode: AspectMode) {
         // 比例切失败不影响播：吞掉异常，不走重连。
         runCatching { engine?.setAspect(mode) }
+    }
+
+    /** 画质增强设置转给当前引擎（Media3 忽略，mpv 应用）；切引擎后要重新调一次。 */
+    fun applyPictureSettings(settings: PictureSettings) {
+        runCatching { engine?.applyPictureSettings(settings) }
+    }
+
+    /** 按住对比：原片 / 增强切换，转给当前引擎。 */
+    fun setCompareOriginal(showOriginal: Boolean) {
+        runCatching { engine?.setCompareOriginal(showOriginal) }
     }
 
     fun onPlaying() {
