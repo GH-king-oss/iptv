@@ -9,6 +9,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.lifecycle.viewModelScope
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -31,6 +33,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -41,7 +45,9 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.iptv.tv.data.AspectMode
 import com.iptv.tv.data.Engine
+import com.iptv.tv.data.PictureSettings
 import com.iptv.tv.player.Media3Engine
 import com.iptv.tv.player.MpvEngine
 import com.iptv.tv.player.PlayerController
@@ -63,6 +69,11 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var controller: PlayerController
     private val stripFocusRequester = androidx.compose.ui.focus.FocusRequester()
+
+    /** 画质增强面板是否打开（Compose 状态放类里，onKeyDown 的返回键也要能关它）。 */
+    private var picturePanelOpen by mutableStateOf(false)
+    /** 按住对比是否正在看原片。 */
+    private var pictureComparing by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -110,6 +121,18 @@ class MainActivity : ComponentActivity() {
             val showChannelNumbers by vm.showChannelNumbers.collectAsState()
             val showLogo by vm.showLogo.collectAsState()
             val controlsVisible by vm.controlsVisible.collectAsState()
+            val aspect by vm.aspect.collectAsState()
+            val pictureSettings by vm.pictureSettings.collectAsState()
+            val maskStrength by vm.maskStrength.collectAsState()
+
+            // 画质设置变化或切引擎时应用到当前引擎（Media3 忽略，mpv 应用着色器/均衡器）。
+            LaunchedEffect(pictureSettings, engine) {
+                controller.applyPictureSettings(pictureSettings)
+            }
+            // 按住对比：原片 / 增强切换。
+            LaunchedEffect(pictureComparing) {
+                controller.setCompareOriginal(pictureComparing)
+            }
 
             // 手机/电视自适应：UI 按电视 960×540dp 设计，字和间距都大；
             // 手机屏窄（短边 ~360dp）就把覆盖层 UI 整体缩小（电视保持 1 倍，
@@ -185,15 +208,19 @@ class MainActivity : ComponentActivity() {
                                 showLogo = showLogo,
                                 controlsVisible = controlsVisible,
                                 stripFocusRequester = stripFocusRequester,
+                                aspect = aspect,
+                                showPictureButton = engine == Engine.MPV,
                                 onProgrammeList = { current?.let { vm.openProgramme(it) } },
                                 onCycleLine = { vm.cycleLine() },
                                 onTogglePlay = { controller.togglePause() },
                                 onCycleAspect = {
+                                    // 比例循环：原始 → 16:9 → 4:3 → 铺满 → 拉伸 → 原始。
                                     val next = when (vm.aspect.value) {
-                                        com.iptv.tv.data.AspectMode.AUTO -> com.iptv.tv.data.AspectMode.FILL_16_9
-                                        com.iptv.tv.data.AspectMode.FILL_16_9 -> com.iptv.tv.data.AspectMode.RATIO_4_3
-                                        com.iptv.tv.data.AspectMode.RATIO_4_3 -> com.iptv.tv.data.AspectMode.ORIGINAL
-                                        com.iptv.tv.data.AspectMode.ORIGINAL -> com.iptv.tv.data.AspectMode.AUTO
+                                        AspectMode.ORIGINAL -> AspectMode.FILL_16_9
+                                        AspectMode.FILL_16_9 -> AspectMode.RATIO_4_3
+                                        AspectMode.RATIO_4_3 -> AspectMode.FILL
+                                        AspectMode.FILL -> AspectMode.STRETCH
+                                        AspectMode.STRETCH -> AspectMode.ORIGINAL
                                     }
                                     vm.setAspect(next)
                                 },
@@ -202,8 +229,28 @@ class MainActivity : ComponentActivity() {
                                         if (vm.engine.value == Engine.MEDIA3) Engine.MPV else Engine.MEDIA3
                                     )
                                 },
+                                onOpenPicture = { picturePanelOpen = true },
                                 onOpenSettings = { vm.goTo(Screen.SETTINGS) },
-                                onOpenMenu = { vm.openMenu() },
+                            )
+                        }
+                        // 画质增强面板：右侧滑入，mpv 专属；返回键或点外面关闭。
+                        AnimatedVisibility(
+                            visible = picturePanelOpen,
+                            enter = slideInHorizontally(animationSpec = tween(300)) { it } + fadeIn(animationSpec = tween(300)),
+                            exit = slideOutHorizontally(animationSpec = tween(300)) { it } + fadeOut(animationSpec = tween(300)),
+                        ) {
+                            PicturePanel(
+                                settings = pictureSettings,
+                                maskStrength = maskStrength,
+                                comparing = pictureComparing,
+                                onSettingChange = { vm.setPictureSettings(it) },
+                                onHoldCompare = { pictureComparing = it },
+                                onCompareToggle = { pictureComparing = !pictureComparing },
+                                onResetDefaults = { vm.setPictureSettings(PictureSettings()) },
+                                onClose = {
+                                    picturePanelOpen = false
+                                    pictureComparing = false
+                                },
                             )
                         }
                         if (playerState == com.iptv.tv.player.PlayerState.ERROR) {
@@ -266,7 +313,12 @@ class MainActivity : ComponentActivity() {
                 true
             }
             KeyEvent.KEYCODE_BACK -> {
-                if (vm.back()) true else super.onKeyDown(keyCode, event)
+                // 画质面板开着时返回先关面板；否则按原来的返回栈走（播放画面先回菜单）。
+                if (picturePanelOpen) {
+                    picturePanelOpen = false
+                    pictureComparing = false
+                    true
+                } else if (vm.back()) true else super.onKeyDown(keyCode, event)
             }
             KeyEvent.KEYCODE_CHANNEL_UP -> {
                 vm.nextChannel()
@@ -288,7 +340,7 @@ class MainActivity : ComponentActivity() {
             }
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
                 // OK：播放画面调出带按钮的信息条；按钮已展开时，把确认交给获得焦点的按钮。
-                // 主菜单改由菜单键和信息栏里的“主界面”按钮进。
+                // 主菜单改由菜单键进（信息栏里的“主界面”按钮已去掉）。
                 if (vm.screen.value == Screen.PLAYER && !vm.menuOpen.value) {
                     if (!vm.infoBarVisible.value) {
                         vm.showInfoBar()
