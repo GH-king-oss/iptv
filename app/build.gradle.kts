@@ -109,5 +109,3 @@ tasks.register("decodeAppIcon") {
     }
 }
 tasks.named("preBuild").configure { dependsOn("decodeAppIcon") }
-tasks.named("mergeDebugResources").configure { dependsOn("decodeAppIcon") }
-tasks.named("mergeReleaseResources").configure { dependsOn("decodeAppIcon") }
