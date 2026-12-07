@@ -68,6 +68,8 @@ import kotlinx.coroutines.delay
  * - OK 拦截在 dispatchKeyEvent（#216）：DPAD_CENTER 会被获得焦点的 clickable
  *   （根 Box 或信息栏按钮）先吃掉，到不了 onKeyDown，所以左上角不显示数字；
  *   全屏播放、按钮排没出时在 dispatchKeyEvent 先拦下来开菜单，按钮排已出时放行。
+ * - 信息栏不自动弹（#218）：打开 App 和换台都只留全屏直播画面，信息栏只在
+ *   用户按左键 / 点画面时才出来，避免信息栏挡住按键。
  * （2026-12-07：曾加过根 Box 长按 OK 开菜单，用户反馈之后视频和菜单变卡，已撤掉，
  *   只保留方向键出信息条的做法，等查明卡的原因再定）
  */
@@ -145,14 +147,6 @@ class MainActivity : ComponentActivity() {
             // 按住对比：原片 / 增强切换。
             LaunchedEffect(pictureComparing) {
                 controller.setCompareOriginal(pictureComparing)
-            }
-            // 按钮排一出来就把焦点落到第一个按钮上：onKeyDown 里同步 requestFocus
-            // 常常赶在信息栏重组/布局之前，焦点落不上，OK 按了没反应。
-            // LaunchedEffect 在重组后跑，按钮已布局，焦点一定落得上，OK 才能点按钮。
-            LaunchedEffect(controlsVisible) {
-                if (controlsVisible) {
-                    stripFocusRequester.requestFocus()
-                }
             }
             // 画质面板打开时先重应用当前设置再读诊断，面板里点“刷新诊断”同理：
             // 就算中间哪次同步漏了，打开/刷新就纠正过来，诊断显示的一定是最新的。
