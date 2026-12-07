@@ -62,8 +62,9 @@ import kotlinx.coroutines.delay
  * - 数字键：按号跳台；上下键：顺序换台；长按 OK：收藏/取消收藏
  * - 频道列表里按右键：打开完整节目单页
  * - 齿轮键：直接进设置
- * - 电视遥控（小米等）没有频道键时：播放画面按任意方向键先出信息条并落焦点，
- *   方向键就能在按钮之间移动
+ * - 全屏播放遥控分工（2026-12-07 #215）：OK 开主菜单；上/下键换台；
+ *   右键进当前台节目单；左键出带按钮的信息栏。按钮排出来后方向键在按钮间
+ *   移动、OK 点按钮；信息栏无淡入淡出、6 秒自动消失。
  * （2026-12-07：曾加过根 Box 长按 OK 开菜单，用户反馈之后视频和菜单变卡，已撤掉，
  *   只保留方向键出信息条的做法，等查明卡的原因再定）
  */
@@ -214,11 +215,9 @@ class MainActivity : ComponentActivity() {
                 CompositionLocalProvider(LocalDensity provides scaledDensity) {
                 when (screen) {
                     Screen.PLAYER -> {
-                        AnimatedVisibility(
-                            visible = infoVisible,
-                            enter = fadeIn(animationSpec = tween(300)),
-                            exit = fadeOut(animationSpec = tween(500)),
-                        ) {
+                        // 信息条秒进秒出：不带淡入淡出，电视遥控操作要干脆
+                        // （2026-12-07：淡入 300ms + 淡出 500ms 在电视上看着拖、像卡，改成无动画）。
+                        if (infoVisible) {
                             InfoBar(
                                 channel = current,
                                 logo = current?.let { vm.logoFor(it) },
@@ -368,8 +367,47 @@ class MainActivity : ComponentActivity() {
                 true
             }
             KeyEvent.KEYCODE_DPAD_DOWN -> {
-                // 播放画面按方向键：信息条没出就先出信息条并把焦点落到按钮排上，
-                // 焦点有了，方向键就能在按钮之间移动；信息条已出就交给焦点系统导航。
+                // 全屏播放（菜单关着、按钮排没出）：下键换到下一个台；
+                // 按钮排已出时，方向键交给焦点系统在按钮之间移动。
+                if (vm.screen.value == Screen.PLAYER && !vm.menuOpen.value) {
+                    if (vm.controlsVisible.value) {
+                        super.onKeyDown(keyCode, event)
+                    } else {
+                        vm.nextChannel()
+                        true
+                    }
+                } else {
+                    super.onKeyDown(keyCode, event)
+                }
+            }
+            KeyEvent.KEYCODE_DPAD_UP -> {
+                // 全屏播放：上键换到上一个台；按钮排已出时交给焦点系统导航。
+                if (vm.screen.value == Screen.PLAYER && !vm.menuOpen.value) {
+                    if (vm.controlsVisible.value) {
+                        super.onKeyDown(keyCode, event)
+                    } else {
+                        vm.prevChannel()
+                        true
+                    }
+                } else {
+                    super.onKeyDown(keyCode, event)
+                }
+            }
+            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                // 全屏播放：右键进当前台的节目单；按钮排已出时交给焦点系统右移。
+                if (vm.screen.value == Screen.PLAYER && !vm.menuOpen.value) {
+                    if (vm.controlsVisible.value) {
+                        super.onKeyDown(keyCode, event)
+                    } else {
+                        vm.current.value?.let { vm.openProgramme(it) }
+                        true
+                    }
+                } else {
+                    super.onKeyDown(keyCode, event)
+                }
+            }
+            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                // 全屏播放：左键弹出带按钮的信息栏并落焦点；按钮排已出时交给焦点系统左移。
                 if (vm.screen.value == Screen.PLAYER && !vm.menuOpen.value) {
                     if (!vm.infoBarVisible.value) {
                         vm.showInfoBar()
@@ -382,41 +420,20 @@ class MainActivity : ComponentActivity() {
                         super.onKeyDown(keyCode, event)
                     }
                     true
-                } else {
-                    super.onKeyDown(keyCode, event)
-                }
-            }
-            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                // 播放画面按上/左/右：和“下”一样，信息条没出就先出信息条并落焦点，
-                // 否则电视上方向键按了没反应（焦点系统里没东西可移）。
-                if (vm.screen.value == Screen.PLAYER && !vm.menuOpen.value) {
-                    if (!vm.infoBarVisible.value) {
-                        vm.showInfoBar()
-                        vm.showControls()
-                        stripFocusRequester.requestFocus()
-                        true
-                    } else {
-                        super.onKeyDown(keyCode, event)
-                    }
                 } else {
                     super.onKeyDown(keyCode, event)
                 }
             }
             KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                // OK：播放画面调出带按钮的信息条；按钮已展开时，把确认交给获得焦点的按钮。
-                // 主菜单改由菜单键进（信息栏里的“主界面”按钮已去掉）。
+                // OK：全屏播放直接开主菜单；按钮排已出时，把确认交给获得焦点的按钮。
+                // 菜单里按 OK 选台、设置里确认，都走 super，不在这里拦。
                 if (vm.screen.value == Screen.PLAYER && !vm.menuOpen.value) {
-                    if (!vm.infoBarVisible.value) {
-                        vm.showInfoBar()
-                        vm.showControls()
-                        stripFocusRequester.requestFocus()
-                    } else if (!vm.controlsVisible.value) {
-                        vm.showControls()
-                        stripFocusRequester.requestFocus()
-                    } else {
+                    if (vm.controlsVisible.value) {
                         super.onKeyDown(keyCode, event)
+                    } else {
+                        vm.openMenu()
+                        true
                     }
-                    true
                 } else {
                     super.onKeyDown(keyCode, event)
                 }
