@@ -91,7 +91,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             mpv.setOptionString("scale", "spline36")
             mpv.setOptionString("dscale", "mitchell")
             mpv.setOptionString("cscale", "spline36")
-            mpv.setOptionString("scale-antiring", "0.6")
+            mpv.setOptionString("scale-antiring", "0.7")
             mpv.setOptionString("dither-depth", "auto")
             mpv.setOptionString("temporal-dither", "yes")
             mpv.setOptionString("video-latency-hacks", "yes")
@@ -442,31 +442,25 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             runCatching { mpv.setPropertyString("scale", "spline36") }
         }
         // 锐度：内置 unsharp 滤镜。按住对比（原片）时不加，才是真原片。
-        // 2026-12-07 #175：用户实测 #174“有一点改观，但没画质修复那么完美”，
-        // unsharp 1:1 映射太温和，改成 0.3→0.5、0.5→1.0、0.8→1.5、1.0→2.0。
-        // #177 曾加到 1.0→3.0，用户反馈“锐度太大容易失真”，#178 回到 2.0。
-        // #180：用户实测 #179 说“锐化太高有点白边”，2.0 还是偏强，再降一档：
-        // 0.3→0.5、0.5→0.8、0.8→1.2、1.0→1.5，1.5 是无白边的安全上限。
+        // 2026-12-08 #222：面板直接存 mpv 真实值，不再暗地换算；存的是多少就用多少。
         runCatching {
             if (compareOriginal) {
                 mpv.setPropertyString("vf", "")
             } else {
-                val amount = when (s.sharpness) {
-                    "0.3" -> "0.5"
-                    "0.5" -> "0.8"
-                    "0.8" -> "1.2"
-                    else -> "1.5" // 1.0
-                }
+                val amount = s.sharpness.toFloatOrNull()?.toString() ?: "0.8"
                 mpv.setPropertyString("vf", "unsharp=5:5:$amount:5:5:0")
             }
         }
 
-        // 去色带（关=deband=no，其余按档位给参数）。
+        // 去色带（关=deband=no，其余按实际生效的 debandParams 给参数；解析失败
+        // 回退到档位默认值）。
         runCatching {
             if (s.deband == "OFF" || compareOriginal) {
                 mpv.setPropertyString("deband", "no")
             } else {
-                val p = PictureSettings.DEBAND_PARAMS[s.deband] ?: PictureSettings.DEBAND_PARAMS["MEDIUM"]!!
+                val p = PictureSettings.parseDebandParams(s.debandParams)
+                    ?: PictureSettings.DEBAND_PARAMS[s.deband]
+                    ?: PictureSettings.DEBAND_PARAMS["MEDIUM"]!!
                 mpv.setPropertyString("deband", "yes")
                 mpv.setPropertyString("deband-iterations", p[0].toString())
                 mpv.setPropertyString("deband-threshold", p[1].toString())

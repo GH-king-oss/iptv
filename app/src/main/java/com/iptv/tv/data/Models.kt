@@ -63,16 +63,19 @@ enum class AspectMode(val label: String) {
 /**
  * 画面增强设置（画质增强面板，mpv 专属；Media3 忽略）。
  * 值全部用字符串存 DataStore，改动即生效、自动保存。
- * 超分强度 LIGHT=FSRCNNX 8-0-4-1，MEDIUM=FSRCNNX 16-0-4-1，EXTREME=FSRCNNX 16 + KrigBilateral。
+ * 超分类别 LIGHT=真人、MEDIUM=动漫、EXTREME=怀旧（2026-12-08 #222 改名）；
+ * 超分实际是 RAVU Lite + KrigBilateral（FSRCNNX 链已停用）。
  * 去色带/降噪 OFF/WEAK/MEDIUM/STRONG；Anime4K OFF/A/B/C；色彩预设见 COLOR_PRESETS。
  */
 data class PictureSettings(
-    val aiUpscale: Boolean = false,
-    val upscaleLevel: String = "LIGHT",
+    val aiUpscale: Boolean = true,
+    val upscaleLevel: String = "MEDIUM",
     val deband: String = "MEDIUM",
-    val sharpness: String = "0.5",
+    /** 去色带实际生效的 4 个参数，格式 "it/th/range/grain"（2026-12-08 #222：超分组各自带一套，手动点弱/中/强用 DEBAND_PARAMS；面板按 threshold 匹配显示）。 */
+    val debandParams: String = "4/48/16/16",
+    val sharpness: String = "0.8",
     val denoise: String = "MEDIUM",
-    val sigmoid: Boolean = false,
+    val sigmoid: Boolean = true,
     val anime4k: String = "OFF",
     val colorPreset: String = "ORIGINAL",
     val memc: Boolean = false,
@@ -93,12 +96,42 @@ data class PictureSettings(
             "ORIGINAL" to "原始", "NATURAL" to "自然", "VIVID" to "艳丽", "CLEAR" to "清晰",
             "CINEMA" to "影院", "EYE" to "护眼", "ANIME" to "动漫", "SPORT" to "运动",
         )
-        /** 去色带：迭代次数/阈值/范围/颗粒。 */
+        /** 去色带：迭代次数/阈值/范围/颗粒（2026-12-08 #222 手动点选默认值）。 */
         val DEBAND_PARAMS: Map<String, List<Int>> = mapOf(
-            "WEAK" to listOf(1, 32, 16, 16),
-            "MEDIUM" to listOf(2, 48, 16, 24),
-            "STRONG" to listOf(2, 64, 10, 36),
+            "WEAK" to listOf(2, 40, 16, 16),
+            "MEDIUM" to listOf(4, 48, 16, 16),
+            "STRONG" to listOf(4, 64, 16, 12),
         )
+        /** 超分类别预设：选分组自动用它自带的去色带 + 锐度（2026-12-08 #222，用户定）。 */
+        val UPSCALE_GROUP_PRESETS: Map<String, Pair<List<Int>, String>> = mapOf(
+            "LIGHT" to (listOf(4, 52, 16, 14) to "0.85"),   // 真人
+            "MEDIUM" to (listOf(4, 45, 16, 16) to "1.0"),   // 动漫
+            "EXTREME" to (listOf(4, 58, 16, 12) to "0.75"), // 怀旧
+        )
+        /** 锐度选项：面板显示的就是 mpv 真实 unsharp 数值，不再暗地换算（2026-12-08 #222）。 */
+        val SHARPNESS_OPTIONS: List<String> = listOf("0.5", "0.8", "1.2", "1.5")
+
+        /** 把 "it/th/range/grain" 解析成 4 个数，解析失败返回 null。 */
+        fun parseDebandParams(s: String): List<Int>? {
+            val parts = s.split("/").mapNotNull { it.toIntOrNull() }
+            return if (parts.size == 4) parts else null
+        }
+
+        /** 按 threshold 找最接近的去色带档位（52→中，45→中，58→强）。 */
+        fun matchDebandKey(threshold: Int): String {
+            val dist = mapOf(
+                "WEAK" to kotlin.math.abs(threshold - 40),
+                "MEDIUM" to kotlin.math.abs(threshold - 48),
+                "STRONG" to kotlin.math.abs(threshold - 64),
+            )
+            return dist.minByOrNull { it.value }?.key ?: "MEDIUM"
+        }
+
+        /** 锐度找最接近的选项（0.85→0.8，1.0→0.8 或 1.2 取其一，0.75→0.8）。 */
+        fun closestSharpnessOption(value: String): String {
+            val v = value.toFloatOrNull() ?: return "0.8"
+            return SHARPNESS_OPTIONS.minByOrNull { kotlin.math.abs(it.toFloat() - v) } ?: "0.8"
+        }
     }
 }
 

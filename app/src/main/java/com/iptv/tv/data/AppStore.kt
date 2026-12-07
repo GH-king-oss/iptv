@@ -50,7 +50,9 @@ class AppStore(private val context: Context) {
         private val PIC_AI_UPSCALE = booleanPreferencesKey("pic_ai_upscale")
         private val PIC_UPSCALE_LEVEL = stringPreferencesKey("pic_upscale_level")
         private val PIC_DEBAND = stringPreferencesKey("pic_deband")
+        private val PIC_DEBAND_PARAMS = stringPreferencesKey("pic_deband_params")
         private val PIC_SHARPNESS = stringPreferencesKey("pic_sharpness")
+        private val PIC_SHARPNESS_MIGRATED = booleanPreferencesKey("pic_sharpness_migrated")
         private val PIC_DENOISE = stringPreferencesKey("pic_denoise")
         private val PIC_SIGMOID = booleanPreferencesKey("pic_sigmoid")
         private val PIC_ANIME4K = stringPreferencesKey("pic_anime4k")
@@ -105,12 +107,13 @@ class AppStore(private val context: Context) {
     val logoSource: Flow<String> = context.dataStore.data.map { it[LOGO_SOURCE] ?: "folder" }
 
     // 画质增强设置（mpv 专属）。
-    val picAiUpscale: Flow<Boolean> = context.dataStore.data.map { it[PIC_AI_UPSCALE] ?: false }
-    val picUpscaleLevel: Flow<String> = context.dataStore.data.map { it[PIC_UPSCALE_LEVEL] ?: "LIGHT" }
+    val picAiUpscale: Flow<Boolean> = context.dataStore.data.map { it[PIC_AI_UPSCALE] ?: true }
+    val picUpscaleLevel: Flow<String> = context.dataStore.data.map { it[PIC_UPSCALE_LEVEL] ?: "MEDIUM" }
     val picDeband: Flow<String> = context.dataStore.data.map { it[PIC_DEBAND] ?: "MEDIUM" }
-    val picSharpness: Flow<String> = context.dataStore.data.map { it[PIC_SHARPNESS] ?: "0.5" }
+    val picDebandParams: Flow<String> = context.dataStore.data.map { it[PIC_DEBAND_PARAMS] ?: "4/48/16/16" }
+    val picSharpness: Flow<String> = context.dataStore.data.map { it[PIC_SHARPNESS] ?: "0.8" }
     val picDenoise: Flow<String> = context.dataStore.data.map { it[PIC_DENOISE] ?: "MEDIUM" }
-    val picSigmoid: Flow<Boolean> = context.dataStore.data.map { it[PIC_SIGMOID] ?: false }
+    val picSigmoid: Flow<Boolean> = context.dataStore.data.map { it[PIC_SIGMOID] ?: true }
     val picAnime4k: Flow<String> = context.dataStore.data.map { it[PIC_ANIME4K] ?: "OFF" }
     val picColorPreset: Flow<String> = context.dataStore.data.map { it[PIC_COLOR_PRESET] ?: "ORIGINAL" }
     val picMemc: Flow<Boolean> = context.dataStore.data.map { it[PIC_MEMC] ?: false }
@@ -177,6 +180,9 @@ class AppStore(private val context: Context) {
     suspend fun setPicAiUpscale(v: Boolean) = context.dataStore.edit { it[PIC_AI_UPSCALE] = v }
     suspend fun setPicUpscaleLevel(v: String) = context.dataStore.edit { it[PIC_UPSCALE_LEVEL] = v }
     suspend fun setPicDeband(v: String) = context.dataStore.edit { it[PIC_DEBAND] = v }
+    suspend fun setPicDebandParams(v: String) = context.dataStore.edit { it[PIC_DEBAND_PARAMS] = v }
+    suspend fun setPicSharpnessMigrated() = context.dataStore.edit { it[PIC_SHARPNESS_MIGRATED] = true }
+    val picSharpnessMigrated: Flow<Boolean> = context.dataStore.data.map { it[PIC_SHARPNESS_MIGRATED] ?: false }
     suspend fun setPicSharpness(v: String) = context.dataStore.edit { it[PIC_SHARPNESS] = v }
     suspend fun setPicDenoise(v: String) = context.dataStore.edit { it[PIC_DENOISE] = v }
     suspend fun setPicSigmoid(v: Boolean) = context.dataStore.edit { it[PIC_SIGMOID] = v }

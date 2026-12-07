@@ -200,6 +200,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
             store.setPicAiUpscale(s.aiUpscale)
             store.setPicUpscaleLevel(s.upscaleLevel)
             store.setPicDeband(s.deband)
+            store.setPicDebandParams(s.debandParams)
             store.setPicSharpness(s.sharpness)
             store.setPicDenoise(s.denoise)
             store.setPicSigmoid(s.sigmoid)
@@ -355,7 +356,26 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
             store.picDeband.collect { _pictureSettings.value = _pictureSettings.value.copy(deband = it) }
         }
         viewModelScope.launch {
+            store.picDebandParams.collect { _pictureSettings.value = _pictureSettings.value.copy(debandParams = it) }
+        }
+        viewModelScope.launch {
             store.picSharpness.collect { _pictureSettings.value = _pictureSettings.value.copy(sharpness = it) }
+        }
+        // 锐度旧值一次性迁移（2026-12-08 #222）：面板以前标 0.3/0.5/0.8/1.0、mpv 实际是
+        // 0.5/0.8/1.2/1.5；现在面板直接存真实值，老存档按旧映射转一次写回。迁移标记防重复跑。
+        viewModelScope.launch {
+            if (!store.picSharpnessMigrated.first()) {
+                val old = store.picSharpness.first()
+                val migrated = when (old) {
+                    "0.3" -> "0.5"
+                    "0.5" -> "0.8"
+                    "0.8" -> "1.2"
+                    "1.0" -> "1.5"
+                    else -> null
+                }
+                if (migrated != null) store.setPicSharpness(migrated)
+                store.setPicSharpnessMigrated()
+            }
         }
         viewModelScope.launch {
             store.picDenoise.collect { _pictureSettings.value = _pictureSettings.value.copy(denoise = it) }

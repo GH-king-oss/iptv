@@ -134,43 +134,85 @@ fun PicturePanel(
                         )
                     }
                     item {
+                        // 超分类别（2026-12-08 #222）：轻量→真人、增强→动漫、极限→怀旧；
+                        // 选分组自动用它自带的去色带 + 锐度（可手动改，重选恢复默认）。
                         OptionRow(
-                            label = "超分强度",
-                            options = listOf("LIGHT" to "轻量", "MEDIUM" to "增强", "EXTREME" to "极限"),
+                            label = "超分类别",
+                            options = listOf("LIGHT" to "真人", "MEDIUM" to "动漫", "EXTREME" to "怀旧"),
                             selected = settings.upscaleLevel,
                             enabled = settings.aiUpscale && !animeOn,
-                            onSelect = { change(settings.copy(upscaleLevel = it)) },
-                            hint = "轻量 FSRCNNX 8 · 增强 FSRCNNX 16 · 极限 16 + 色度超分",
+                            onSelect = { level ->
+                                val preset = PictureSettings.UPSCALE_GROUP_PRESETS[level]
+                                if (preset != null) {
+                                    val (debandP, sharp) = preset
+                                    change(
+                                        settings.copy(
+                                            upscaleLevel = level,
+                                            deband = PictureSettings.matchDebandKey(debandP[1]),
+                                            debandParams = debandP.joinToString("/"),
+                                            sharpness = sharp,
+                                        )
+                                    )
+                                } else {
+                                    change(settings.copy(upscaleLevel = level))
+                                }
+                            },
                         )
                     }
                     item {
+                        // 去色带：选项只显示数字（关/40/48/64），弱/中/强三个字不出现在面板上；
+                        // 勾中的是按 threshold 匹配的档位，显示的是实际生效的 threshold
+                        //（分组值 52/45/58 勾中/强，显示 52/45/58）。
+                        val debandParts = PictureSettings.parseDebandParams(settings.debandParams)
+                        val actualThreshold = debandParts?.getOrNull(1)
+                        val debandOptions = listOf("OFF" to "关", "WEAK" to "40", "MEDIUM" to "48", "STRONG" to "64").map { (key, stdLabel) ->
+                            val display = if (key != "OFF" && key == settings.deband && actualThreshold != null) {
+                                val stdTh = PictureSettings.DEBAND_PARAMS[key]?.getOrNull(1)
+                                if (stdTh != null && actualThreshold != stdTh) actualThreshold.toString() else stdLabel
+                            } else stdLabel
+                            key to display
+                        }
                         OptionRow(
                             label = "去色带",
-                            options = listOf("OFF" to "关", "WEAK" to "弱", "MEDIUM" to "中", "STRONG" to "强"),
+                            options = debandOptions,
                             selected = settings.deband,
                             enabled = true,
-                            onSelect = { change(settings.copy(deband = it)) },
+                            onSelect = { key ->
+                                if (key == "OFF") {
+                                    change(settings.copy(deband = "OFF"))
+                                } else {
+                                    // 手动点选才用弱/中/强的默认值（2026-12-08 #222）。
+                                    val p = PictureSettings.DEBAND_PARAMS[key]!!
+                                    change(settings.copy(deband = key, debandParams = p.joinToString("/")))
+                                }
+                            },
                         )
                     }
                     item {
+                        Text(
+                            text = "40｜高码细节 48｜平衡日常 64｜低码噪多",
+                            color = IptvColors.Muted,
+                            fontSize = 14.sp,
+                        )
+                    }
+                    item {
+                        // 锐度：面板显示的就是 mpv 真实 unsharp 数值（0.5/0.8/1.2/1.5），不再暗地换算；
+                        // 分组值勾最接近的选项、显示真实数（0.85 勾 0.8、显示 0.85）。
+                        val closest = PictureSettings.closestSharpnessOption(settings.sharpness)
+                        val sharpOptions = PictureSettings.SHARPNESS_OPTIONS.map { opt ->
+                            val display = if (opt == closest && settings.sharpness != opt) settings.sharpness else opt
+                            opt to display
+                        }
                         OptionRow(
-                            label = "锐度（CAS）",
-                            options = listOf("0.3" to "0.3", "0.5" to "0.5", "0.8" to "0.8", "1.0" to "1.0"),
-                            selected = settings.sharpness,
+                            label = "锐度",
+                            options = sharpOptions,
+                            selected = closest,
                             enabled = true,
                             onSelect = { change(settings.copy(sharpness = it)) },
                         )
                     }
-                    item {
-                        OptionRow(
-                            label = "降噪",
-                            options = listOf("OFF" to "关", "WEAK" to "弱", "MEDIUM" to "中", "STRONG" to "强"),
-                            selected = settings.denoise,
-                            enabled = !animeOn,
-                            onSelect = { change(settings.copy(denoise = it)) },
-                            hint = "直播最高用中；强只给噪点很重的老片",
-                        )
-                    }
+                    // 降噪整行隐藏（2026-12-08 #222，用户要求）：降噪字段和引擎逻辑都保留，
+                    // 以后想显示再把下面这行加回来。
                     item {
                         SwitchRow(
                             label = "S 形放大",
