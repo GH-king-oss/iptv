@@ -312,6 +312,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         "shaders/FSRCNNX_x2_8-0-4-1.glsl",
         "shaders/FSRCNNX_x2_16-0-4-1.glsl",
         "shaders/KrigBilateral.glsl",
+        "shaders/ravu-lite-ar-r4.glsl",
         "shaders/nlmeans_weak.glsl",
         "shaders/nlmeans_medium.glsl",
         "shaders/nlmeans_strong.glsl",
@@ -444,17 +445,18 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         // 锐度：内置 unsharp 滤镜。按住对比（原片）时不加，才是真原片。
         // 2026-12-07 #175：用户实测 #174“有一点改观，但没画质修复那么完美”，
         // unsharp 1:1 映射太温和，改成 0.3→0.5、0.5→1.0、0.8→1.5、1.0→2.0。
-        // #177 曾加到 1.0→3.0，用户反馈“锐度太大容易失真”，#178 回到 2.0
-        // 上限：2.0 是 unsharp 安全档，3.0 容易在边缘出白边、画面发硬。
+        // #177 曾加到 1.0→3.0，用户反馈“锐度太大容易失真”，#178 回到 2.0。
+        // #180：用户实测 #179 说“锐化太高有点白边”，2.0 还是偏强，再降一档：
+        // 0.3→0.5、0.5→0.8、0.8→1.2、1.0→1.5，1.5 是无白边的安全上限。
         runCatching {
             if (compareOriginal) {
                 mpv.setPropertyString("vf", "")
             } else {
                 val amount = when (s.sharpness) {
                     "0.3" -> "0.5"
-                    "0.5" -> "1.0"
-                    "0.8" -> "1.5"
-                    else -> "2.0" // 1.0
+                    "0.5" -> "0.8"
+                    "0.8" -> "1.2"
+                    else -> "1.5" // 1.0
                 }
                 mpv.setPropertyString("vf", "unsharp=5:5:$amount:5:5:0")
             }
@@ -659,7 +661,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     }
 
     companion object {
-        private const val SHADER_VERSION = "4"
+        private const val SHADER_VERSION = "5"
         private val KNOWN_SUFFIXES = listOf(
             ".m3u8", ".mp4", ".mpd", ".ts", ".flv", ".mkv",
             ".webm", ".mov", ".m4v", ".avi", ".mp3", ".aac",
