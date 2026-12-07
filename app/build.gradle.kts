@@ -41,6 +41,14 @@ android {
         buildConfig = true
     }
 
+    // decodeAppIcon 生成的图标放 build/generated/res/icon，在此注册为资源源。
+    // 注意：srcDirs 会替换默认目录，必须把 src/main/res 也写上，否则其他资源会丢。
+    sourceSets {
+        getByName("main") {
+            res.srcDirs("src/main/res", "build/generated/res/icon")
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -94,4 +102,25 @@ dependencies {
 
     // EPG / 直播源下载（带超时，避免常驻当年 curl 挂起 4 分钟的教训）
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+}
+
+// 2026-12-07：启动图标用用户原图。PNG 是二进制，GitHub MCP 推不上去，
+// 改存 base64 文本 app/icon.b64（在 res 外面，不会破坏构建），
+// 构建时解码到 build/generated/res/icon/drawable/，该目录已注册为资源源。
+tasks.register("decodeAppIcon") {
+    val b64File = file("icon.b64")
+    val pngFile = file("build/generated/res/icon/drawable/app_icon.png")
+    inputs.file(b64File)
+    outputs.file(pngFile)
+    doLast {
+        pngFile.parentFile.mkdirs()
+        val bytes = java.util.Base64.getDecoder().decode(b64File.readText().trim())
+        pngFile.writeBytes(bytes)
+    }
+}
+// 关键：必须在任何 merge*Resources 任务前解码，否则资源合并时找不到 app_icon。
+tasks.configureEach {
+    if (name.startsWith("merge") && name.endsWith("Resources")) {
+        dependsOn("decodeAppIcon")
+    }
 }
