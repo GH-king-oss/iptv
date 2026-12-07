@@ -41,6 +41,14 @@ android {
         buildConfig = true
     }
 
+    // decodeAppIcon 生成的图标放 build/generated/res/icon，在此注册为资源源。
+    // 注意：srcDirs 会替换默认目录，必须把 src/main/res 也写上，否则其他资源会丢。
+    sourceSets {
+        getByName("main") {
+            res.srcDirs("src/main/res", "build/generated/res/icon")
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -82,9 +90,9 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-hls:1.11.1")
     implementation("androidx.media3:media3-exoplayer-dash:1.11.1")
 
-    // 播放器：mpv（可切换）——mpv-android-lib 0.2.2，Maven Central 有 AAR，
+    // 播放器：mpv（可切换）——mpv-android-lib 0.1.12，Maven Central 有 AAR，
     // libmpv.so 已验证在合并后的 APK 里；API 见 player/MpvEngine.kt（唯一适配点）
-    implementation("io.github.abdallahmehiz:mpv-android-lib:0.2.2")
+    implementation("io.github.abdallahmehiz:mpv-android-lib:0.1.12")
 
     // 台标图片
     implementation("io.coil-kt:coil-compose:2.7.0")
@@ -95,3 +103,19 @@ dependencies {
     // EPG / 直播源下载（带超时，避免常驻当年 curl 挂起 4 分钟的教训）
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 }
+
+// 2026-12-07：启动图标用用户原图。PNG 是二进制，GitHub MCP 推不上去，
+// 改存 base64 文本 app/icon.b64（在 res 外面，不会破坏构建），
+// 构建时解码到 build/generated/res/icon/drawable/，该目录已注册为资源源。
+tasks.register("decodeAppIcon") {
+    val b64File = file("icon.b64")
+    val pngFile = file("build/generated/res/icon/drawable/app_icon.png")
+    inputs.file(b64File)
+    outputs.file(pngFile)
+    doLast {
+        pngFile.parentFile.mkdirs()
+        val bytes = java.util.Base64.getDecoder().decode(b64File.readText().trim())
+        pngFile.writeBytes(bytes)
+    }
+}
+tasks.named("preBuild").configure { dependsOn("decodeAppIcon") }
