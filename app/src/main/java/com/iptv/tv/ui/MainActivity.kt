@@ -81,6 +81,8 @@ class MainActivity : ComponentActivity() {
 
     /** 画质增强面板是否打开（Compose 状态放类里，onKeyDown 的返回键也要能关它）。 */
     private var picturePanelOpen by mutableStateOf(false)
+    /** 按键诊断：最后一次收到的按键码 + 名字，显示在播放画面左上角（电视遥控排查用）。 */
+    private var lastKeyText by mutableStateOf("未收到按键")
     /** 按住对比是否正在看原片。 */
     private var pictureComparing by mutableStateOf(false)
     /** 画质诊断文本：面板打开时从 mpv 读回实际状态，定位着色器没挂上的原因。 */
@@ -354,12 +356,22 @@ class MainActivity : ComponentActivity() {
                 FrostedStatusToast(text = status!!, onDismiss = { vm.clearStatus() })
             }
             }
+
+            // 按键诊断：左上角显示最后收到的按键码（电视遥控排查用，确认后可删）。
+            Text(
+                text = "按键：$lastKeyText",
+                color = Color.Yellow,
+                fontSize = 18.sp,
+                modifier = Modifier.padding(16.dp),
+            )
         }
     }
 
     private var pendingJumpChannelId: String? = null
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        // 按键诊断：先记下来，不管后面处不处理，左上角都会显示。
+        lastKeyText = "按键 $keyCode (${KeyEvent.keyCodeToString(keyCode)}) repeat=${event.repeatCount}"
         return when (keyCode) {
             KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_INFO -> {
                 if (vm.screen.value == Screen.PLAYER) vm.openMenu() else vm.closeMenu()
