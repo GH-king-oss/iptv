@@ -82,9 +82,9 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-hls:1.11.1")
     implementation("androidx.media3:media3-exoplayer-dash:1.11.1")
 
-    // 播放器：mpv（可切换）——mpv-android-lib 0.1.12，Maven Central 有 AAR，
+    // 播放器：mpv（可切换）——mpv-android-lib 0.2.2，Maven Central 有 AAR，
     // libmpv.so 已验证在合并后的 APK 里；API 见 player/MpvEngine.kt（唯一适配点）
-    implementation("io.github.abdallahmehiz:mpv-android-lib:0.1.12")
+    implementation("io.github.abdallahmehiz:mpv-android-lib:0.2.2")
 
     // 台标图片
     implementation("io.coil-kt:coil-compose:2.7.0")
@@ -95,3 +95,17 @@ dependencies {
     // EPG / 直播源下载（带超时，避免常驻当年 curl 挂起 4 分钟的教训）
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 }
+
+// 2026-12-07 #187：启动图标 PNG 是二进制，GitHub MCP 推不上去（会 double-base64）。
+// 改存 base64 文本 app_icon.png.b64，构建时解码成 app_icon.png 再用。
+val decodeAppIcon by tasks.registering {
+    val b64 = layout.projectDirectory.file("src/main/res/drawable/app_icon.png.b64")
+    val png = layout.projectDirectory.file("src/main/res/drawable/app_icon.png")
+    inputs.file(b64)
+    outputs.file(png)
+    doLast {
+        val bytes = java.util.Base64.getDecoder().decode(b64.asFile.readText().trim())
+        png.asFile.writeBytes(bytes)
+    }
+}
+tasks.named("preBuild").configure { dependsOn(decodeAppIcon) }
