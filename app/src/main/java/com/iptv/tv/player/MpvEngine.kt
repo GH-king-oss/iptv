@@ -446,17 +446,17 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         // 锐度：内置 unsharp 滤镜。按住对比（原片）时不加，才是真原片。
         // 2026-12-07 #175：用户实测 #174“有一点改观，但没画质修复那么完美”，
         // unsharp 1:1 映射太温和，改成 0.3→0.5、0.5→1.0、0.8→1.5、1.0→2.0。
-        // #177：用户问“能提高清晰度吗”，再往上加一档：0.3→1.0、0.5→1.5、
-        // 0.8→2.0、1.0→3.0。3.0 已是 unsharp 较强的档位，再往上容易出白边。
+        // #177 曾加到 1.0→3.0，用户反馈“锐度太大容易失真”，#178 回到 2.0
+        // 上限：2.0 是 unsharp 安全档，3.0 容易在边缘出白边、画面发硬。
         runCatching {
             if (compareOriginal) {
                 mpv.setPropertyString("vf", "")
             } else {
                 val amount = when (s.sharpness) {
-                    "0.3" -> "1.0"
-                    "0.5" -> "1.5"
-                    "0.8" -> "2.0"
-                    else -> "3.0" // 1.0
+                    "0.3" -> "0.5"
+                    "0.5" -> "1.0"
+                    "0.8" -> "1.5"
+                    else -> "2.0" // 1.0
                 }
                 mpv.setPropertyString("vf", "unsharp=5:5:$amount:5:5:0")
             }
