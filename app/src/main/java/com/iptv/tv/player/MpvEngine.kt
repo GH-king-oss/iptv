@@ -425,16 +425,16 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         val h = runCatching { mpv.getPropertyString("video-params/h")?.toIntOrNull() }.getOrNull() ?: 0
         val is4K = w >= 3840 || h >= 2160
 
-        // 2026-12-07 #182：用户要求试 ArtCNN C4F16 DS + KrigBilateral。
-        // 超分着色器从 RAVU Lite 换成 ArtCNN C4F16 DS（CNN 放大，轻量版），
-        // 色度仍用 KrigBilateral。锐度仍用内置 unsharp，降噪/Anime4K 仍不用。
-        // 超分开：链 = ArtCNN C4F16 DS + KrigBilateral，缩放器回 spline36。
+        // 2026-12-07 #183：ArtCNN C4F16 DS 在 720x576 低分台闪退（compute shaders=0，
+        // mpv vo=gpu 不支持计算着色器，一放大就崩）。改回 RAVU Lite + KrigBilateral
+        //（#181 已验证在 720x576 稳定、不闪退、画面清楚）。ArtCNN 文件留在包里备用。
+        // 超分开：链 = RAVU Lite + KrigBilateral，缩放器回 spline36。
         // 超分关：清空 glsl-shaders，缩放器 spline36。
         if (s.aiUpscale && !is4K && !compareOriginal) {
-            val shaders = listOf(shaderPath("ArtCNN_C4F16_DS.glsl"), shaderPath("KrigBilateral.glsl"))
+            val shaders = listOf(shaderPath("ravu-lite-ar-r4.glsl"), shaderPath("KrigBilateral.glsl"))
             runCatching { mpv.setPropertyString("glsl-shaders", shaders[0]) }
             runCatching { mpv.command("change-list", "glsl-shaders", "append", shaders[1]) }
-            lastCasFile = "ArtCNN C4F16 DS + KrigBilateral（超分着色器）"
+            lastCasFile = "RAVU Lite + KrigBilateral（超分着色器）"
             runCatching { mpv.setPropertyString("scale", "spline36") }
         } else {
             runCatching { mpv.setPropertyString("glsl-shaders", "") }
@@ -660,7 +660,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     }
 
     companion object {
-        private const val SHADER_VERSION = "7"
+        private const val SHADER_VERSION = "8"
         private val KNOWN_SUFFIXES = listOf(
             ".m3u8", ".mp4", ".mpd", ".ts", ".flv", ".mkv",
             ".webm", ".mov", ".m4v", ".avi", ".mp3", ".aac",
