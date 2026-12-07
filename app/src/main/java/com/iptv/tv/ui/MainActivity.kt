@@ -65,6 +65,9 @@ import kotlinx.coroutines.delay
  * - 全屏播放遥控分工（2026-12-07 #215）：OK 开主菜单；上/下键换台；
  *   右键进当前台节目单；左键出带按钮的信息栏。按钮排出来后方向键在按钮间
  *   移动、OK 点按钮；信息栏无淡入淡出、6 秒自动消失。
+ * - OK 拦截在 dispatchKeyEvent（#216）：DPAD_CENTER 会被获得焦点的 clickable
+ *   （根 Box 或信息栏按钮）先吃掉，到不了 onKeyDown，所以左上角不显示数字；
+ *   全屏播放、按钮排没出时在 dispatchKeyEvent 先拦下来开菜单，按钮排已出时放行。
  * （2026-12-07：曾加过根 Box 长按 OK 开菜单，用户反馈之后视频和菜单变卡，已撤掉，
  *   只保留方向键出信息条的做法，等查明卡的原因再定）
  */
@@ -338,9 +341,30 @@ class MainActivity : ComponentActivity() {
 
     private var pendingJumpChannelId: String? = null
 
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // 按键诊断 + OK 拦截：dispatchKeyEvent 在焦点视图之前先拿到按键。
+        // 只记 ACTION_DOWN 首按（repeatCount==0），避免长按刷屏。
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+            lastKeyText = "按键 ${event.keyCode} (${KeyEvent.keyCodeToString(event.keyCode)}) repeat=${event.repeatCount}"
+            // OK（DPAD_CENTER）会被获得焦点的 clickable 先吃掉（根 Box 或信息栏按钮），
+            // 根本到不了 onKeyDown，所以用户按 OK 左上角不显示数字。
+            // 在这里先拦：全屏播放、按钮排没出时，OK 直接开主菜单；按钮排已出时放行，
+            // 让焦点上的按钮自己处理确认。
+            if (event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+                event.keyCode == KeyEvent.KEYCODE_ENTER
+            ) {
+                if (vm.screen.value == Screen.PLAYER && !vm.menuOpen.value &&
+                    !vm.controlsVisible.value
+                ) {
+                    vm.openMenu()
+                    return true
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        // 按键诊断：先记下来，不管后面处不处理，左上角都会显示。
-        lastKeyText = "按键 $keyCode (${KeyEvent.keyCodeToString(keyCode)}) repeat=${event.repeatCount}"
         return when (keyCode) {
             KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_INFO -> {
                 if (vm.screen.value == Screen.PLAYER) vm.openMenu() else vm.closeMenu()
