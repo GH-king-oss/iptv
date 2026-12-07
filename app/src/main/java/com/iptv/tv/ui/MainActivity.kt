@@ -65,11 +65,11 @@ import kotlinx.coroutines.delay
  * - 全屏播放遥控分工（2026-12-07 #215）：OK 开主菜单；上/下键换台；
  *   右键进当前台节目单；左键出带按钮的信息栏。按钮排出来后方向键在按钮间
  *   移动、OK 点按钮；信息栏无淡入淡出、6 秒自动消失。
- * - OK 拦截在 dispatchKeyEvent（#216）：DPAD_CENTER 会被获得焦点的 clickable
- *   （根 Box 或信息栏按钮）先吃掉，到不了 onKeyDown，所以左上角不显示数字；
- *   全屏播放、按钮排没出时在 dispatchKeyEvent 先拦下来开菜单，按钮排已出时放行。
- * - 信息栏不自动弹（#218）：打开 App 和换台都只留全屏直播画面，信息栏只在
- *   用户按左键 / 点画面时才出来，避免信息栏挡住按键。
+ * - 按键拦截在 dispatchKeyEvent（#216/#219）：DPAD_CENTER 和方向键会被获得焦点的
+ *   clickable / 视频层先吃掉，到不了 onKeyDown；全屏、菜单关着、按钮排没出时，
+ *   在 dispatchKeyEvent 先拦下来直接办，按钮排已出 / 菜单打开时放行。
+ * - 信息栏显示规则（#218 纠正，#219 改回）：打开 App 第一个画面全屏直播不显示
+ *   信息栏；换台时显示信息栏（switchChannel 默认 showInfo=true）。
  * （2026-12-07：曾加过根 Box 长按 OK 开菜单，用户反馈之后视频和菜单变卡，已撤掉，
  *   只保留方向键出信息条的做法，等查明卡的原因再定）
  */
@@ -344,22 +344,41 @@ class MainActivity : ComponentActivity() {
     private var pendingJumpChannelId: String? = null
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        // 按键诊断 + OK 拦截：dispatchKeyEvent 在焦点视图之前先拿到按键。
-        // 只记 ACTION_DOWN 首按（repeatCount==0），避免长按刷屏。
+        // 按键诊断 + 全屏按键拦截：dispatchKeyEvent 在焦点视图之前先拿到按键。
+        // 只处理 ACTION_DOWN 首按（repeatCount==0），避免长按刷屏。
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
             lastKeyText = "按键 ${event.keyCode} (${KeyEvent.keyCodeToString(event.keyCode)}) repeat=${event.repeatCount}"
-            // OK（DPAD_CENTER）会被获得焦点的 clickable 先吃掉（根 Box 或信息栏按钮），
-            // 根本到不了 onKeyDown，所以用户按 OK 左上角不显示数字。
-            // 在这里先拦：全屏播放、按钮排没出时，OK 直接开主菜单；按钮排已出时放行，
-            // 让焦点上的按钮自己处理确认。
-            if (event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
-                event.keyCode == KeyEvent.KEYCODE_ENTER
+            // 全屏、菜单关着、按钮排没出时，所有键都在这里直接办了，不给画面元素
+            // （视频层 / 可点层）半路吃掉的机会：之前只拦 OK，右/左/菜单键还是被吃，
+            // 用户按了没反应，只有上下键和返回键能走到 onKeyDown。
+            // 按钮排出来 / 菜单打开时放行，让方向键在按钮/频道之间移动、OK 点按钮。
+            if (vm.screen.value == Screen.PLAYER && !vm.menuOpen.value &&
+                !vm.controlsVisible.value
             ) {
-                if (vm.screen.value == Screen.PLAYER && !vm.menuOpen.value &&
-                    !vm.controlsVisible.value
-                ) {
-                    vm.openMenu()
-                    return true
+                when (event.keyCode) {
+                    KeyEvent.KEYCODE_DPAD_UP -> {
+                        vm.prevChannel()
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        vm.nextChannel()
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        vm.current.value?.let { vm.openProgramme(it) }
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                        vm.showInfoBar()
+                        vm.showControls()
+                        stripFocusRequester.requestFocus()
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
+                    KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_INFO -> {
+                        vm.openMenu()
+                        return true
+                    }
                 }
             }
         }

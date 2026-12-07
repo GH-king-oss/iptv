@@ -493,10 +493,9 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         _selectedGroup.value = group
     }
 
-    // 换台默认不弹信息栏：打开 App 和换台都只留全屏直播画面，信息栏只在用户
-    // 按左键 / 点画面时才出来，这样信息栏永远不会挡住按键（2026-12-07 #218，
-    // 用户要求：第一次打开只显示全屏直播画面，不显示信息栏）。
-    fun switchChannel(channel: Channel, line: Int = 0, showInfo: Boolean = false) {
+    // 换台默认弹信息栏：启动那次是 showInfo=false（全屏干净），换台要显示台名/节目
+    // （2026-12-07 用户纠正：#218 改成默认 false 是错的，换台也要显示信息栏）。
+    fun switchChannel(channel: Channel, line: Int = 0, showInfo: Boolean = true) {
         val prev = _current.value
         if (prev != null && prev.id != channel.id) previousChannel = prev
         _current.value = channel
