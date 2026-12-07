@@ -42,9 +42,10 @@ android {
     }
 
     // decodeAppIcon 生成的图标放 build/generated/res/icon，在此注册为资源源。
+    // 注意：srcDirs 会替换默认目录，必须把 src/main/res 也写上，否则其他资源会丢。
     sourceSets {
         getByName("main") {
-            res.srcDirs("build/generated/res/icon")
+            res.srcDirs("src/main/res", "build/generated/res/icon")
         }
     }
 
