@@ -661,7 +661,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     }
 
     companion object {
-        private const val SHADER_VERSION = "5"
+        private const val SHADER_VERSION = "6"
         private val KNOWN_SUFFIXES = listOf(
             ".m3u8", ".mp4", ".mpd", ".ts", ".flv", ".mkv",
             ".webm", ".mov", ".m4v", ".avi", ".mp3", ".aac",
