@@ -587,6 +587,19 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     // ---------- 界面 ----------
 
     fun openMenu() {
+        // 菜单打开时如果当前分组是空的（比如“我的收藏”里一个台都没有），右边频道
+        // 列表就是空的，没有任何一个台能拿到焦点，上下左右和 OK 全没反应。
+        // 这时自动切到当前台所在的分组（没有就切第一个非空分组），保证菜单一打开
+        // 就有台、当前台能拿到焦点。只在开菜单时跑一次，App 开机不跑，不影响开机速度。
+        if (channelsInGroup(_selectedGroup.value).isEmpty()) {
+            val currentGroup = _current.value?.group
+            val target = if (currentGroup != null && channelsInGroup(currentGroup).isNotEmpty()) {
+                currentGroup
+            } else {
+                _groups.value.firstOrNull { channelsInGroup(it).isNotEmpty() } ?: _selectedGroup.value
+            }
+            _selectedGroup.value = target
+        }
         _menuOpen.value = true
         _screen.value = Screen.MENU
     }
