@@ -313,6 +313,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         "shaders/FSRCNNX_x2_16-0-4-1.glsl",
         "shaders/KrigBilateral.glsl",
         "shaders/ravu-lite-ar-r4.glsl",
+        "shaders/ArtCNN_C4F16_DS.glsl",
         "shaders/nlmeans_weak.glsl",
         "shaders/nlmeans_medium.glsl",
         "shaders/nlmeans_strong.glsl",
@@ -424,18 +425,16 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         val h = runCatching { mpv.getPropertyString("video-params/h")?.toIntOrNull() }.getOrNull() ?: 0
         val is4K = w >= 3840 || h >= 2160
 
-        // 2026-12-07 #179：用户要求试 RAVU Lite + KrigBilateral（亮度+色度双修）。
-        // 超分改回用户着色器：RAVU Lite（亮度 2x 放大）+ KrigBilateral（色度放大）。
-        // 锐度仍用内置 unsharp（#174-#178 已验证有效），降噪/Anime4K 仍不用。
-        // 注意：RAVU Lite 是用户着色器，#173 已证明这类着色器在这台手机的 vo=gpu
-        // 上编过了也看不出效果，这次是用户坚持要亲眼验证。KrigBilateral 已在 assets。
-        // 超分开：链 = RAVU Lite + KrigBilateral，缩放器回 spline36（RAVU 自己放大）。
+        // 2026-12-07 #182：用户要求试 ArtCNN C4F16 DS + KrigBilateral。
+        // 超分着色器从 RAVU Lite 换成 ArtCNN C4F16 DS（CNN 放大，轻量版），
+        // 色度仍用 KrigBilateral。锐度仍用内置 unsharp，降噪/Anime4K 仍不用。
+        // 超分开：链 = ArtCNN C4F16 DS + KrigBilateral，缩放器回 spline36。
         // 超分关：清空 glsl-shaders，缩放器 spline36。
         if (s.aiUpscale && !is4K && !compareOriginal) {
-            val shaders = listOf(shaderPath("ravu-lite-ar-r4.glsl"), shaderPath("KrigBilateral.glsl"))
+            val shaders = listOf(shaderPath("ArtCNN_C4F16_DS.glsl"), shaderPath("KrigBilateral.glsl"))
             runCatching { mpv.setPropertyString("glsl-shaders", shaders[0]) }
             runCatching { mpv.command("change-list", "glsl-shaders", "append", shaders[1]) }
-            lastCasFile = "RAVU Lite + KrigBilateral（超分着色器）"
+            lastCasFile = "ArtCNN C4F16 DS + KrigBilateral（超分着色器）"
             runCatching { mpv.setPropertyString("scale", "spline36") }
         } else {
             runCatching { mpv.setPropertyString("glsl-shaders", "") }
@@ -661,7 +660,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     }
 
     companion object {
-        private const val SHADER_VERSION = "6"
+        private const val SHADER_VERSION = "7"
         private val KNOWN_SUFFIXES = listOf(
             ".m3u8", ".mp4", ".mpd", ".ts", ".flv", ".mkv",
             ".webm", ".mov", ".m4v", ".avi", ".mp3", ".aac",
