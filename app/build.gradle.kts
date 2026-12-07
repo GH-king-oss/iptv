@@ -41,6 +41,14 @@ android {
         buildConfig = true
     }
 
+    // 2026-12-07 #191：decodeAppIcon 生成的图标放 build/generated/res/icon，
+    // 在此注册为资源源，构建时与 src/main/res 合并。
+    sourceSets {
+        getByName("main") {
+            res.srcDirs("build/generated/res/icon")
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -96,14 +104,16 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 }
 
-// 2026-12-07 #187：启动图标 PNG 是二进制，GitHub MCP 推不上去（会 double-base64）。
-// 改存 base64 文本 app_icon.png.b64，构建时解码成 app_icon.png 再用。
+// 2026-12-07 #191：启动图标 PNG 是二进制，GitHub MCP 推不上去。
+// base64 文本存 src/main/res/drawable/app_icon.png.b64，构建时解码到
+// build/generated/res/icon/drawable/，该目录已在 android.sourceSets 注册。
 tasks.register("decodeAppIcon") {
     val b64File = file("src/main/res/drawable/app_icon.png.b64")
-    val pngFile = file("src/main/res/drawable/app_icon.png")
+    val pngFile = file("build/generated/res/icon/drawable/app_icon.png")
     inputs.file(b64File)
     outputs.file(pngFile)
     doLast {
+        pngFile.parentFile.mkdirs()
         val bytes = java.util.Base64.getDecoder().decode(b64File.readText().trim())
         pngFile.writeBytes(bytes)
     }
