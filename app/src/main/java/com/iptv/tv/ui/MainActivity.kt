@@ -82,8 +82,6 @@ class MainActivity : ComponentActivity() {
 
     /** 画质增强面板是否打开（Compose 状态放类里，onKeyDown 的返回键也要能关它）。 */
     private var picturePanelOpen by mutableStateOf(false)
-    /** 按键诊断：最后一次收到的按键码 + 名字，显示在播放画面左上角（电视遥控排查用）。 */
-    private var lastKeyText by mutableStateOf("未收到按键")
     /** 按住对比是否正在看原片。 */
     private var pictureComparing by mutableStateOf(false)
     /** 画质诊断文本：面板打开时从 mpv 读回实际状态，定位着色器没挂上的原因。 */
@@ -330,24 +328,15 @@ class MainActivity : ComponentActivity() {
                 FrostedStatusToast(text = status!!, onDismiss = { vm.clearStatus() })
             }
             }
-
-            // 按键诊断：左上角显示最后收到的按键码（电视遥控排查用，确认后可删）。
-            Text(
-                text = "按键：$lastKeyText",
-                color = Color.Yellow,
-                fontSize = 18.sp,
-                modifier = Modifier.padding(16.dp),
-            )
         }
     }
 
     private var pendingJumpChannelId: String? = null
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        // 按键诊断 + 全屏按键拦截：dispatchKeyEvent 在焦点视图之前先拿到按键。
+        // 全屏按键拦截：dispatchKeyEvent 在焦点视图之前先拿到按键。
         // 只处理 ACTION_DOWN 首按（repeatCount==0），避免长按刷屏。
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-            lastKeyText = "按键 ${event.keyCode} (${KeyEvent.keyCodeToString(event.keyCode)}) repeat=${event.repeatCount}"
             // 全屏、菜单关着、按钮排没出时，所有键都在这里直接办了，不给画面元素
             // （视频层 / 可点层）半路吃掉的机会：之前只拦 OK，右/左/菜单键还是被吃，
             // 用户按了没反应，只有上下键和返回键能走到 onKeyDown。
