@@ -33,8 +33,15 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -62,6 +69,8 @@ import kotlinx.coroutines.delay
  * - 数字键：按号跳台；上下键：顺序换台；长按 OK：收藏/取消收藏
  * - 频道列表里按右键：打开完整节目单页
  * - 齿轮键：直接进设置
+ * - 电视遥控（小米等）没有频道键时：播放画面长按 OK 开菜单；播放画面按任意方向键
+ *   先出信息条并落焦点，方向键就能在按钮之间移动
  */
 class MainActivity : ComponentActivity() {
 
@@ -185,11 +194,36 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            // 电视遥控长按 OK 开菜单（小米遥控没有频道键、菜单键 ≡ 可能发不出标准键码）：
+            // 在根 Box 用 onPreviewKeyEvent 拦截，隧道阶段先于焦点元素拿到按键，
+            // 不管焦点落在谁身上都能工作。长按 >600ms 松手时开菜单并消费掉，
+            // 短按放行，交给 clickable 出信息条。
+            var centerDownAt by remember { mutableLongStateOf(0L) }
+
             // 点画面随时调出信息条（手机上没有遥控器，信息条 5 秒就自动消失，不加这个控制条基本点不到）。
             // 点一下出极简信息条，再点一下展开按钮排。
             Box(
                 Modifier
                     .fillMaxSize()
+                    .onPreviewKeyEvent { event ->
+                        when {
+                            event.key == Key.DirectionCenter && event.type == KeyEventType.KeyDown -> {
+                                if (centerDownAt == 0L) centerDownAt = System.currentTimeMillis()
+                                false
+                            }
+                            event.key == Key.DirectionCenter && event.type == KeyEventType.KeyUp -> {
+                                val held = if (centerDownAt == 0L) 0L else System.currentTimeMillis() - centerDownAt
+                                centerDownAt = 0L
+                                if (held > 600 && screen == Screen.PLAYER && !vm.menuOpen.value) {
+                                    vm.openMenu()
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            else -> false
+                        }
+                    }
                     .clickable {
                         if (!vm.infoBarVisible.value) vm.showInfoBar()
                         else if (!vm.controlsVisible.value) vm.showControls()
@@ -352,11 +386,36 @@ class MainActivity : ComponentActivity() {
                 true
             }
             KeyEvent.KEYCODE_DPAD_DOWN -> {
-                // 播放画面按“下”：信息条在就展开按钮排，把焦点落到第一个按钮上
-                if (vm.screen.value == Screen.PLAYER && vm.infoBarVisible.value) {
-                    if (!vm.controlsVisible.value) vm.showControls()
-                    stripFocusRequester.requestFocus()
+                // 播放画面按方向键：信息条没出就先出信息条并把焦点落到按钮排上，
+                // 焦点有了，方向键就能在按钮之间移动；信息条已出就交给焦点系统导航。
+                if (vm.screen.value == Screen.PLAYER && !vm.menuOpen.value) {
+                    if (!vm.infoBarVisible.value) {
+                        vm.showInfoBar()
+                        vm.showControls()
+                        stripFocusRequester.requestFocus()
+                    } else if (!vm.controlsVisible.value) {
+                        vm.showControls()
+                        stripFocusRequester.requestFocus()
+                    } else {
+                        super.onKeyDown(keyCode, event)
+                    }
                     true
+                } else {
+                    super.onKeyDown(keyCode, event)
+                }
+            }
+            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                // 播放画面按上/左/右：和“下”一样，信息条没出就先出信息条并落焦点，
+                // 否则电视上方向键按了没反应（焦点系统里没东西可移）。
+                if (vm.screen.value == Screen.PLAYER && !vm.menuOpen.value) {
+                    if (!vm.infoBarVisible.value) {
+                        vm.showInfoBar()
+                        vm.showControls()
+                        stripFocusRequester.requestFocus()
+                        true
+                    } else {
+                        super.onKeyDown(keyCode, event)
+                    }
                 } else {
                     super.onKeyDown(keyCode, event)
                 }
