@@ -146,6 +146,14 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(pictureComparing) {
                 controller.setCompareOriginal(pictureComparing)
             }
+            // 按钮排一出来就把焦点落到第一个按钮上：onKeyDown 里同步 requestFocus
+            // 常常赶在信息栏重组/布局之前，焦点落不上，OK 按了没反应。
+            // LaunchedEffect 在重组后跑，按钮已布局，焦点一定落得上，OK 才能点按钮。
+            LaunchedEffect(controlsVisible) {
+                if (controlsVisible) {
+                    stripFocusRequester.requestFocus()
+                }
+            }
             // 画质面板打开时先重应用当前设置再读诊断，面板里点“刷新诊断”同理：
             // 就算中间哪次同步漏了，打开/刷新就纠正过来，诊断显示的一定是最新的。
             LaunchedEffect(picturePanelOpen) {
