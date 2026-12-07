@@ -423,25 +423,23 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         val h = runCatching { mpv.getPropertyString("video-params/h")?.toIntOrNull() }.getOrNull() ?: 0
         val is4K = w >= 3840 || h >= 2160
 
-        // 2026-12-07 #174：用户着色器（FSRCNNX/CAS/Anime4K/nlmeans）在这台手机的
-        // vo=gpu 上编过了也挂上了，但画面上看不出效果（#173 实测：链里只有
-        // FSRCNNX+CAS、link status=1，锐度 1.0 vs 0.3 两张图完全一样）。
-        // 改用 mpv 内置功能，不再用用户着色器：
-        //  - 锐度：内置 unsharp 视频滤镜（vf），0.3/0.5/0.8/1.0 四档。
-        //  - 超分：内置缩放器切换，关=spline36，开按档切更锐的缩放器。
-        //  - 降噪/Anime4K：无内置等价物，暂时不用（降噪只留去色带）。
-        // 先把 glsl-shaders 清空，避免残留着色器干扰。
-        runCatching { mpv.setPropertyString("glsl-shaders", "") }
-        lastCasFile = "内置 unsharp（无着色器）"
-        // 超分：切内置缩放器。关=spline36（默认），开按档切更锐的缩放器。
-        runCatching {
-            val scale = when {
-                compareOriginal || !s.aiUpscale || is4K -> "spline36"
-                s.upscaleLevel == "MEDIUM" -> "ewa_lanczossharp"
-                s.upscaleLevel == "EXTREME" -> "ewa_lanczossharp"
-                else -> "ewa_lanczos" // LIGHT
-            }
-            mpv.setPropertyString("scale", scale)
+        // 2026-12-07 #179：用户要求试 RAVU Lite + KrigBilateral（亮度+色度双修）。
+        // 超分改回用户着色器：RAVU Lite（亮度 2x 放大）+ KrigBilateral（色度放大）。
+        // 锐度仍用内置 unsharp（#174-#178 已验证有效），降噪/Anime4K 仍不用。
+        // 注意：RAVU Lite 是用户着色器，#173 已证明这类着色器在这台手机的 vo=gpu
+        // 上编过了也看不出效果，这次是用户坚持要亲眼验证。KrigBilateral 已在 assets。
+        // 超分开：链 = RAVU Lite + KrigBilateral，缩放器回 spline36（RAVU 自己放大）。
+        // 超分关：清空 glsl-shaders，缩放器 spline36。
+        if (s.aiUpscale && !is4K && !compareOriginal) {
+            val shaders = listOf(shaderPath("ravu-lite-ar-r4.glsl"), shaderPath("KrigBilateral.glsl"))
+            runCatching { mpv.setPropertyString("glsl-shaders", shaders[0]) }
+            runCatching { mpv.command("change-list", "glsl-shaders", "append", shaders[1]) }
+            lastCasFile = "RAVU Lite + KrigBilateral（超分着色器）"
+            runCatching { mpv.setPropertyString("scale", "spline36") }
+        } else {
+            runCatching { mpv.setPropertyString("glsl-shaders", "") }
+            lastCasFile = "内置 unsharp（超分关）"
+            runCatching { mpv.setPropertyString("scale", "spline36") }
         }
         // 锐度：内置 unsharp 滤镜。按住对比（原片）时不加，才是真原片。
         // 2026-12-07 #175：用户实测 #174“有一点改观，但没画质修复那么完美”，
@@ -661,7 +659,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     }
 
     companion object {
-        private const val SHADER_VERSION = "3"
+        private const val SHADER_VERSION = "4"
         private val KNOWN_SUFFIXES = listOf(
             ".m3u8", ".mp4", ".mpd", ".ts", ".flv", ".mkv",
             ".webm", ".mov", ".m4v", ".avi", ".mp3", ".aac",
