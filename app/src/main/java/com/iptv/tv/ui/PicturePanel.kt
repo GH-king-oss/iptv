@@ -6,7 +6,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,6 +24,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -33,13 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -59,6 +54,7 @@ import kotlinx.coroutines.launch
  */
 @Composable
 fun PicturePanel(
+    vm: IptvViewModel,
     settings: PictureSettings,
     maskStrength: Int,
     comparing: Boolean,
@@ -70,7 +66,10 @@ fun PicturePanel(
     onResetDefaults: () -> Unit,
     onClose: () -> Unit,
 ) {
-    var tab by remember { mutableStateOf(0) }
+    // 状态下标导航（2026-12-08）：tab 和行下标全在 ViewModel 里，遥控由 Activity 按下标办。
+    val tab by vm.pictureTab.collectAsState()
+    val rowIndex by vm.pictureRowIndex.collectAsState()
+    fun hl(i: Int) = rowIndex == i
     // Anime4K 开自动关 AI 超分和降噪（Restore 自带降噪）；关了不自动恢复。
     val animeOn = settings.anime4k != "OFF"
     fun change(s: PictureSettings) {
@@ -78,6 +77,122 @@ fun PicturePanel(
             onSettingChange(s.copy(aiUpscale = false, denoise = "OFF"))
         } else {
             onSettingChange(s)
+        }
+    }
+    // 每行的动作（左右改值 / OK 执行）注册到 ViewModel，Activity 按下标调。
+    // tab0 超分 6 行，tab1 色彩运动 4 行（按住对比、恢复默认各算一行）。
+    val debandParts = PictureSettings.parseDebandParams(settings.debandParams)
+    val actualThreshold = debandParts?.getOrNull(1)
+    val debandOptions = listOf("OFF" to "关", "WEAK" to "40", "MEDIUM" to "48", "STRONG" to "64").map { (key, stdLabel) ->
+        val display = if (key != "OFF" && key == settings.deband && actualThreshold != null) {
+            val stdTh = PictureSettings.DEBAND_PARAMS[key]?.getOrNull(1)
+            if (stdTh != null && actualThreshold != stdTh) actualThreshold.toString() else stdLabel
+        } else stdLabel
+        key to display
+    }
+    val closest = PictureSettings.closestSharpnessOption(settings.sharpness)
+    val sharpOptions = PictureSettings.SHARPNESS_OPTIONS.map { opt ->
+        val display = if (opt == closest && settings.sharpness != opt) settings.sharpness else opt
+        opt to display
+    }
+    fun cycleOption(options: List<Pair<String, String>>, current: String, delta: Int, onSelect: (String) -> Unit) {
+        val idx = options.indexOfFirst { it.first == current }.takeIf { it >= 0 } ?: 0
+        onSelect(options[(idx + delta + options.size) % options.size].first)
+    }
+    fun selectUpscaleLevel(level: String) {
+        val preset = PictureSettings.UPSCALE_GROUP_PRESETS[level]
+        if (preset != null) {
+            val (debandP, sharp) = preset
+            change(
+                settings.copy(
+                    upscaleLevel = level,
+                    deband = PictureSettings.matchDebandKey(debandP[1]),
+                    debandParams = debandP.joinToString("/"),
+                    sharpness = sharp,
+                )
+            )
+        } else {
+            change(settings.copy(upscaleLevel = level))
+        }
+    }
+    fun selectDeband(key: String) {
+        if (key == "OFF") {
+            change(settings.copy(deband = "OFF"))
+        } else {
+            val p = PictureSettings.DEBAND_PARAMS[key]!!
+            change(settings.copy(deband = key, debandParams = p.joinToString("/")))
+        }
+    }
+    SideEffect {
+        if (tab == 0) {
+            vm.setPictureRows(
+                listOf(
+                    IptvViewModel.PanelRowAction(
+                        onActivate = { change(settings.copy(aiUpscale = !settings.aiUpscale)) },
+                    ),
+                    IptvViewModel.PanelRowAction(
+                        onActivate = {
+                            cycleOption(
+                                listOf("LIGHT" to "真人", "MEDIUM" to "动漫", "EXTREME" to "怀旧"),
+                                settings.upscaleLevel, 1, ::selectUpscaleLevel,
+                            )
+                        },
+                        onCycle = {
+                            cycleOption(
+                                listOf("LIGHT" to "真人", "MEDIUM" to "动漫", "EXTREME" to "怀旧"),
+                                settings.upscaleLevel, it, ::selectUpscaleLevel,
+                            )
+                        },
+                    ),
+                    IptvViewModel.PanelRowAction(
+                        onActivate = { cycleOption(debandOptions, settings.deband, 1, ::selectDeband) },
+                        onCycle = { cycleOption(debandOptions, settings.deband, it, ::selectDeband) },
+                    ),
+                    IptvViewModel.PanelRowAction(
+                        onActivate = { cycleOption(sharpOptions, closest, 1) { change(settings.copy(sharpness = it)) } },
+                        onCycle = { cycleOption(sharpOptions, closest, it) { change(settings.copy(sharpness = it)) } },
+                    ),
+                    IptvViewModel.PanelRowAction(
+                        onActivate = { change(settings.copy(sigmoid = !settings.sigmoid)) },
+                    ),
+                    IptvViewModel.PanelRowAction(
+                        onActivate = {
+                            cycleOption(
+                                listOf("OFF" to "关", "A" to "A", "B" to "B", "C" to "C"),
+                                settings.anime4k, 1,
+                            ) { change(settings.copy(anime4k = it)) }
+                        },
+                        onCycle = {
+                            cycleOption(
+                                listOf("OFF" to "关", "A" to "A", "B" to "B", "C" to "C"),
+                                settings.anime4k, it,
+                            ) { change(settings.copy(anime4k = it)) }
+                        },
+                    ),
+                )
+            )
+        } else {
+            vm.setPictureRows(
+                listOf(
+                    IptvViewModel.PanelRowAction(
+                        onActivate = {
+                            cycleOption(PictureSettings.COLOR_PRESET_LABELS, settings.colorPreset, 1) {
+                                change(settings.copy(colorPreset = it))
+                            }
+                        },
+                        onCycle = {
+                            cycleOption(PictureSettings.COLOR_PRESET_LABELS, settings.colorPreset, it) {
+                                change(settings.copy(colorPreset = it))
+                            }
+                        },
+                    ),
+                    IptvViewModel.PanelRowAction(
+                        onActivate = { change(settings.copy(memc = !settings.memc)) },
+                    ),
+                    IptvViewModel.PanelRowAction(onActivate = { onCompareToggle() }),
+                    IptvViewModel.PanelRowAction(onActivate = { onResetDefaults() }),
+                )
+            )
         }
     }
 
@@ -110,7 +225,6 @@ fun PicturePanel(
                 Spacer(Modifier.weight(1f))
                 Box(
                     Modifier
-                        .focusable()
                         .clickable { onClose() }
                         .background(Color.White.copy(alpha = 0.10f), RoundedCornerShape(10.dp))
                         .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -120,8 +234,8 @@ fun PicturePanel(
                 }
             }
             Spacer(Modifier.height(14.dp))
-            // 标签栏：连在一起的分段控制器，左右切标签。
-            SegmentedTabs(tab) { tab = it }
+            // 标签栏：连在一起的分段控制器，左右切标签。焦点在标签栏（行下标 -1）时高亮。
+            SegmentedTabs(tab, highlighted = rowIndex == -1) { vm.setPictureTab(it) }
             Spacer(Modifier.height(8.dp))
             LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
                 if (tab == 0) {
@@ -130,6 +244,7 @@ fun PicturePanel(
                             label = "AI 超分",
                             checked = settings.aiUpscale,
                             enabled = !animeOn,
+                            highlighted = hl(0),
                             onToggle = { change(settings.copy(aiUpscale = !settings.aiUpscale)) },
                         )
                     }
@@ -141,51 +256,21 @@ fun PicturePanel(
                             options = listOf("LIGHT" to "真人", "MEDIUM" to "动漫", "EXTREME" to "怀旧"),
                             selected = settings.upscaleLevel,
                             enabled = settings.aiUpscale && !animeOn,
-                            onSelect = { level ->
-                                val preset = PictureSettings.UPSCALE_GROUP_PRESETS[level]
-                                if (preset != null) {
-                                    val (debandP, sharp) = preset
-                                    change(
-                                        settings.copy(
-                                            upscaleLevel = level,
-                                            deband = PictureSettings.matchDebandKey(debandP[1]),
-                                            debandParams = debandP.joinToString("/"),
-                                            sharpness = sharp,
-                                        )
-                                    )
-                                } else {
-                                    change(settings.copy(upscaleLevel = level))
-                                }
-                            },
+                            highlighted = hl(1),
+                            onSelect = { level -> selectUpscaleLevel(level) },
                         )
                     }
                     item {
                         // 去色带：选项只显示数字（关/40/48/64），弱/中/强三个字不出现在面板上；
                         // 勾中的是按 threshold 匹配的档位，显示的是实际生效的 threshold
                         //（分组值 52/45/58 勾中/强，显示 52/45/58）。
-                        val debandParts = PictureSettings.parseDebandParams(settings.debandParams)
-                        val actualThreshold = debandParts?.getOrNull(1)
-                        val debandOptions = listOf("OFF" to "关", "WEAK" to "40", "MEDIUM" to "48", "STRONG" to "64").map { (key, stdLabel) ->
-                            val display = if (key != "OFF" && key == settings.deband && actualThreshold != null) {
-                                val stdTh = PictureSettings.DEBAND_PARAMS[key]?.getOrNull(1)
-                                if (stdTh != null && actualThreshold != stdTh) actualThreshold.toString() else stdLabel
-                            } else stdLabel
-                            key to display
-                        }
                         OptionRow(
                             label = "去色带",
                             options = debandOptions,
                             selected = settings.deband,
                             enabled = true,
-                            onSelect = { key ->
-                                if (key == "OFF") {
-                                    change(settings.copy(deband = "OFF"))
-                                } else {
-                                    // 手动点选才用弱/中/强的默认值（2026-12-08 #222）。
-                                    val p = PictureSettings.DEBAND_PARAMS[key]!!
-                                    change(settings.copy(deband = key, debandParams = p.joinToString("/")))
-                                }
-                            },
+                            highlighted = hl(2),
+                            onSelect = { key -> selectDeband(key) },
                         )
                     }
                     item {
@@ -198,16 +283,12 @@ fun PicturePanel(
                     item {
                         // 锐度：面板显示的就是 mpv 真实 unsharp 数值（0.5/0.8/1.2/1.5），不再暗地换算；
                         // 分组值勾最接近的选项、显示真实数（0.85 勾 0.8、显示 0.85）。
-                        val closest = PictureSettings.closestSharpnessOption(settings.sharpness)
-                        val sharpOptions = PictureSettings.SHARPNESS_OPTIONS.map { opt ->
-                            val display = if (opt == closest && settings.sharpness != opt) settings.sharpness else opt
-                            opt to display
-                        }
                         OptionRow(
                             label = "锐度",
                             options = sharpOptions,
                             selected = closest,
                             enabled = true,
+                            highlighted = hl(3),
                             onSelect = { change(settings.copy(sharpness = it)) },
                         )
                     }
@@ -217,6 +298,7 @@ fun PicturePanel(
                         SwitchRow(
                             label = "S 形放大",
                             checked = settings.sigmoid,
+                            highlighted = hl(4),
                             onToggle = { change(settings.copy(sigmoid = !settings.sigmoid)) },
                         )
                     }
@@ -226,6 +308,7 @@ fun PicturePanel(
                             options = listOf("OFF" to "关", "A" to "A", "B" to "B", "C" to "C"),
                             selected = settings.anime4k,
                             enabled = true,
+                            highlighted = hl(5),
                             onSelect = { change(settings.copy(anime4k = it)) },
                             hint = "A·老动画 B·720p C·干净高清；开自动关 AI 超分和降噪",
                         )
@@ -237,6 +320,7 @@ fun PicturePanel(
                             options = PictureSettings.COLOR_PRESET_LABELS,
                             selected = settings.colorPreset,
                             enabled = true,
+                            highlighted = hl(0),
                             onSelect = { change(settings.copy(colorPreset = it)) },
                         )
                     }
@@ -244,6 +328,7 @@ fun PicturePanel(
                         SwitchRow(
                             label = "运动补偿",
                             checked = settings.memc,
+                            highlighted = hl(1),
                             onToggle = { change(settings.copy(memc = !settings.memc)) },
                             hint = "插帧，只给 24/25fps 电影用；直播/球赛不开",
                         )
@@ -253,11 +338,13 @@ fun PicturePanel(
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             HoldCompareButton(
                                 comparing = comparing,
+                                highlighted = hl(2),
                                 onHoldChange = onHoldCompare,
                                 onToggle = onCompareToggle,
                                 modifier = Modifier.weight(1f),
                             )
                             ResetButton(
+                                highlighted = hl(3),
                                 onClick = onResetDefaults,
                                 modifier = Modifier.weight(1f),
                             )
@@ -271,26 +358,12 @@ fun PicturePanel(
 
 /** 标签栏：超分 / 色彩运动连在一起的分段控制器，左右切标签。 */
 @Composable
-private fun SegmentedTabs(selectedTab: Int, onTabChange: (Int) -> Unit) {
-    var focused by remember { mutableStateOf(false) }
+private fun SegmentedTabs(selectedTab: Int, highlighted: Boolean, onTabChange: (Int) -> Unit) {
+    // 状态下标高亮（2026-12-08）：焦点在标签栏（行下标 -1）时画 D 斜杠框；点按照常用。
     Row(
         Modifier
             .fillMaxWidth()
-            .focusable()
-            .onFocusChanged { focused = it.isFocused }
-            .onKeyEvent { event ->
-                if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
-                when (event.key) {
-                    Key.DirectionLeft -> {
-                        onTabChange(if (selectedTab == 0) 1 else 0); true
-                    }
-                    Key.DirectionRight -> {
-                        onTabChange(if (selectedTab == 0) 1 else 0); true
-                    }
-                    else -> false
-                }
-            }
-            .dSlashFocus(focused)
+            .dSlashFocus(highlighted)
             .background(Color.White.copy(alpha = 0.10f), RoundedCornerShape(12.dp))
             .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
             .padding(4.dp),
@@ -357,26 +430,16 @@ private fun SwitchRow(
     label: String,
     checked: Boolean,
     enabled: Boolean = true,
+    highlighted: Boolean = false,
     onToggle: () -> Unit,
     hint: String? = null,
 ) {
-    var focused by remember { mutableStateOf(false) }
+    // 状态下标高亮（2026-12-08）：不再靠 Compose 焦点，按下标画；遥控由 Activity 按下标办。
     Row(
         Modifier
             .fillMaxWidth()
-            .focusable(enabled)
-            .onFocusChanged { focused = it.isFocused }
-            .onKeyEvent { event ->
-                if (!enabled || event.type != KeyEventType.KeyDown) return@onKeyEvent false
-                when (event.key) {
-                    Key.DirectionLeft, Key.DirectionRight -> {
-                        onToggle(); true
-                    }
-                    else -> false
-                }
-            }
             .clickable(enabled = enabled) { onToggle() }
-            .dSlashFocus(focused)
+            .dSlashFocus(highlighted)
             .padding(vertical = 8.dp)
             .alpha(if (enabled) 1f else 0.4f),
         verticalAlignment = Alignment.CenterVertically,
@@ -398,29 +461,15 @@ private fun OptionRow(
     options: List<Pair<String, String>>,
     selected: String,
     enabled: Boolean,
+    highlighted: Boolean = false,
     onSelect: (String) -> Unit,
     hint: String? = null,
 ) {
-    var focused by remember { mutableStateOf(false) }
+    // 状态下标高亮（2026-12-08）：不再靠 Compose 焦点，按下标画；遥控由 Activity 按下标办。
     Column(
         Modifier
             .fillMaxWidth()
-            .focusable(enabled)
-            .onFocusChanged { focused = it.isFocused }
-            .onKeyEvent { event ->
-                if (!enabled || event.type != KeyEventType.KeyDown) return@onKeyEvent false
-                val idx = options.indexOfFirst { it.first == selected }.takeIf { it >= 0 } ?: 0
-                when (event.key) {
-                    Key.DirectionLeft -> {
-                        onSelect(options[(idx - 1 + options.size) % options.size].first); true
-                    }
-                    Key.DirectionRight -> {
-                        onSelect(options[(idx + 1) % options.size].first); true
-                    }
-                    else -> false
-                }
-            }
-            .dSlashFocus(focused)
+            .dSlashFocus(highlighted)
             .padding(vertical = 8.dp)
             .alpha(if (enabled) 1f else 0.4f),
     ) {
@@ -474,17 +523,15 @@ private fun OptionRow(
 @Composable
 private fun HoldCompareButton(
     comparing: Boolean,
+    highlighted: Boolean = false,
     onHoldChange: (Boolean) -> Unit,
     onToggle: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var focused by remember { mutableStateOf(false) }
     var suppressTap by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     Box(
         modifier
-            .focusable()
-            .onFocusChanged { focused = it.isFocused }
             .pointerInput(Unit) {
                 detectTapGestures(
                     onPress = {
@@ -500,7 +547,7 @@ private fun HoldCompareButton(
                 )
             }
             .clickable { if (!suppressTap) onToggle() }
-            .dSlashFocus(focused)
+            .dSlashFocus(highlighted)
             .background(
                 if (comparing) IptvColors.Cyan.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.10f),
                 RoundedCornerShape(12.dp),
@@ -525,16 +572,14 @@ private fun HoldCompareButton(
 /** 恢复默认：全部画质设置回到默认值。 */
 @Composable
 private fun ResetButton(
+    highlighted: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var focused by remember { mutableStateOf(false) }
     Box(
         modifier
-            .focusable()
-            .onFocusChanged { focused = it.isFocused }
             .clickable { onClick() }
-            .dSlashFocus(focused)
+            .dSlashFocus(highlighted)
             .background(Color.White.copy(alpha = 0.10f), RoundedCornerShape(12.dp))
             .padding(vertical = 14.dp),
         contentAlignment = Alignment.Center,

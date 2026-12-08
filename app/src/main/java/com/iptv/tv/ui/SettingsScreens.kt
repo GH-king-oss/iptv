@@ -12,7 +12,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -33,7 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import kotlinx.coroutines.delay
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,9 +43,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -104,29 +100,25 @@ private fun copyPlaylistFromUri(context: Context, uri: Uri): Pair<String, String
 private fun RowButton(
     label: String,
     danger: Boolean = false,
-    focusRequester: FocusRequester? = null,
+    highlighted: Boolean = false,
     onClick: () -> Unit,
 ) {
-    var focused by remember { mutableStateOf(false) }
-    val mod = Modifier
-        .focusable()
-        .onFocusChanged { focused = it.isFocused }
-        .clickable { onClick() }
-        .dSlashFocus(focused)
-        .background(
-            if (danger) Color(255, 90, 90, 220)
-            else if (focused) IptvColors.Cyan.copy(alpha = 0.85f)
-            else Color.White.copy(alpha = 0.12f),
-            RoundedCornerShape(12.dp),
-        )
-        .padding(horizontal = 20.dp, vertical = 10.dp)
-    val mod2 = if (focusRequester != null) mod.focusRequester(focusRequester) else mod
+    // 状态下标高亮（2026-12-08）：不再靠 Compose 焦点，按下标画；遥控由 Activity 按下标办。
     Box(
-        mod2,
+        Modifier
+            .clickable { onClick() }
+            .dSlashFocus(highlighted)
+            .background(
+                if (danger) Color(255, 90, 90, 220)
+                else if (highlighted) IptvColors.Cyan.copy(alpha = 0.85f)
+                else Color.White.copy(alpha = 0.12f),
+                RoundedCornerShape(12.dp),
+            )
+            .padding(horizontal = 20.dp, vertical = 10.dp),
     ) {
         Text(
             text = label,
-            color = if (focused && !danger) Color(6, 12, 18) else Color.White,
+            color = if (highlighted && !danger) Color(6, 12, 18) else Color.White,
             fontSize = 18.sp,
         )
     }
@@ -137,20 +129,16 @@ private fun ToggleRow(
     name: String,
     desc: String,
     on: Boolean,
-    focusRequester: FocusRequester? = null,
+    highlighted: Boolean = false,
     onToggle: () -> Unit,
 ) {
-    var focused by remember { mutableStateOf(false) }
-    val mod = Modifier
-        .fillMaxWidth()
-        .focusable()
-        .onFocusChanged { focused = it.isFocused }
-        .clickable { onToggle() }
-        .dSlashFocus(focused)
-        .padding(vertical = 12.dp, horizontal = 8.dp)
-    val mod2 = if (focusRequester != null) mod.focusRequester(focusRequester) else mod
+    // 状态下标高亮（2026-12-08）：不再靠 Compose 焦点，按下标画；遥控由 Activity 按下标办。
     Row(
-        mod2,
+        Modifier
+            .fillMaxWidth()
+            .clickable { onToggle() }
+            .dSlashFocus(highlighted)
+            .padding(vertical = 12.dp, horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -210,15 +198,13 @@ private fun PremiumSwitch(on: Boolean, onToggle: () -> Unit) {
 }
 
 @Composable
-private fun CycleRow(name: String, desc: String, value: String, onCycle: () -> Unit) {
-    var focused by remember { mutableStateOf(false) }
+private fun CycleRow(name: String, desc: String, value: String, highlighted: Boolean = false, onCycle: () -> Unit) {
+    // 状态下标高亮（2026-12-08）：不再靠 Compose 焦点，按下标画；遥控由 Activity 按下标办。
     Row(
         Modifier
             .fillMaxWidth()
-            .focusable()
-            .onFocusChanged { focused = it.isFocused }
             .clickable { onCycle() }
-            .dSlashFocus(focused)
+            .dSlashFocus(highlighted)
             .padding(vertical = 12.dp, horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -244,20 +230,14 @@ private fun formatSize(bytes: Long): String = when {
 /** 4. 设置页：左栏分类 + 右侧面板（与定稿图一致）。 */
 @Composable
 fun SettingsScreen(vm: IptvViewModel) {
-    val categories = listOf("播放设置", "台标管理", "直播源&节目源管理", "EPG 管理", "清除缓存", "关于本机")
-    var selected by remember { mutableStateOf("播放设置") }
+    val categories = vm.settingsCategories
+    // 状态下标导航（2026-12-08）：分类下标和右面板焦点全在 ViewModel 里，
+    // 左栏上下选分类、OK 进入；右面板上下选行、OK/左右执行。不再靠 Compose 焦点。
+    val categoryIndex by vm.settingsCategoryIndex.collectAsState()
+    val panelFocused by vm.settingsPanelFocus.collectAsState()
+    val selected = categories.getOrElse(categoryIndex) { categories[0] }
     val context = LocalContext.current
     val nowMillis by vm.nowMillis.collectAsState()
-
-    // 设置打开就让第一项拿焦点，不然键全没反应。
-    val firstFocusRequester = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
-        // 重试拿焦点：布局有先后，单次请求常因还没画好而失败。
-        repeat(10) {
-            delay(100)
-            if (firstFocusRequester.requestFocus()) return@LaunchedEffect
-        }
-    }
 
     Box(Modifier.fillMaxSize()) {
         MenuScrim()
@@ -283,29 +263,22 @@ fun SettingsScreen(vm: IptvViewModel) {
                 // 左栏
                 Column(Modifier.width(420.dp)) {
                     categories.forEachIndexed { index, cat ->
-                        var focused by remember { mutableStateOf(false) }
-                        val mod = Modifier
-                            .fillMaxWidth()
-                            .focusable()
-                            .onFocusChanged {
-                                focused = it.isFocused
-                                if (it.isFocused) selected = cat
-                            }
-                            .clickable {
-                                selected = cat
-                                if (cat == "直播源&节目源管理") vm.goTo(Screen.SOURCES)
-                                if (cat == "EPG 管理") vm.goTo(Screen.EPG_SETTINGS)
-                            }
-                            .dSlashFocus(focused)
-                            .background(
-                                if (selected == cat) Color.White.copy(alpha = 0.20f)
-                                else Color.White.copy(alpha = 0.07f),
-                                RoundedCornerShape(14.dp),
-                            )
-                            .padding(horizontal = 18.dp, vertical = 16.dp)
-                        val mod2 = if (index == 0) mod.focusRequester(firstFocusRequester) else mod
+                        val highlighted = !panelFocused && index == categoryIndex
                         Box(
-                            mod2,
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    vm.settingsMoveCategory(index - categoryIndex, categories.size)
+                                    if (cat == "直播源&节目源管理") vm.goTo(Screen.SOURCES)
+                                    if (cat == "EPG 管理") vm.goTo(Screen.EPG_SETTINGS)
+                                }
+                                .dSlashFocus(highlighted)
+                                .background(
+                                    if (selected == cat) Color.White.copy(alpha = 0.20f)
+                                    else Color.White.copy(alpha = 0.07f),
+                                    RoundedCornerShape(14.dp),
+                                )
+                                .padding(horizontal = 18.dp, vertical = 16.dp),
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
@@ -338,7 +311,19 @@ fun SettingsScreen(vm: IptvViewModel) {
                             Spacer(Modifier.height(16.dp))
                             Text(text = "当前占用 ${formatSize(size)}", color = IptvColors.Muted, fontSize = 18.sp)
                             Spacer(Modifier.height(20.dp))
-                            RowButton("一键清理") {
+                            // 右面板只有一行：下标 0，焦点在右面板时高亮。
+                            val rowIndex by vm.settingsRowIndex.collectAsState()
+                            SideEffect {
+                                vm.setSettingsRows(
+                                    listOf(
+                                        IptvViewModel.PanelRowAction(onActivate = {
+                                            context.cacheDir?.deleteRecursively()
+                                            vm.clearEpgCache()
+                                        })
+                                    )
+                                )
+                            }
+                            RowButton("一键清理", highlighted = panelFocused && rowIndex == 0) {
                                 context.cacheDir?.deleteRecursively()
                                 vm.clearEpgCache()
                             }
@@ -355,8 +340,31 @@ fun SettingsScreen(vm: IptvViewModel) {
                             Spacer(Modifier.height(8.dp))
                             val scope = androidx.compose.runtime.rememberCoroutineScope()
                             var showImport by remember { mutableStateOf(false) }
+                            val rowIndex by vm.settingsRowIndex.collectAsState()
+                            SideEffect {
+                                vm.setSettingsRows(
+                                    listOf(
+                                        IptvViewModel.PanelRowAction(onActivate = {
+                                            scope.launch {
+                                                val json = vm.exportBackup()
+                                                val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                                    type = "text/plain"
+                                                    putExtra(android.content.Intent.EXTRA_TEXT, json)
+                                                }
+                                                context.startActivity(android.content.Intent.createChooser(send, "导出设置备份"))
+                                            }
+                                        }),
+                                        IptvViewModel.PanelRowAction(onActivate = { showImport = true }),
+                                        IptvViewModel.PanelRowAction(
+                                            // 退出 App 是危险操作：左右不触发，只有 OK 才执行。
+                                            onActivate = { (context as? Activity)?.finish() },
+                                            onCycle = {},
+                                        ),
+                                    )
+                                )
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                RowButton("导出设置备份") {
+                                RowButton("导出设置备份", highlighted = panelFocused && rowIndex == 0) {
                                     scope.launch {
                                         val json = vm.exportBackup()
                                         val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
@@ -366,7 +374,7 @@ fun SettingsScreen(vm: IptvViewModel) {
                                         context.startActivity(android.content.Intent.createChooser(send, "导出设置备份"))
                                     }
                                 }
-                                RowButton("导入设置备份") { showImport = true }
+                                RowButton("导入设置备份", highlighted = panelFocused && rowIndex == 1) { showImport = true }
                             }
                             if (showImport) {
                                 ImportBackupDialog(
@@ -380,7 +388,7 @@ fun SettingsScreen(vm: IptvViewModel) {
                                 )
                             }
                             Spacer(Modifier.height(20.dp))
-                            RowButton("退出 App", danger = true) {
+                            RowButton("退出 App", danger = true, highlighted = panelFocused && rowIndex == 2) {
                                 (context as? Activity)?.finish()
                             }
                         }
@@ -425,33 +433,65 @@ private fun PlaybackSettingsPanel(vm: IptvViewModel) {
     val maskStrength by vm.maskStrength.collectAsState()
     val aspect by vm.aspect.collectAsState()
     val engine by vm.engine.collectAsState()
+    // 状态下标导航（2026-12-08）：9 行动作注册到 ViewModel，Activity 按下标调；
+    // 高亮按下标画，不再靠 Compose 焦点。
+    val rowIndex by vm.settingsRowIndex.collectAsState()
+    val panelFocused by vm.settingsPanelFocus.collectAsState()
+    fun hl(i: Int) = panelFocused && rowIndex == i
+    val maskOptions = listOf(45, 55, 70, 85)
+    val maskIdx = maskOptions.indexOf(maskStrength).takeIf { it >= 0 } ?: 2
+    fun cycleMask(delta: Int) {
+        vm.setMaskStrength(maskOptions[(maskIdx + delta + maskOptions.size) % maskOptions.size])
+    }
+    val aspectOrder = listOf(
+        AspectMode.ORIGINAL, AspectMode.FILL_16_9, AspectMode.RATIO_4_3, AspectMode.FILL, AspectMode.STRETCH,
+    )
+    val aspectIdx = aspectOrder.indexOf(aspect).takeIf { it >= 0 } ?: 0
+    fun cycleAspect(delta: Int) {
+        vm.setAspect(aspectOrder[(aspectIdx + delta + aspectOrder.size) % aspectOrder.size])
+    }
+    fun toggleEngine() {
+        vm.setEngine(if (engine == Engine.MEDIA3) Engine.MPV else Engine.MEDIA3)
+    }
+    SideEffect {
+        vm.setSettingsRows(
+            listOf(
+                IptvViewModel.PanelRowAction(onActivate = { vm.setAutoResume(!autoResume) }),
+                IptvViewModel.PanelRowAction(onActivate = { vm.setDigitSwitch(!digitSwitch) }),
+                IptvViewModel.PanelRowAction(onActivate = { vm.setAutoReconnect(!autoReconnect) }),
+                IptvViewModel.PanelRowAction(onActivate = { vm.setBackToPrev(!backToPrev) }),
+                IptvViewModel.PanelRowAction(onActivate = { vm.setShowChannelNumbers(!showChannelNumbers) }),
+                IptvViewModel.PanelRowAction(onActivate = { vm.setShowLogo(!showLogo) }),
+                IptvViewModel.PanelRowAction(
+                    onActivate = { cycleMask(1) },
+                    onCycle = { cycleMask(it) },
+                ),
+                IptvViewModel.PanelRowAction(
+                    onActivate = { cycleAspect(1) },
+                    onCycle = { cycleAspect(it) },
+                ),
+                IptvViewModel.PanelRowAction(onActivate = { toggleEngine() }),
+            )
+        )
+    }
     // 横屏高度不够时下面几项会被切掉，加滚动，滑下去就能点到。
     Column(Modifier.verticalScroll(rememberScrollState())) {
         Text(text = "播放设置", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
-        ToggleRow("打开播上次频道", "不用每次重新找台", autoResume) { vm.setAutoResume(!autoResume) }
-        ToggleRow("数字键换台", "按遥控器数字直接跳频道", digitSwitch) { vm.setDigitSwitch(!digitSwitch) }
-        ToggleRow("断网自动重连", "网络闪断后自己恢复", autoReconnect) { vm.setAutoReconnect(!autoReconnect) }
-        ToggleRow("返回键回上个频道", "两个台来回看", backToPrev) { vm.setBackToPrev(!backToPrev) }
-        ToggleRow("显示频道号", "关掉后，频道列表的序号、信息栏大号、主菜单分组里的频道数都隐藏", showChannelNumbers) { vm.setShowChannelNumbers(!showChannelNumbers) }
-        ToggleRow("显示台标", "关掉后，信息栏和频道列表都不显示台标图，只留频道名", showLogo) { vm.setShowLogo(!showLogo) }
-        CycleRow("遮罩强度", "主菜单背景遮罩，客厅亮环境用 70%，夜间用 45%–55%", "$maskStrength%") {
-            val options = listOf(45, 55, 70, 85)
-            val idx = options.indexOf(maskStrength).takeIf { it >= 0 } ?: 2
-            vm.setMaskStrength(options[(idx + 1) % options.size])
+        ToggleRow("打开播上次频道", "不用每次重新找台", autoResume, hl(0)) { vm.setAutoResume(!autoResume) }
+        ToggleRow("数字键换台", "按遥控器数字直接跳频道", digitSwitch, hl(1)) { vm.setDigitSwitch(!digitSwitch) }
+        ToggleRow("断网自动重连", "网络闪断后自己恢复", autoReconnect, hl(2)) { vm.setAutoReconnect(!autoReconnect) }
+        ToggleRow("返回键回上个频道", "两个台来回看", backToPrev, hl(3)) { vm.setBackToPrev(!backToPrev) }
+        ToggleRow("显示频道号", "关掉后，频道列表的序号、信息栏大号、主菜单分组里的频道数都隐藏", showChannelNumbers, hl(4)) { vm.setShowChannelNumbers(!showChannelNumbers) }
+        ToggleRow("显示台标", "关掉后，信息栏和频道列表都不显示台标图，只留频道名", showLogo, hl(5)) { vm.setShowLogo(!showLogo) }
+        CycleRow("遮罩强度", "主菜单背景遮罩，客厅亮环境用 70%，夜间用 45%–55%", "$maskStrength%", hl(6)) {
+            cycleMask(1)
         }
-        CycleRow("画面比例", "老节目 4:3 的可以拉满屏；铺满裁掉黑边，拉伸直接拉满", aspect.label) {
-            val next = when (aspect) {
-                AspectMode.ORIGINAL -> AspectMode.FILL_16_9
-                AspectMode.FILL_16_9 -> AspectMode.RATIO_4_3
-                AspectMode.RATIO_4_3 -> AspectMode.FILL
-                AspectMode.FILL -> AspectMode.STRETCH
-                AspectMode.STRETCH -> AspectMode.ORIGINAL
-            }
-            vm.setAspect(next)
+        CycleRow("画面比例", "老节目 4:3 的可以拉满屏；铺满裁掉黑边，拉伸直接拉满", aspect.label, hl(7)) {
+            cycleAspect(1)
         }
-        CycleRow("播放器", "Media3 默认，可切 mpv，都是最新版内核", if (engine == Engine.MEDIA3) "Media3" else "mpv") {
-            vm.setEngine(if (engine == Engine.MEDIA3) Engine.MPV else Engine.MEDIA3)
+        CycleRow("播放器", "Media3 默认，可切 mpv，都是最新版内核", if (engine == Engine.MEDIA3) "Media3" else "mpv", hl(8)) {
+            toggleEngine()
         }
     }
 }
@@ -463,6 +503,27 @@ private fun ChannelManagePanel(vm: IptvViewModel) {
     val logoSource by vm.logoSource.collectAsState()
     val favChannels = channels.filter { it.id in favorites }
     val status by vm.status.collectAsState()
+    // 状态下标导航（2026-12-08）：行动作注册到 ViewModel，Activity 按下标调。
+    val rowIndex by vm.settingsRowIndex.collectAsState()
+    val panelFocused by vm.settingsPanelFocus.collectAsState()
+    fun hl(i: Int) = panelFocused && rowIndex == i
+    fun cycleLogoSource(delta: Int) {
+        vm.setLogoSource(if (logoSource == "source") "folder" else "source")
+    }
+    SideEffect {
+        val rows = mutableListOf<IptvViewModel.PanelRowAction>()
+        rows.add(
+            IptvViewModel.PanelRowAction(
+                onActivate = { cycleLogoSource(1) },
+                onCycle = { cycleLogoSource(it) },
+            )
+        )
+        rows.add(IptvViewModel.PanelRowAction(onActivate = { vm.clearLogoCache() }))
+        favChannels.forEach { ch ->
+            rows.add(IptvViewModel.PanelRowAction(onActivate = { vm.toggleFavorite(ch) }))
+        }
+        vm.setSettingsRows(rows)
+    }
     Text(text = "台标管理", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
     Spacer(Modifier.height(8.dp))
     Text(text = "在频道列表长按可以收藏 / 取消收藏；收藏的台置顶在“我的收藏”", color = IptvColors.Muted, fontSize = 17.sp)
@@ -473,8 +534,9 @@ private fun ChannelManagePanel(vm: IptvViewModel) {
         "台标来源",
         "自定义文件夹 = APK 里 assets/logos 的图（默认）；直播源台标 = 源自带的 tvg-logo",
         if (logoSource == "source") "直播源台标" else "自定义文件夹",
+        hl(0),
     ) {
-        vm.setLogoSource(if (logoSource == "source") "folder" else "source")
+        cycleLogoSource(1)
     }
     Spacer(Modifier.height(8.dp))
     Text(
@@ -483,7 +545,7 @@ private fun ChannelManagePanel(vm: IptvViewModel) {
     )
     Spacer(Modifier.height(12.dp))
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        RowButton("清除台标缓存") { vm.clearLogoCache() }
+        RowButton("清除台标缓存", highlighted = hl(1)) { vm.clearLogoCache() }
         Text(text = "只清 App 自己的缓存，不删你手机原文件夹里的图", color = IptvColors.Muted, fontSize = 16.sp, modifier = Modifier.weight(1f))
     }
     status?.let {
@@ -495,13 +557,14 @@ private fun ChannelManagePanel(vm: IptvViewModel) {
         Text(text = "还没有收藏的频道", color = IptvColors.Dim, fontSize = 18.sp)
     } else {
         LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(favChannels, key = { it.id }) { ch ->
+            items(favChannels.size, key = { favChannels[it].id }) { index ->
+                val ch = favChannels[index]
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(text = "❤️ ${ch.name}", color = Color.White, fontSize = 20.sp, modifier = Modifier.weight(1f))
-                    RowButton("取消收藏") { vm.toggleFavorite(ch) }
+                    RowButton("取消收藏", highlighted = hl(2 + index)) { vm.toggleFavorite(ch) }
                 }
             }
         }
@@ -520,15 +583,6 @@ fun SourcesScreen(vm: IptvViewModel) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var pickMsg by remember { mutableStateOf<String?>(null) }
-    // 源管理打开就让第一个页签拿焦点，不然键全没反应。
-    val firstFocusRequester = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
-        // 重试拿焦点：布局有先后，单次请求常因还没画好而失败。
-        repeat(10) {
-            delay(100)
-            if (firstFocusRequester.requestFocus()) return@LaunchedEffect
-        }
-    }
     val playlistPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
@@ -551,6 +605,49 @@ fun SourcesScreen(vm: IptvViewModel) {
         }
     }
 
+    // 状态下标导航（2026-12-08）：上排按钮 + 源列表按下标排成一行，上下选、OK 执行。
+    val rowIndex by vm.settingsRowIndex.collectAsState()
+    val list = if (tab == 0) playlistSources else epgSources
+    // 上排按钮数：tab0 有“选择本地文件”，tab1 没有。
+    val topCount = if (tab == 0) 5 else 4
+    fun hl(i: Int) = rowIndex == i
+    fun activateSource(src: SourceEntry) {
+        if (tab == 0) {
+            val reordered = listOf(src) + list.filter { it.id != src.id }
+            vm.savePlaylistSources(reordered)
+            vm.loadPlaylist()
+        } else {
+            val reordered = listOf(src) + list.filter { it.id != src.id }
+            vm.saveEpgSources(reordered)
+        }
+    }
+    SideEffect {
+        val rows = mutableListOf<IptvViewModel.PanelRowAction>()
+        rows.add(IptvViewModel.PanelRowAction(onActivate = { tab = 0 }))
+        rows.add(IptvViewModel.PanelRowAction(onActivate = { tab = 1 }))
+        if (tab == 0) {
+            rows.add(IptvViewModel.PanelRowAction(onActivate = { playlistPicker.launch(arrayOf("*/*")) }))
+        }
+        rows.add(IptvViewModel.PanelRowAction(onActivate = { showAdd = true }))
+        rows.add(IptvViewModel.PanelRowAction(onActivate = { vm.loadPlaylist() }))
+        list.forEach { src ->
+            rows.add(
+                IptvViewModel.PanelRowAction(
+                    // 源列表左右不切换，只有 OK 才切换当前源，免得左右误触换源。
+                    onActivate = { activateSource(src) },
+                    onCycle = {},
+                )
+            )
+        }
+        vm.setSettingsRows(rows)
+    }
+    val listState = rememberLazyListState()
+    LaunchedEffect(rowIndex) {
+        if (rowIndex >= topCount && list.isNotEmpty()) {
+            listState.scrollToItem((rowIndex - topCount).coerceIn(0, list.size - 1))
+        }
+    }
+
     Box(Modifier.fillMaxSize()) {
         MenuScrim()
         Column(Modifier.fillMaxSize()) {
@@ -570,12 +667,12 @@ fun SourcesScreen(vm: IptvViewModel) {
                 Modifier.padding(horizontal = 48.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                RowButton(if (tab == 0) "● 直播源" else "直播源", focusRequester = firstFocusRequester) { tab = 0 }
-                RowButton(if (tab == 1) "● EPG 源" else "EPG 源") { tab = 1 }
+                RowButton(if (tab == 0) "● 直播源" else "直播源", highlighted = hl(0)) { tab = 0 }
+                RowButton(if (tab == 1) "● EPG 源" else "EPG 源", highlighted = hl(1)) { tab = 1 }
                 Spacer(Modifier.weight(1f))
-                if (tab == 0) RowButton("选择本地文件") { playlistPicker.launch(arrayOf("*/*")) }
-                RowButton("＋  添加地址") { showAdd = true }
-                RowButton("更新全部") { vm.loadPlaylist() }
+                if (tab == 0) RowButton("选择本地文件", highlighted = hl(2)) { playlistPicker.launch(arrayOf("*/*")) }
+                RowButton("＋  添加地址", highlighted = hl(if (tab == 0) 3 else 2)) { showAdd = true }
+                RowButton("更新全部", highlighted = hl(if (tab == 0) 4 else 3)) { vm.loadPlaylist() }
             }
             pickMsg?.let {
                 Text(
@@ -587,7 +684,6 @@ fun SourcesScreen(vm: IptvViewModel) {
                 Spacer(Modifier.height(8.dp))
             }
             Spacer(Modifier.height(16.dp))
-            val list = if (tab == 0) playlistSources else epgSources
             if (list.isEmpty()) {
                 Box(
                     Modifier
@@ -603,26 +699,20 @@ fun SourcesScreen(vm: IptvViewModel) {
                 }
             } else {
                 LazyColumn(
+                    state = listState,
                     Modifier
                         .fillMaxWidth()
                         .weight(1f)
                         .padding(horizontal = 48.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    items(list, key = { it.id }) { src ->
+                    items(list.size, key = { list[it].id }) { index ->
+                        val src = list[index]
                         SourceRow(
                             src = src,
                             isActive = list.firstOrNull()?.id == src.id,
-                            onActivate = {
-                                if (tab == 0) {
-                                    val reordered = listOf(src) + list.filter { it.id != src.id }
-                                    vm.savePlaylistSources(reordered)
-                                    vm.loadPlaylist()
-                                } else {
-                                    val reordered = listOf(src) + list.filter { it.id != src.id }
-                                    vm.saveEpgSources(reordered)
-                                }
-                            },
+                            highlighted = hl(topCount + index),
+                            onActivate = { activateSource(src) },
                             onDelete = {
                                 if (tab == 0) vm.savePlaylistSources(list.filter { it.id != src.id })
                                 else vm.saveEpgSources(list.filter { it.id != src.id })
@@ -662,15 +752,14 @@ fun SourcesScreen(vm: IptvViewModel) {
 }
 
 @Composable
-private fun SourceRow(src: SourceEntry, isActive: Boolean, onActivate: () -> Unit, onDelete: () -> Unit) {
-    var focused by remember { mutableStateOf(false) }
+private fun SourceRow(src: SourceEntry, isActive: Boolean, highlighted: Boolean = false, onActivate: () -> Unit, onDelete: () -> Unit) {
+    // 状态下标高亮（2026-12-08）：不再靠 Compose 焦点，按下标画；遥控由 Activity 按下标办。
+    // 删除只留给点按（触摸），遥控 OK 只做切换当前源。
     Row(
         Modifier
             .fillMaxWidth()
-            .focusable()
-            .onFocusChanged { focused = it.isFocused }
             .clickable { onActivate() }
-            .dSlashFocus(focused)
+            .dSlashFocus(highlighted)
             .sheerPanel(16)
             .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -766,13 +855,54 @@ fun EpgSettingsScreen(vm: IptvViewModel) {
     var refreshMsg by remember { mutableStateOf<String?>(null) }
     var isRefreshing by remember { mutableStateOf(false) }
     val nowMillis by vm.nowMillis.collectAsState()
-    // EPG 设置打开就让第一个开关拿焦点，不然键全没反应。
-    val firstFocusRequester = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
-        // 重试拿焦点：布局有先后，单次请求常因还没画好而失败。
-        repeat(10) {
-            delay(100)
-            if (firstFocusRequester.requestFocus()) return@LaunchedEffect
+
+    // 状态下标导航（2026-12-08）：源列表 + 开关 + 按钮按下标排成一行，上下选、OK 执行。
+    val rowIndex by vm.settingsRowIndex.collectAsState()
+    fun hl(i: Int) = rowIndex == i
+    fun cycleRetention(delta: Int) {
+        val next = if (delta > 0) (if (retention >= 7L) 1L else retention + 1L)
+        else (if (retention <= 1L) 7L else retention - 1L)
+        vm.setEpgRetentionDays(next)
+    }
+    fun manualRefresh() {
+        if (isRefreshing) return
+        isRefreshing = true
+        refreshMsg = "正在更新节目单，请稍候…"
+        vm.refreshXmltv {
+            refreshMsg = it
+            isRefreshing = false
+        }
+    }
+    SideEffect {
+        val rows = mutableListOf<IptvViewModel.PanelRowAction>()
+        epgSources.forEach { src ->
+            rows.add(
+                IptvViewModel.PanelRowAction(
+                    // 源列表左右不切换，只有 OK 才切换当前源，免得左右误触换源。
+                    onActivate = {
+                        vm.saveEpgSources(listOf(src) + epgSources.filter { it.id != src.id })
+                    },
+                    onCycle = {},
+                )
+            )
+        }
+        rows.add(IptvViewModel.PanelRowAction(onActivate = { vm.setEpgUpdateOnStart(!updateOnStart) }))
+        rows.add(IptvViewModel.PanelRowAction(onActivate = { vm.setEpgUpdateOnChange(!updateOnChange) }))
+        rows.add(
+            IptvViewModel.PanelRowAction(
+                onActivate = { cycleRetention(1) },
+                onCycle = { cycleRetention(it) },
+            )
+        )
+        rows.add(IptvViewModel.PanelRowAction(onActivate = { manualRefresh() }))
+        rows.add(IptvViewModel.PanelRowAction(onActivate = { vm.clearEpgCache() }))
+        vm.setSettingsRows(rows)
+    }
+    val listState = rememberLazyListState()
+    LaunchedEffect(rowIndex) {
+        // 源列表在上面，行下标超过源数就滚到对应位置。
+        if (rowIndex < epgSources.size && epgSources.isNotEmpty()) {
+            listState.scrollToItem(rowIndex.coerceIn(0, epgSources.size - 1))
         }
     }
 
@@ -792,6 +922,7 @@ fun EpgSettingsScreen(vm: IptvViewModel) {
                 Text(text = fmtClock(nowMillis), color = Color.White, fontSize = 26.sp)
             }
             LazyColumn(
+                state = listState,
                 Modifier
                     .fillMaxWidth()
                     .weight(1f)
@@ -801,30 +932,25 @@ fun EpgSettingsScreen(vm: IptvViewModel) {
                 item {
                     Text(text = "节目单来源", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 }
-                items(epgSources, key = { it.id }) { src ->
-                    SourceRow(src, isActive = epgSources.firstOrNull()?.id == src.id, onActivate = {
+                items(epgSources.size, key = { epgSources[it].id }) { index ->
+                    val src = epgSources[index]
+                    SourceRow(src, isActive = epgSources.firstOrNull()?.id == src.id, highlighted = hl(index), onActivate = {
                         vm.saveEpgSources(listOf(src) + epgSources.filter { it.id != src.id })
                     }, onDelete = { vm.saveEpgSources(epgSources.filter { it.id != src.id }) })
                 }
                 item {
+                    val base = epgSources.size
                     Spacer(Modifier.height(16.dp))
-                    ToggleRow("启动时更新节目单", "打开 App 时下载一次全量节目单", updateOnStart, focusRequester = firstFocusRequester) { vm.setEpgUpdateOnStart(!updateOnStart) }
-                    ToggleRow("换源时更新节目单", "切换 EPG 源后立即重新下载", updateOnChange) { vm.setEpgUpdateOnChange(!updateOnChange) }
-                    CycleRow("保存天数", "节目单在本地留几天", "$retention 天") {
-                        val next = if (retention >= 7L) 1L else retention + 1L
-                        vm.setEpgRetentionDays(next)
+                    ToggleRow("启动时更新节目单", "打开 App 时下载一次全量节目单", updateOnStart, hl(base + 0)) { vm.setEpgUpdateOnStart(!updateOnStart) }
+                    ToggleRow("换源时更新节目单", "切换 EPG 源后立即重新下载", updateOnChange, hl(base + 1)) { vm.setEpgUpdateOnChange(!updateOnChange) }
+                    CycleRow("保存天数", "节目单在本地留几天", "$retention 天", hl(base + 2)) {
+                        cycleRetention(1)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        RowButton(if (isRefreshing) "正在更新…" else "手动更新") {
-                            if (isRefreshing) return@RowButton
-                            isRefreshing = true
-                            refreshMsg = "正在更新节目单，请稍候…"
-                            vm.refreshXmltv {
-                                refreshMsg = it
-                                isRefreshing = false
-                            }
+                        RowButton(if (isRefreshing) "正在更新…" else "手动更新", highlighted = hl(base + 3)) {
+                            manualRefresh()
                         }
-                        RowButton("清除节目单") { vm.clearEpgCache() }
+                        RowButton("清除节目单", highlighted = hl(base + 4)) { vm.clearEpgCache() }
                     }
                     if (refreshMsg != null) {
                         Spacer(Modifier.height(8.dp))

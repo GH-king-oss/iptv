@@ -34,6 +34,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,7 +54,9 @@ import com.iptv.tv.player.Media3Engine
 import com.iptv.tv.player.MpvEngine
 import com.iptv.tv.player.PlayerController
 import com.iptv.tv.theme.IptvColors
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * 单 Activity：视频永远在最底层播，菜单/节目单/设置都盖在上面。
@@ -106,10 +110,12 @@ class MainActivity : ComponentActivity() {
             controller.play(channel.urls.getOrNull(line) ?: channel.urls.first())
         }
         vm.onEngineChange = { engine ->
-            controller.switchEngine(
+            val accepted = controller.switchEngine(
                 if (engine == Engine.MEDIA3) PlayerController.EngineKind.MEDIA3
                 else PlayerController.EngineKind.MPV
             )
+            // 控制器也拦了一道（正在切）：提示等一下，ViewModel 的状态由它自己的 guard 兜着。
+            if (!accepted) vm.showStatus("正在切换，请稍等")
         }
         vm.onAspectChange = { aspect -> controller.setAspect(aspect) }
         controller.setAspect(vm.aspect.value)
@@ -198,14 +204,33 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // 点画面：手机没有遥控器，点一下直接开主菜单（和电视 OK 键一样）。
-            // 电视遥控和手机触摸分开走：电视用 OK/方向键，手机用点屏。
+            // 点画面：手机没有遥控器，点一下开主菜单（和电视 OK 键一样），
+            // 快速连点两下出带按钮的信息栏。单击要等约 300 毫秒确认不是双击，
+            // 所以开菜单会比原来慢一点点。电视遥控和手机触摸分开走：电视用
+            // OK/方向键，手机用点屏，点屏这条线不碰按键处理。
+            val tapScope = rememberCoroutineScope()
+            var pendingSingleTap by remember { mutableStateOf<Job?>(null) }
             Box(
                 Modifier
                     .fillMaxSize()
                     .clickable {
                         if (vm.screen.value == Screen.PLAYER && !vm.menuOpen.value) {
-                            vm.openMenu()
+                            val pending = pendingSingleTap
+                            if (pending?.isActive == true) {
+                                // 300 毫秒内又点了一下：双击，出带按钮的信息栏。
+                                pending.cancel()
+                                pendingSingleTap = null
+                                vm.showInfoBar()
+                                vm.showControls()
+                            } else {
+                                pendingSingleTap = tapScope.launch {
+                                    delay(300)
+                                    pendingSingleTap = null
+                                    if (vm.screen.value == Screen.PLAYER && !vm.menuOpen.value) {
+                                        vm.openMenu()
+                                    }
+                                }
+                            }
                         }
                     },
             ) {
@@ -249,7 +274,7 @@ class MainActivity : ComponentActivity() {
                                         if (vm.engine.value == Engine.MEDIA3) Engine.MPV else Engine.MEDIA3
                                     )
                                 },
-                                onOpenPicture = { picturePanelOpen = true },
+                                onOpenPicture = { vm.resetPictureSelection(); picturePanelOpen = true },
                                 onOpenSettings = { vm.goTo(Screen.SETTINGS) },
                             )
                         }
@@ -260,6 +285,7 @@ class MainActivity : ComponentActivity() {
                             exit = slideOutHorizontally(animationSpec = tween(300)) { it } + fadeOut(animationSpec = tween(300)),
                         ) {
                             PicturePanel(
+                                vm = vm,
                                 settings = pictureSettings,
                                 maskStrength = maskStrength,
                                 comparing = pictureComparing,
@@ -327,8 +353,13 @@ class MainActivity : ComponentActivity() {
 
     private var pendingJumpChannelId: String? = null
 
-    /** 全屏退出防误触：上一次按返回的时间戳，两次返回间隔 2 秒内才退出。 */
+    /** 全屏退出防误触：干净全屏要按 3 次返回才退出（用户定，2026-12-08）。
+     * 第 1 次提示“按2次返回键退出”，第 2 次不提醒只计数，第 3 次退出。
+     * 两次按压间隔超过 2 秒就重新计数。收信息栏、从别的界面回全屏那一下不算数。 */
     private var lastBackPressTime = 0L
+    private var backPressCount = 0
+    /** 菜单里 OK 长按收藏：按下时间戳。只在菜单已开时按下才记，开菜单那一下不算。 */
+    private var menuOkDownAt = 0L
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         // 返回键：所有界面统一在这里处理，一次到位，不经过焦点系统。
@@ -342,92 +373,292 @@ class MainActivity : ComponentActivity() {
                 pictureComparing = false
                 return true
             }
-            // 全屏根界面：必须要按两次返回才退出，防误操作。
-            // 第一次：信息栏/按钮排出来就先收起来；没出来就提示“再按一次返回退出”。
-            // 第二次（2 秒内）：退出 App。
+            // 设置右面板里按返回：先回左分类列，再按一次才回主菜单（一级一级走）。
+            if (vm.screen.value == Screen.SETTINGS && vm.settingsPanelFocus.value) {
+                vm.settingsBackToCategories()
+                return true
+            }
+            // 全屏根界面：必须要按 3 次返回才退出，防误操作（用户定，2026-12-08）。
+            // 第 1 次：信息栏/按钮排出来就先收起来，只收，不计入退出的 3 次。
+            // 干净全屏：第 1 次提示“按2次返回键退出”，第 2 次不提醒只计数，
+            // 第 3 次（每次间隔 2 秒内）退出。超时重新计数。
             if (vm.screen.value == Screen.PLAYER && !vm.menuOpen.value) {
                 if (vm.controlsVisible.value || vm.infoBarVisible.value) {
                     vm.hideControls()
                     vm.hideInfoBar()
-                    lastBackPressTime = System.currentTimeMillis()
+                    lastBackPressTime = 0L
+                    backPressCount = 0
                     return true
                 }
                 val now = System.currentTimeMillis()
-                if (now - lastBackPressTime < 2000) {
+                if (now - lastBackPressTime > 2000) backPressCount = 0
+                backPressCount++
+                lastBackPressTime = now
+                if (backPressCount == 1) {
+                    vm.showStatus("按2次返回键退出")
+                } else if (backPressCount >= 3) {
                     finish()
                     return true
                 }
-                lastBackPressTime = now
-                vm.showStatus("再按一次返回退出")
+                // 第 2 次不提醒，只计数。
                 return true
             }
             // 其它界面：按返回栈走，一次到位（节目单→全屏、详情→节目单、菜单→全屏、设置→菜单）。
-            if (vm.back()) return true
+            // 回到全屏时退出计数清零，干净全屏永远要重新按 3 次才退，不吃之前那一下。
+            if (vm.back()) {
+                if (vm.screen.value == Screen.PLAYER) {
+                    lastBackPressTime = 0L
+                    backPressCount = 0
+                }
+                return true
+            }
             // back() 返回 false（理论上只有全屏根界面），兜底退出。
             finish()
             return true
         }
-        // 全屏按键拦截：dispatchKeyEvent 在焦点视图之前先拿到按键。
+        // 状态下标导航（2026-12-08）：主菜单、节目单、设置、画质面板的上下左右/OK
+        // 全在这里按下标直接办，不经过 Compose 焦点系统。焦点落不上也不会死键。
+        // 菜单里 OK 短按播台、长按收藏，要看抬起才定，单独处理 ACTION_UP。
+        if (event.action == KeyEvent.ACTION_UP &&
+            (event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER || event.keyCode == KeyEvent.KEYCODE_ENTER)
+        ) {
+            if (menuOkDownAt != 0L && vm.screen.value == Screen.MENU) {
+                val held = System.currentTimeMillis() - menuOkDownAt > 600
+                menuOkDownAt = 0L
+                if (held) vm.menuToggleFavoriteAtFocused() else vm.menuActivate()
+                return true
+            }
+            menuOkDownAt = 0L
+            return super.dispatchKeyEvent(event)
+        }
         // 只处理 ACTION_DOWN 首按（repeatCount==0），避免长按刷屏。
-        // 全屏、菜单关着时，所有键都在这里按状态直接办，不经过焦点系统：
-        // 按钮排没出时左键出信息栏；按钮排出来后，左右移按钮、OK 点按钮、
-        // 上下换台。这样焦点落不上也不会死键。
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-            if (vm.screen.value == Screen.PLAYER && !vm.menuOpen.value) {
-                if (vm.controlsVisible.value) {
-                    // 按钮排已出：按状态办。
+            // 画质面板开着：上下换行、左右改值/切标签、OK 执行。
+            if (picturePanelOpen) {
+                when (event.keyCode) {
+                    KeyEvent.KEYCODE_DPAD_UP -> {
+                        vm.pictureMoveRow(-1)
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        vm.pictureMoveRow(1)
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                        vm.pictureCycleRow(-1)
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        vm.pictureCycleRow(1)
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                        vm.pictureActivateRow()
+                        return true
+                    }
+                }
+                return super.dispatchKeyEvent(event)
+            }
+            when (vm.screen.value) {
+                Screen.MENU -> {
                     when (event.keyCode) {
                         KeyEvent.KEYCODE_DPAD_UP -> {
-                            vm.prevChannel()
+                            vm.menuMove(-1)
                             return true
                         }
                         KeyEvent.KEYCODE_DPAD_DOWN -> {
-                            vm.nextChannel()
+                            vm.menuMove(1)
                             return true
                         }
                         KeyEvent.KEYCODE_DPAD_LEFT -> {
-                            vm.moveFocusedButton(-1)
+                            if (vm.menuColumn.value == IptvViewModel.MenuColumn.CHANNEL) vm.menuMoveColumn(true)
                             return true
                         }
                         KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                            vm.moveFocusedButton(1)
+                            if (vm.menuColumn.value == IptvViewModel.MenuColumn.CATEGORY) vm.menuMoveColumn(false)
+                            else vm.menuOpenProgrammeAtFocused()
                             return true
                         }
                         KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                            infoBarActions().getOrNull(vm.focusedButton.value)?.invoke()
-                            return true
-                        }
-                        KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_INFO -> {
-                            vm.hideControls()
-                            vm.hideInfoBar()
-                            vm.openMenu()
+                            // 短按播台、长按收藏要看抬起：先记下时间，抬起时再办。
+                            menuOkDownAt = System.currentTimeMillis()
                             return true
                         }
                     }
-                } else {
-                    // 全屏干净播放：左键出信息栏 + 按钮排，其余直达。
+                }
+                Screen.EPG, Screen.PROGRAMME -> {
+                    val programmes = vm.epg.value[vm.epgChannel.value?.id].orEmpty().sortedBy { it.startMillis }
                     when (event.keyCode) {
                         KeyEvent.KEYCODE_DPAD_UP -> {
-                            vm.prevChannel()
+                            vm.epgMove(-1, programmes.size)
                             return true
                         }
                         KeyEvent.KEYCODE_DPAD_DOWN -> {
-                            vm.nextChannel()
-                            return true
-                        }
-                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                            vm.current.value?.let { vm.openProgramme(it) }
+                            vm.epgMove(1, programmes.size)
                             return true
                         }
                         KeyEvent.KEYCODE_DPAD_LEFT -> {
-                            vm.showInfoBar()
-                            vm.showControls()
+                            vm.changeEpgDate(-1)
                             return true
                         }
-                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
-                        KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_INFO -> {
-                            vm.openMenu()
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                            vm.changeEpgDate(1)
                             return true
+                        }
+                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                            vm.epgActivate(programmes.size, programmes)
+                            return true
+                        }
+                    }
+                }
+                Screen.DETAIL -> {
+                    when (event.keyCode) {
+                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                            vm.detailMoveButton(-1)
+                            return true
+                        }
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                            vm.detailMoveButton(1)
+                            return true
+                        }
+                        KeyEvent.KEYCODE_DPAD_UP -> {
+                            vm.detailMoveProgramme(-1)
+                            return true
+                        }
+                        KeyEvent.KEYCODE_DPAD_DOWN -> {
+                            vm.detailMoveProgramme(1)
+                            return true
+                        }
+                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                            vm.detailActivateButton()
+                            return true
+                        }
+                    }
+                }
+                Screen.SETTINGS -> {
+                    val categories = vm.settingsCategories
+                    when (event.keyCode) {
+                        KeyEvent.KEYCODE_DPAD_UP -> {
+                            if (vm.settingsPanelFocus.value) vm.settingsMoveRow(-1)
+                            else vm.settingsMoveCategory(-1, categories.size)
+                            return true
+                        }
+                        KeyEvent.KEYCODE_DPAD_DOWN -> {
+                            if (vm.settingsPanelFocus.value) vm.settingsMoveRow(1)
+                            else vm.settingsMoveCategory(1, categories.size)
+                            return true
+                        }
+                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                            // 右面板里左右改值；左栏里左键没事做，只消费掉。
+                            if (vm.settingsPanelFocus.value) vm.settingsCycleRow(-1)
+                            return true
+                        }
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                            if (vm.settingsPanelFocus.value) {
+                                vm.settingsCycleRow(1)
+                            } else {
+                                val cat = categories.getOrElse(vm.settingsCategoryIndex.value) { categories[0] }
+                                if (cat == "直播源&节目源管理") vm.goTo(Screen.SOURCES)
+                                else if (cat == "EPG 管理") vm.goTo(Screen.EPG_SETTINGS)
+                                else vm.settingsEnterPanel()
+                            }
+                            return true
+                        }
+                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                            if (vm.settingsPanelFocus.value) {
+                                vm.settingsActivateRow()
+                            } else {
+                                val cat = categories.getOrElse(vm.settingsCategoryIndex.value) { categories[0] }
+                                if (cat == "直播源&节目源管理") vm.goTo(Screen.SOURCES)
+                                else if (cat == "EPG 管理") vm.goTo(Screen.EPG_SETTINGS)
+                                else vm.settingsEnterPanel()
+                            }
+                            return true
+                        }
+                    }
+                }
+                Screen.SOURCES, Screen.EPG_SETTINGS -> {
+                    when (event.keyCode) {
+                        KeyEvent.KEYCODE_DPAD_UP -> {
+                            vm.settingsMoveRow(-1)
+                            return true
+                        }
+                        KeyEvent.KEYCODE_DPAD_DOWN -> {
+                            vm.settingsMoveRow(1)
+                            return true
+                        }
+                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                            vm.settingsCycleRow(-1)
+                            return true
+                        }
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                            vm.settingsCycleRow(1)
+                            return true
+                        }
+                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                            vm.settingsActivateRow()
+                            return true
+                        }
+                    }
+                }
+                Screen.PLAYER -> {
+                    if (!vm.menuOpen.value) {
+                        if (vm.controlsVisible.value) {
+                            // 按钮排已出：按状态办。
+                            when (event.keyCode) {
+                                KeyEvent.KEYCODE_DPAD_UP -> {
+                                    vm.prevChannel()
+                                    return true
+                                }
+                                KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                    vm.nextChannel()
+                                    return true
+                                }
+                                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                    vm.moveFocusedButton(-1)
+                                    return true
+                                }
+                                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                    vm.moveFocusedButton(1)
+                                    return true
+                                }
+                                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                                    infoBarActions().getOrNull(vm.focusedButton.value)?.invoke()
+                                    return true
+                                }
+                                KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_INFO -> {
+                                    vm.hideControls()
+                                    vm.hideInfoBar()
+                                    vm.openMenu()
+                                    return true
+                                }
+                            }
+                        } else {
+                            // 全屏干净播放：左键出信息栏 + 按钮排，其余直达。
+                            when (event.keyCode) {
+                                KeyEvent.KEYCODE_DPAD_UP -> {
+                                    vm.prevChannel()
+                                    return true
+                                }
+                                KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                    vm.nextChannel()
+                                    return true
+                                }
+                                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                    vm.current.value?.let { vm.openProgramme(it) }
+                                    return true
+                                }
+                                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                    vm.showInfoBar()
+                                    vm.showControls()
+                                    return true
+                                }
+                                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
+                                KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_INFO -> {
+                                    vm.openMenu()
+                                    return true
+                                }
+                            }
                         }
                     }
                 }
@@ -451,7 +682,7 @@ class MainActivity : ComponentActivity() {
             )
         }
         if (vm.engine.value == Engine.MPV) {
-            actions += { picturePanelOpen = true }
+            actions += { vm.resetPictureSelection(); picturePanelOpen = true }
         }
         actions += { vm.goTo(Screen.SETTINGS) }
         return actions
@@ -481,15 +712,28 @@ class MainActivity : ComponentActivity() {
             }
             KeyEvent.KEYCODE_BACK -> {
                 // 画质面板开着时返回先关面板；否则按返回栈走。
-                // 全屏根界面 back() 返回 false，这里直接退出（dispatchKeyEvent 已处理双击防误触，这里是兜底）。
+                // 全屏根界面也要 3 次才退（dispatchKeyEvent 已处理，这里是兜底，同样按 3 次的规矩）。
                 if (picturePanelOpen) {
                     picturePanelOpen = false
                     pictureComparing = false
                     true
                 } else if (vm.back()) {
+                    if (vm.screen.value == Screen.PLAYER) {
+                        lastBackPressTime = 0L
+                        backPressCount = 0
+                    }
                     true
                 } else {
-                    finish()
+                    val now = System.currentTimeMillis()
+                    if (now - lastBackPressTime > 2000) backPressCount = 0
+                    backPressCount++
+                    lastBackPressTime = now
+                    if (backPressCount == 1) {
+                        vm.showStatus("按2次返回键退出")
+                    } else if (backPressCount >= 3) {
+                        finish()
+                    }
+                    // 第 2 次不提醒，只计数。
                     true
                 }
             }

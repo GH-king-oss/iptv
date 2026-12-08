@@ -68,8 +68,8 @@ enum class AspectMode(val label: String) {
  * 去色带/降噪 OFF/WEAK/MEDIUM/STRONG；Anime4K OFF/A/B/C；色彩预设见 COLOR_PRESETS。
  */
 data class PictureSettings(
-    val aiUpscale: Boolean = true,
-    val upscaleLevel: String = "MEDIUM",
+    val aiUpscale: Boolean = false,
+    val upscaleLevel: String = "LIGHT",
     val deband: String = "MEDIUM",
     /** 去色带实际生效的 4 个参数，格式 "it/th/range/grain"（2026-12-08 #222：超分组各自带一套，手动点弱/中/强用 DEBAND_PARAMS；面板按 threshold 匹配显示）。 */
     val debandParams: String = "4/48/16/16",

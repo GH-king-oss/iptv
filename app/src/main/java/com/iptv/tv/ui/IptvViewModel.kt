@@ -399,6 +399,25 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
                 store.setPicSharpnessMigrated()
             }
         }
+        // AI 超分默认一次性迁移（2026-12-08，用户定）：主开关默认从开改成关，分组默认从动漫
+        // 改成真人。只动还停在旧默认值上的存档（aiUpscale=true、upscaleLevel=MEDIUM）；用户
+        // 自己改过别的值不动。换分组按 #222 的规矩连带用真人那套去色带 + 锐度。
+        viewModelScope.launch {
+            if (!store.picAiDefaultMigrated.first()) {
+                if (store.picAiUpscale.first()) store.setPicAiUpscale(false)
+                if (store.picUpscaleLevel.first() == "MEDIUM") {
+                    val preset = PictureSettings.UPSCALE_GROUP_PRESETS["LIGHT"]
+                    store.setPicUpscaleLevel("LIGHT")
+                    if (preset != null) {
+                        val (debandP, sharp) = preset
+                        store.setPicDeband(PictureSettings.matchDebandKey(debandP[1]))
+                        store.setPicDebandParams(debandP.joinToString("/"))
+                        store.setPicSharpness(sharp)
+                    }
+                }
+                store.setPicAiDefaultMigrated()
+            }
+        }
         viewModelScope.launch {
             store.picDenoise.collect { _pictureSettings.value = _pictureSettings.value.copy(denoise = it) }
         }
@@ -589,7 +608,18 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     private var errorLineStart = -1
     /** 本轮出错里已经因为播不了换过一次引擎了（Media3↔mpv 只换一次，免得来回跳）。 */
     private var errorEngineSwitchDone = false
+    /** 切引擎 guard（2026-12-08）：正在切引擎时再点切引擎不执行，免得状态和控制器对不上。
+     * 出画面（onLinePlaying）或报错（tryNextLineOnError）时清掉；15 秒超时也清掉，
+     * 防止出画面信号一直没来就卡住切不了。 */
+    private var engineSwitching = false
+    private var engineSwitchJob: Job? = null
+    private fun clearEngineSwitching() {
+        engineSwitchJob?.cancel()
+        engineSwitchJob = null
+        engineSwitching = false
+    }
     fun tryNextLineOnError(): Boolean {
+        clearEngineSwitching()
         val ch = _current.value ?: return false
         if (ch.urls.size <= 1) return false
         if (errorLineStart == -1) errorLineStart = _currentLine.value
@@ -606,6 +636,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     fun onLinePlaying() {
         errorLineStart = -1
         errorEngineSwitchDone = false
+        clearEngineSwitching()
     }
 
     /**
@@ -659,6 +690,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         }
         _menuOpen.value = true
         _screen.value = Screen.MENU
+        resetMenuSelection()
     }
 
     fun closeMenu() {
@@ -669,6 +701,243 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     fun goTo(screen: Screen) {
         _screen.value = screen
         if (screen != Screen.MENU) _menuOpen.value = false
+        // 进设置/源管理/EPG 设置时，行下标和右面板焦点归零，界面自己重新注册行。
+        if (screen == Screen.SETTINGS || screen == Screen.SOURCES || screen == Screen.EPG_SETTINGS) {
+            _settingsPanelFocus.value = false
+            _settingsRowIndex.value = 0
+        }
+    }
+
+    // ---------- 状态下标导航（2026-12-08）：电视按键不再靠 Compose 焦点 ----------
+    // 主菜单、节目单、设置、画质面板的上下左右/OK 全由 Activity 的 dispatchKeyEvent
+    // 按下标直接办，高亮按下标画。焦点落不上也不会死键。手机触摸照常用点击，不走这里。
+
+    /** 主菜单焦点列：左分类 / 右频道。 */
+    enum class MenuColumn { CATEGORY, CHANNEL }
+
+    private val _menuColumn = MutableStateFlow(MenuColumn.CHANNEL)
+    val menuColumn: StateFlow<MenuColumn> = _menuColumn.asStateFlow()
+    private val _menuChannelIndex = MutableStateFlow(0)
+    val menuChannelIndex: StateFlow<Int> = _menuChannelIndex.asStateFlow()
+    private val _menuCategoryIndex = MutableStateFlow(0)
+    val menuCategoryIndex: StateFlow<Int> = _menuCategoryIndex.asStateFlow()
+
+    /** 打开菜单时把下标对到当前分组/当前台，焦点落在右边的频道列。 */
+    fun resetMenuSelection() {
+        val groups = _groups.value
+        _menuCategoryIndex.value = groups.indexOf(_selectedGroup.value).coerceAtLeast(0)
+        val channels = channelsInGroup(_selectedGroup.value)
+        _menuChannelIndex.value = channels.indexOfFirst { it.id == _current.value?.id }.coerceAtLeast(0)
+        _menuColumn.value = MenuColumn.CHANNEL
+    }
+
+    /** 菜单里上下移：频道列移台，分类列移分组（移分组就切分组，频道下标回到当前台）。 */
+    fun menuMove(delta: Int) {
+        if (_menuColumn.value == MenuColumn.CHANNEL) {
+            val channels = channelsInGroup(_selectedGroup.value)
+            if (channels.isEmpty()) return
+            _menuChannelIndex.value = (_menuChannelIndex.value + delta).coerceIn(0, channels.size - 1)
+        } else {
+            val groups = _groups.value
+            if (groups.isEmpty()) return
+            val next = (_menuCategoryIndex.value + delta).coerceIn(0, groups.size - 1)
+            _menuCategoryIndex.value = next
+            selectGroup(groups[next])
+            val channels = channelsInGroup(groups[next])
+            _menuChannelIndex.value = channels.indexOfFirst { it.id == _current.value?.id }.coerceAtLeast(0)
+        }
+    }
+
+    /** 菜单里左右移：频道列 ↔ 分类列。 */
+    fun menuMoveColumn(toCategory: Boolean) {
+        _menuColumn.value = if (toCategory) MenuColumn.CATEGORY else MenuColumn.CHANNEL
+        if (!toCategory) {
+            // 回到频道列时，下标对到当前台。
+            val channels = channelsInGroup(_selectedGroup.value)
+            _menuChannelIndex.value = channels.indexOfFirst { it.id == _current.value?.id }.coerceAtLeast(0)
+        }
+    }
+
+    /** 菜单里按 OK：频道列就播这个台，分类列就进频道列。 */
+    fun menuActivate() {
+        if (_menuColumn.value == MenuColumn.CHANNEL) {
+            val channels = channelsInGroup(_selectedGroup.value)
+            channels.getOrNull(_menuChannelIndex.value)?.let {
+                switchChannel(it)
+                closeMenu()
+            }
+        } else {
+            menuMoveColumn(false)
+        }
+    }
+
+    /** 菜单里在频道上按右键：打开这个台的节目单。 */
+    fun menuOpenProgrammeAtFocused() {
+        if (_menuColumn.value != MenuColumn.CHANNEL) return
+        val channels = channelsInGroup(_selectedGroup.value)
+        channels.getOrNull(_menuChannelIndex.value)?.let { openProgramme(it) }
+    }
+
+    /** 菜单里长按 OK：收藏 / 取消收藏当前指到的台。 */
+    fun menuToggleFavoriteAtFocused() {
+        if (_menuColumn.value != MenuColumn.CHANNEL) return
+        val channels = channelsInGroup(_selectedGroup.value)
+        channels.getOrNull(_menuChannelIndex.value)?.let { toggleFavorite(it) }
+    }
+
+    /** 节目单（列表/时间轴）：当前指到的节目下标。打开节目单时对到正在播的那一条。 */
+    private val _epgIndex = MutableStateFlow(0)
+    val epgIndex: StateFlow<Int> = _epgIndex.asStateFlow()
+
+    fun resetEpgSelection() {
+        val programmes = _epg.value[_epgChannel.value?.id].orEmpty().sortedBy { it.startMillis }
+        val now = System.currentTimeMillis()
+        _epgIndex.value = programmes.indexOfFirst { now in it.startMillis until it.endMillis }.coerceAtLeast(0)
+    }
+
+    fun epgMove(delta: Int, count: Int) {
+        if (count <= 0) return
+        _epgIndex.value = (_epgIndex.value + delta).coerceIn(0, count - 1)
+    }
+
+    /** 节目单里按 OK：打开指到那条节目的详情。 */
+    fun epgActivate(count: Int, programmes: List<Programme>) {
+        if (count <= 0) return
+        programmes.getOrNull(_epgIndex.value.coerceIn(0, count - 1))?.let { openProgrammeDetail(it) }
+    }
+
+    /** 节目详情：当前指到的按钮下标（回看 / 预约 / 收藏）。 */
+    private val _detailButtonIndex = MutableStateFlow(0)
+    val detailButtonIndex: StateFlow<Int> = _detailButtonIndex.asStateFlow()
+    private val _detailRows = MutableStateFlow<List<PanelRowAction>>(emptyList())
+
+    fun resetDetailSelection() {
+        _detailButtonIndex.value = 0
+    }
+
+    fun setDetailRows(rows: List<PanelRowAction>) {
+        _detailRows.value = rows
+        _detailButtonIndex.value = _detailButtonIndex.value.coerceIn(0, (rows.size - 1).coerceAtLeast(0))
+    }
+
+    fun detailMoveButton(delta: Int) {
+        val rows = _detailRows.value
+        if (rows.isEmpty()) return
+        _detailButtonIndex.value = (_detailButtonIndex.value + delta).coerceIn(0, rows.size - 1)
+    }
+
+    fun detailActivateButton() {
+        _detailRows.value.getOrNull(_detailButtonIndex.value)?.onActivate?.invoke()
+    }
+
+    /** 详情里上下切节目：下标移到上/下一条，详情跟着换。 */
+    fun detailMoveProgramme(delta: Int) {
+        val programmes = _epg.value[_epgChannel.value?.id].orEmpty().sortedBy { it.startMillis }
+        if (programmes.isEmpty()) return
+        val idx = programmes.indexOfFirst { it.startMillis == _selectedProgramme.value?.startMillis }
+            .takeIf { it >= 0 } ?: _epgIndex.value
+        val next = (idx + delta).coerceIn(0, programmes.size - 1)
+        programmes.getOrNull(next)?.let {
+            _epgIndex.value = next
+            openProgrammeDetail(it)
+        }
+    }
+
+    /** 设置/画质面板里的一行：由界面把每一行的动作注册上来，Activity 按下标调。
+     * 这样动作只写在界面里一份，ViewModel 只管下标，不用把每个面板的逻辑抄一遍。 */
+    data class PanelRowAction(
+        val onActivate: () -> Unit,
+        val onCycle: (Int) -> Unit = { onActivate() },
+    )
+
+    /** 设置左栏分类（固定顺序，和 SettingsScreen 里同一份，改一处两处都变）。 */
+    val settingsCategories = listOf("播放设置", "台标管理", "直播源&节目源管理", "EPG 管理", "清除缓存", "关于本机")
+    private val _settingsRows = MutableStateFlow<List<PanelRowAction>>(emptyList())
+    private val _settingsRowIndex = MutableStateFlow(0)
+    val settingsRowIndex: StateFlow<Int> = _settingsRowIndex.asStateFlow()
+    private val _settingsCategoryIndex = MutableStateFlow(0)
+    val settingsCategoryIndex: StateFlow<Int> = _settingsCategoryIndex.asStateFlow()
+    /** 设置右面板是否拿到焦点：false = 左分类列，true = 右面板。 */
+    private val _settingsPanelFocus = MutableStateFlow(false)
+    val settingsPanelFocus: StateFlow<Boolean> = _settingsPanelFocus.asStateFlow()
+
+    fun setSettingsRows(rows: List<PanelRowAction>) {
+        _settingsRows.value = rows
+        _settingsRowIndex.value = _settingsRowIndex.value.coerceIn(0, (rows.size - 1).coerceAtLeast(0))
+    }
+
+    fun settingsMoveCategory(delta: Int, count: Int) {
+        if (count <= 0) return
+        _settingsCategoryIndex.value = (_settingsCategoryIndex.value + delta).coerceIn(0, count - 1)
+        _settingsPanelFocus.value = false
+        _settingsRowIndex.value = 0
+    }
+
+    fun settingsMoveRow(delta: Int) {
+        val rows = _settingsRows.value
+        if (rows.isEmpty()) return
+        _settingsRowIndex.value = (_settingsRowIndex.value + delta).coerceIn(0, rows.size - 1)
+    }
+
+    fun settingsActivateRow() {
+        _settingsRows.value.getOrNull(_settingsRowIndex.value)?.onActivate?.invoke()
+    }
+
+    fun settingsCycleRow(delta: Int) {
+        _settingsRows.value.getOrNull(_settingsRowIndex.value)?.onCycle?.invoke(delta)
+    }
+
+    fun settingsEnterPanel() {
+        if (_settingsRows.value.isNotEmpty()) {
+            _settingsPanelFocus.value = true
+            _settingsRowIndex.value = 0
+        }
+    }
+
+    fun settingsBackToCategories() {
+        _settingsPanelFocus.value = false
+    }
+
+    /** 画质面板：当前 tab（0 超分，1 色彩运动）和当前行下标，行动作由面板注册。
+     * 行下标 -1 表示焦点在顶上的标签栏（左右切标签），0 起是内容行。 */
+    private val _pictureTab = MutableStateFlow(0)
+    val pictureTab: StateFlow<Int> = _pictureTab.asStateFlow()
+    private val _pictureRows = MutableStateFlow<List<PanelRowAction>>(emptyList())
+    private val _pictureRowIndex = MutableStateFlow(0)
+    val pictureRowIndex: StateFlow<Int> = _pictureRowIndex.asStateFlow()
+
+    fun setPictureRows(rows: List<PanelRowAction>) {
+        _pictureRows.value = rows
+        _pictureRowIndex.value = _pictureRowIndex.value.coerceIn(-1, (rows.size - 1).coerceAtLeast(-1))
+    }
+
+    fun setPictureTab(tab: Int) {
+        _pictureTab.value = tab.coerceIn(0, 1)
+        _pictureRowIndex.value = -1
+    }
+
+    fun pictureMoveRow(delta: Int) {
+        val rows = _pictureRows.value
+        _pictureRowIndex.value = (_pictureRowIndex.value + delta).coerceIn(-1, (rows.size - 1).coerceAtLeast(-1))
+    }
+
+    fun pictureActivateRow() {
+        if (_pictureRowIndex.value < 0) return
+        _pictureRows.value.getOrNull(_pictureRowIndex.value)?.onActivate?.invoke()
+    }
+
+    fun pictureCycleRow(delta: Int) {
+        if (_pictureRowIndex.value < 0) {
+            // 焦点在标签栏：左右切标签。
+            setPictureTab(if (delta > 0) 1 else 0)
+            return
+        }
+        _pictureRows.value.getOrNull(_pictureRowIndex.value)?.onCycle?.invoke(delta)
+    }
+
+    fun resetPictureSelection() {
+        _pictureTab.value = 0
+        _pictureRowIndex.value = 0
     }
 
     fun back(): Boolean {
@@ -756,6 +1025,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         _epgDate.value = startOfToday()
         loadEpgFor(channel, _epgDate.value)
         goTo(Screen.PROGRAMME)
+        resetEpgSelection()
     }
 
     fun changeEpgDate(days: Int) {
@@ -774,6 +1044,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     fun openProgrammeDetail(programme: Programme) {
         _selectedProgramme.value = programme
         goTo(Screen.DETAIL)
+        resetDetailSelection()
     }
 
     /** 只查 XMLTV：先查内存缓存，没有再从本地文件现解析这一天（不联网）。
@@ -1001,6 +1272,17 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     // ---------- 设置 ----------
 
     fun setEngine(engine: Engine) {
+        // 切引擎 guard：正在切就先拦住，提示等一下，状态不改，免得和控制器对不上。
+        if (engineSwitching) {
+            showStatus("正在切换，请稍等")
+            return
+        }
+        engineSwitching = true
+        engineSwitchJob?.cancel()
+        engineSwitchJob = viewModelScope.launch {
+            delay(15_000)
+            engineSwitching = false
+        }
         viewModelScope.launch { store.setEngine(engine) }
         // 切到 mpv 就立标记；切回 Media3 就清掉。崩了没机会清，下次启动就知道回退。
         setMpvCrashMarker(engine == Engine.MPV)

@@ -100,6 +100,12 @@ class PlayerController(
     /** mpv 被看门狗确认卡死（10 秒不出画面）：下次手动换到别的台时先重置 mpv 再播，
      * 否则卡住的解复用器会挡住新台的 loadfile。平时不置位，不会反复重建。 */
     private var mpvStuck = false
+    /** 切引擎 guard（2026-12-08）：引擎正在切换初始化时，新的切引擎请求先拦住，
+     * 换台不拦但先记下来，等这次切好再加载最后选的那个台。切好 = 出画面（PLAYING）
+     * 或彻底报错（ERROR），15 秒超时也放开，防止卡死一直拦着。 */
+    private var engineSwitching = false
+    private var pendingUrl: String? = null
+    private var switchTimeoutJob: Job? = null
     /** view 世代：mpv 重置时 +1，界面靠 key(engine, viewEpoch) 重建 AndroidView 换新画面。 */
     private val _viewEpoch = MutableStateFlow(0)
     val viewEpoch: StateFlow<Int> = _viewEpoch.asStateFlow()
@@ -144,9 +150,20 @@ class PlayerController(
         return cachedView!!
     }
 
-    fun switchEngine(kind: EngineKind) {
-        if (kind == currentKind && engine != null) return
+    /** 切引擎：正在切换初始化时新的切引擎请求直接拒绝（返回 false），等这次切完再说，
+     * 否则在 mpv 还没搭好时又切一次，native 层容易闪退。接受返回 true。 */
+    fun switchEngine(kind: EngineKind): Boolean {
+        if (engineSwitching) return false
+        if (kind == currentKind && engine != null) return false
         val url = currentUrl
+        engineSwitching = true
+        pendingUrl = null
+        // 15 秒还没出画面也没报错：当这次切换卡住了，放开 guard，别一直拦着。
+        switchTimeoutJob?.cancel()
+        switchTimeoutJob = scope.launch {
+            delay(15_000)
+            if (engineSwitching) finishEngineSwitch()
+        }
         // 只暂停旧引擎，不销毁：mpv 销毁后重建 native 实例会崩。
         // 旧引擎留着复用，下次切回来直接用；真正销毁只在 App 退出时（release）。
         runCatching { engine?.pause() }
@@ -154,7 +171,18 @@ class PlayerController(
         cachedView = null
         currentKind = kind
         currentUrl = null
-        if (url != null) play(url)
+        if (url != null) doPlay(url)
+        return true
+    }
+
+    /** 切引擎完成：清掉 guard；切的过程中用户换过台，就加载最后选的那个台。 */
+    private fun finishEngineSwitch() {
+        switchTimeoutJob?.cancel()
+        switchTimeoutJob = null
+        engineSwitching = false
+        val pending = pendingUrl
+        pendingUrl = null
+        if (pending != null && pending != currentUrl) play(pending)
     }
 
     /** mpv 卡死时重置：丢掉卡住的 mpv 实例（连同它的 view），下次播自动建个新的。
@@ -169,7 +197,17 @@ class PlayerController(
         _viewEpoch.value += 1
     }
 
+    /** 换台：切引擎初始化还没好时不直接加载，先记下最后选的台，等切好再播；
+     * 这样黑屏时连按换台不会打断初始化，选的台也不会丢。 */
     fun play(url: String) {
+        if (engineSwitching) {
+            pendingUrl = url
+            return
+        }
+        doPlay(url)
+    }
+
+    private fun doPlay(url: String) {
         // 同一个地址正在播/正在加载：别重复加载（按下即连时按下和松手会各调一次）。
         if (url == currentUrl && _state.value != PlayerState.IDLE && _state.value != PlayerState.ERROR) {
             return
@@ -232,6 +270,8 @@ class PlayerController(
     fun onPlaying() {
         _state.value = PlayerState.PLAYING
         reconnectTries = 0
+        // 出画面了：切引擎完成，清掉 guard；切的过程中换过台就播最后选的那个。
+        if (engineSwitching) finishEngineSwitch()
     }
 
     fun onBuffering() {
@@ -245,10 +285,13 @@ class PlayerController(
         if (msg.contains("换台超时")) mpvStuck = true
         if (!autoReconnect || currentUrl == null) {
             _state.value = PlayerState.ERROR
+            // 彻底播不了：切引擎也算完了，清掉 guard；换过台就播最后选的那个。
+            if (engineSwitching) finishEngineSwitch()
             return
         }
         if (reconnectTries >= 5) {
             _state.value = PlayerState.ERROR
+            if (engineSwitching) finishEngineSwitch()
             return
         }
         reconnectTries++
@@ -272,7 +315,16 @@ class PlayerController(
         infoJob = scope.launch {
             while (true) {
                 // 读信息失败（引擎刚销毁等）就当没信息，别让轮询协程崩掉。
-                _info.value = runCatching { engine?.streamInfo() }.getOrNull()
+                val info = runCatching { engine?.streamInfo() }.getOrNull()
+                _info.value = info
+                // 出画面的信号：引擎没有直接报“播上了”的回调，onPlaying() 一直没人调，
+                // 状态就一直卡在 LOADING，连带错误重置也不跑。这里用实际播出来的视频
+                // 信息当信号——有分辨率/帧率/码率就是真在播了，转成 PLAYING。
+                if (_state.value == PlayerState.LOADING && info != null &&
+                    (info.quality != null || info.fps != null || info.bitrateKbps != null)
+                ) {
+                    onPlaying()
+                }
                 delay(1_000)
             }
         }
@@ -281,6 +333,8 @@ class PlayerController(
     fun release() {
         reconnectJob?.cancel()
         infoJob?.cancel()
+        switchTimeoutJob?.cancel()
+        switchTimeoutJob = null
         // App 退出才真正销毁两个引擎（mpv 的 native 实例只在这里销毁一次）。
         runCatching { media3Engine?.release() }
         runCatching { mpvEngine?.release() }

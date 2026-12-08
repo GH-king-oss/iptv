@@ -53,6 +53,7 @@ class AppStore(private val context: Context) {
         private val PIC_DEBAND_PARAMS = stringPreferencesKey("pic_deband_params")
         private val PIC_SHARPNESS = stringPreferencesKey("pic_sharpness")
         private val PIC_SHARPNESS_MIGRATED = booleanPreferencesKey("pic_sharpness_migrated")
+        private val PIC_AI_DEFAULT_MIGRATED = booleanPreferencesKey("pic_ai_default_migrated")
         private val PIC_DENOISE = stringPreferencesKey("pic_denoise")
         private val PIC_SIGMOID = booleanPreferencesKey("pic_sigmoid")
         private val PIC_ANIME4K = stringPreferencesKey("pic_anime4k")
@@ -107,8 +108,8 @@ class AppStore(private val context: Context) {
     val logoSource: Flow<String> = context.dataStore.data.map { it[LOGO_SOURCE] ?: "folder" }
 
     // 画质增强设置（mpv 专属）。
-    val picAiUpscale: Flow<Boolean> = context.dataStore.data.map { it[PIC_AI_UPSCALE] ?: true }
-    val picUpscaleLevel: Flow<String> = context.dataStore.data.map { it[PIC_UPSCALE_LEVEL] ?: "MEDIUM" }
+    val picAiUpscale: Flow<Boolean> = context.dataStore.data.map { it[PIC_AI_UPSCALE] ?: false }
+    val picUpscaleLevel: Flow<String> = context.dataStore.data.map { it[PIC_UPSCALE_LEVEL] ?: "LIGHT" }
     val picDeband: Flow<String> = context.dataStore.data.map { it[PIC_DEBAND] ?: "MEDIUM" }
     val picDebandParams: Flow<String> = context.dataStore.data.map { it[PIC_DEBAND_PARAMS] ?: "4/48/16/16" }
     val picSharpness: Flow<String> = context.dataStore.data.map { it[PIC_SHARPNESS] ?: "0.8" }
@@ -183,6 +184,8 @@ class AppStore(private val context: Context) {
     suspend fun setPicDebandParams(v: String) = context.dataStore.edit { it[PIC_DEBAND_PARAMS] = v }
     suspend fun setPicSharpnessMigrated() = context.dataStore.edit { it[PIC_SHARPNESS_MIGRATED] = true }
     val picSharpnessMigrated: Flow<Boolean> = context.dataStore.data.map { it[PIC_SHARPNESS_MIGRATED] ?: false }
+    suspend fun setPicAiDefaultMigrated() = context.dataStore.edit { it[PIC_AI_DEFAULT_MIGRATED] = true }
+    val picAiDefaultMigrated: Flow<Boolean> = context.dataStore.data.map { it[PIC_AI_DEFAULT_MIGRATED] ?: false }
     suspend fun setPicSharpness(v: String) = context.dataStore.edit { it[PIC_SHARPNESS] = v }
     suspend fun setPicDenoise(v: String) = context.dataStore.edit { it[PIC_DENOISE] = v }
     suspend fun setPicSigmoid(v: Boolean) = context.dataStore.edit { it[PIC_SIGMOID] = v }

@@ -2,7 +2,6 @@ package com.iptv.tv.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,7 +15,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import kotlinx.coroutines.delay
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -25,9 +23,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.text.font.FontWeight
@@ -85,13 +80,10 @@ private fun DateSwitcher(vm: IptvViewModel) {
 
 @Composable
 private fun SmallButton(label: String, onClick: () -> Unit) {
-    var focused by remember { mutableStateOf(false) }
+    // 状态下标导航下，小按钮只留点按（触摸）；遥控左右切日期由 Activity 按下标办，不靠焦点。
     Box(
         Modifier
-            .focusable()
-            .onFocusChanged { focused = it.isFocused }
             .clickable { onClick() }
-            .dSlashFocus(focused)
             .background(Color.White.copy(alpha = 0.10f), RoundedCornerShape(12.dp))
             .padding(horizontal = 18.dp, vertical = 8.dp),
     ) {
@@ -116,30 +108,18 @@ private fun ProgrammeRow(
     programme: Programme,
     nowMillis: Long,
     tag: String?,
+    highlighted: Boolean,
     onClick: () -> Unit,
 ) {
-    var focused by remember { mutableStateOf(false) }
     val isNow = nowMillis in programme.startMillis until programme.endMillis
     val progress = programme.progressAt(nowMillis)
-    // 正在播的那一条，打开就拿焦点，不然节目单里键全没反应。
-    val focusRequester = remember { FocusRequester() }
-    LaunchedEffect(isNow) {
-        if (isNow) {
-            // 重试拿焦点：行布局有先后，单次请求常因行还没画好而失败。
-            repeat(10) {
-                delay(100)
-                if (focusRequester.requestFocus()) return@LaunchedEffect
-            }
-        }
-    }
+    // 状态下标高亮（2026-12-08）：不再靠 Compose 焦点，D 斜杠框按下标画；
+    // 遥控上下选节目、OK 看详情由 Activity 按下标办。点按（触摸）照常用。
     Box(
         Modifier
             .fillMaxWidth()
-            .focusable()
-            .focusRequester(focusRequester)
-            .onFocusChanged { focused = it.isFocused }
             .clickable { onClick() }
-            .dSlashFocus(focused)
+            .dSlashFocus(highlighted)
             .background(
                 if (isNow) Color.White.copy(alpha = 0.10f) else Color.Transparent,
                 RoundedCornerShape(10.dp),
@@ -220,14 +200,12 @@ private fun DateStripItem(modifier: Modifier, day: Long, isToday: Boolean, isSel
     val label = fmtDateLabel(day).split(" ")
     val datePart = label.getOrElse(0) { "" }
     val weekPart = if (isToday) "今天" else label.getOrElse(1) { "" }
-    var focused by remember { mutableStateOf(false) }
+    // 只留点按（触摸）；遥控左右切日期由 Activity 按下标办，不靠焦点。
     Box(
         modifier
-            .focusable()
-            .onFocusChanged { focused = it.isFocused }
             .clickable { onClick() }
             .parallelogramFrost(isSelected)
-            .dSlashFocus(focused || isSelected)
+            .dSlashFocus(isSelected)
             .padding(vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -245,6 +223,20 @@ fun EpgTimelineScreen(vm: IptvViewModel) {
     val nowMillis by vm.nowMillis.collectAsState()
     val epgMap by vm.epg.collectAsState()
     val programmes = epgMap[channel?.id].orEmpty().sortedBy { it.startMillis }
+    // 状态下标导航（2026-12-08）：指到的节目下标在 ViewModel 里，打开对到正在播的那一条。
+    val epgIndex by vm.epgIndex.collectAsState()
+    val listState = rememberLazyListState()
+    val date by vm.epgDate.collectAsState()
+    var selectionSet by remember(channel?.id, date) { mutableStateOf(false) }
+    LaunchedEffect(programmes) {
+        if (!selectionSet && programmes.isNotEmpty()) {
+            vm.resetEpgSelection()
+            selectionSet = true
+        }
+    }
+    LaunchedEffect(epgIndex) {
+        if (programmes.isNotEmpty()) listState.scrollToItem(epgIndex.coerceIn(0, programmes.size - 1))
+    }
     Box(Modifier.fillMaxSize()) {
         MenuScrim()
         Column(Modifier.fillMaxSize()) {
@@ -255,14 +247,16 @@ fun EpgTimelineScreen(vm: IptvViewModel) {
                 Spacer(Modifier.weight(1f))
             } else {
                 LazyColumn(
+                    state = listState,
                     Modifier
                         .fillMaxWidth()
                         .weight(1f)
                         .padding(horizontal = 40.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    items(programmes, key = { it.startMillis }) { p ->
-                        ProgrammeRow(p, nowMillis, null) { vm.openProgrammeDetail(p) }
+                    items(programmes.size, key = { programmes[it].startMillis }) { index ->
+                        val p = programmes[index]
+                        ProgrammeRow(p, nowMillis, null, highlighted = index == epgIndex) { vm.openProgrammeDetail(p) }
                     }
                 }
             }
@@ -278,12 +272,20 @@ fun ProgrammeListScreen(vm: IptvViewModel) {
     val nowMillis by vm.nowMillis.collectAsState()
     val epgMap by vm.epg.collectAsState()
     val programmes = epgMap[channel?.id].orEmpty().sortedBy { it.startMillis }
-    // 打开就把正在播的那一条顶到最上面；没在播就回顶部。
-    val listState = rememberLazyListState()
+    // 状态下标导航（2026-12-08）：指到的节目下标在 ViewModel 里，打开对到正在播的那一条。
+    val epgIndex by vm.epgIndex.collectAsState()
+    val date by vm.epgDate.collectAsState()
+    var selectionSet by remember(channel?.id, date) { mutableStateOf(false) }
     LaunchedEffect(programmes) {
-        if (programmes.isEmpty()) return@LaunchedEffect
-        val idx = programmes.indexOfFirst { nowMillis in it.startMillis until it.endMillis }.coerceAtLeast(0)
-        listState.scrollToItem(idx)
+        if (!selectionSet && programmes.isNotEmpty()) {
+            vm.resetEpgSelection()
+            selectionSet = true
+        }
+    }
+    // 打开就把正在播的那一条顶到最上面；没在播就回顶部。指到的行滚进视野。
+    val listState = rememberLazyListState()
+    LaunchedEffect(epgIndex) {
+        if (programmes.isNotEmpty()) listState.scrollToItem(epgIndex.coerceIn(0, programmes.size - 1))
     }
     Box(Modifier.fillMaxSize()) {
         MenuScrim()
@@ -323,14 +325,15 @@ fun ProgrammeListScreen(vm: IptvViewModel) {
                         .padding(horizontal = 40.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    items(programmes, key = { it.startMillis }) { p ->
+                    items(programmes.size, key = { programmes[it].startMillis }) { index ->
+                        val p = programmes[index]
                         val tag = when {
                             nowMillis in p.startMillis until p.endMillis -> "● 正在播"
                             p.endMillis <= nowMillis ->
                                 if (channel?.catchupSource != null) "可回看" else "已播"
                             else -> "可预约"
                         }
-                        ProgrammeRow(p, nowMillis, tag) { vm.openProgrammeDetail(p) }
+                        ProgrammeRow(p, nowMillis, tag, highlighted = index == epgIndex) { vm.openProgrammeDetail(p) }
                     }
                 }
             }
@@ -369,36 +372,22 @@ fun ProgrammeDetailScreen(vm: IptvViewModel) {
             Spacer(Modifier.height(24.dp))
             ProgrammeProgress(p.progressAt(nowMillis), Modifier.fillMaxWidth())
             Spacer(Modifier.height(32.dp))
-            // 详情页打开就让第一个按钮拿焦点，不然键全没反应。
-            val detailFocusRequester = remember { FocusRequester() }
-            LaunchedEffect(Unit) {
-                repeat(10) {
-                    delay(100)
-                    if (detailFocusRequester.requestFocus()) return@LaunchedEffect
+            // 详情按钮：状态下标导航（2026-12-08），动作注册到 ViewModel，Activity 按下标调。
+            val detailButtonIndex by vm.detailButtonIndex.collectAsState()
+            val buttons = buildList {
+                if (canReplay) add("▶  从头回看" to { vm.replay(p) })
+                if (p.startMillis > nowMillis) {
+                    if (reserved) add("✓  已预约（点一下取消）" to { vm.cancelReservation(p) })
+                    else add("预约提醒" to { vm.addReservation(p) })
                 }
+                add("☆  收藏本频道" to { channel?.let { vm.toggleFavorite(it) } })
+            }
+            LaunchedEffect(buttons.map { it.first }) {
+                vm.setDetailRows(buttons.map { (_, action) -> IptvViewModel.PanelRowAction(onActivate = action) })
             }
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                if (canReplay) {
-                    DetailButton("▶  从头回看", detailFocusRequester) { vm.replay(p) }
-                }
-                if (p.startMillis > nowMillis) {
-                    if (reserved) {
-                        DetailButton(
-                            "✓  已预约（点一下取消）",
-                            if (!canReplay) detailFocusRequester else null,
-                        ) { vm.cancelReservation(p) }
-                    } else {
-                        DetailButton(
-                            "预约提醒",
-                            if (!canReplay) detailFocusRequester else null,
-                        ) { vm.addReservation(p) }
-                    }
-                }
-                DetailButton(
-                    "☆  收藏本频道",
-                    if (!canReplay && p.startMillis <= nowMillis) detailFocusRequester else null,
-                ) {
-                    channel?.let { vm.toggleFavorite(it) }
+                buttons.forEachIndexed { index, (label, action) ->
+                    DetailButton(label, highlighted = index == detailButtonIndex) { action() }
                 }
             }
             if (!canReplay && p.endMillis <= nowMillis) {
@@ -418,27 +407,23 @@ fun ProgrammeDetailScreen(vm: IptvViewModel) {
 @Composable
 private fun DetailButton(
     label: String,
-    focusRequester: FocusRequester? = null,
+    highlighted: Boolean,
     onClick: () -> Unit,
 ) {
-    var focused by remember { mutableStateOf(false) }
-    val mod = Modifier
-        .focusable()
-        .onFocusChanged { focused = it.isFocused }
-        .clickable { onClick() }
-        .dSlashFocus(focused)
-        .background(
-            if (focused) IptvColors.Cyan.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.12f),
-            RoundedCornerShape(14.dp),
-        )
-        .padding(horizontal = 22.dp, vertical = 12.dp)
-    val mod2 = if (focusRequester != null) mod.focusRequester(focusRequester) else mod
+    // 状态下标高亮（2026-12-08）：不再靠 Compose 焦点，按下标画；遥控左右选按钮、OK 执行由 Activity 办。
     Box(
-        mod2,
+        Modifier
+            .clickable { onClick() }
+            .dSlashFocus(highlighted)
+            .background(
+                if (highlighted) IptvColors.Cyan.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.12f),
+                RoundedCornerShape(14.dp),
+            )
+            .padding(horizontal = 22.dp, vertical = 12.dp),
     ) {
         Text(
             text = label,
-            color = if (focused) Color(6, 12, 18) else Color.White,
+            color = if (highlighted) Color(6, 12, 18) else Color.White,
             fontSize = 19.sp,
         )
     }

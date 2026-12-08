@@ -4,7 +4,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
@@ -21,23 +20,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import kotlinx.coroutines.delay
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -82,13 +70,26 @@ fun HomeScreen(vm: IptvViewModel) {
     val channels = remember(selectedGroup, allChannels, favorites) {
         vm.channelsInGroup(selectedGroup)
     }
+    // 状态下标导航（2026-12-08）：焦点列 + 各自下标全在 ViewModel 里，按键由 Activity
+    // 按下标直接办，不再靠 Compose 焦点。打开菜单就滚到指到的台。
+    val menuColumn by vm.menuColumn.collectAsState()
+    val menuChannelIndex by vm.menuChannelIndex.collectAsState()
+    val menuCategoryIndex by vm.menuCategoryIndex.collectAsState()
 
     // 频道列表状态：菜单打开时滚到当前台，让当前台那一行露出来、拿到焦点。
     // 不滚的话当前台在下面没画出来，没人拿焦点，上下左右全没反应。
     val channelListState = rememberLazyListState()
+    val categoryListState = rememberLazyListState()
     LaunchedEffect(selectedGroup, current?.id) {
         val idx = channels.indexOfFirst { it.id == current?.id }.coerceAtLeast(0)
         channelListState.scrollToItem(idx)
+    }
+    // 指到的行滚进视野（上下选台/选分组时跟随）。
+    LaunchedEffect(menuChannelIndex) {
+        channelListState.scrollToItem(menuChannelIndex)
+    }
+    LaunchedEffect(menuCategoryIndex) {
+        categoryListState.scrollToItem(menuCategoryIndex)
     }
 
     // 切分组时，顺手把前 12 个台的节目单取回来（有缓存就不重复请求）
@@ -119,13 +120,17 @@ fun HomeScreen(vm: IptvViewModel) {
                 // ---- 左侧分类（开始的宽度）----
                 Column(Modifier.width(230.dp)) {
                     LazyColumn(
+                        state = categoryListState,
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        items(groups, key = { it }) { group ->
+                        items(groups.size, key = { groups[it] }) { index ->
+                            val group = groups[index]
                             CategoryRow(
                                 name = group,
                                 selected = group == selectedGroup,
+                                // 状态下标高亮：焦点在分类列、且下标指到这一行才画 D 斜杠框。
+                                highlighted = menuColumn == IptvViewModel.MenuColumn.CATEGORY && index == menuCategoryIndex,
                                 count = if (group == "我的收藏") favorites.size
                                 else vm.channelsInGroup(group).size,
                                 showChannelNumbers = showChannelNumbers,
@@ -150,12 +155,15 @@ fun HomeScreen(vm: IptvViewModel) {
                             state = channelListState,
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            items(channels, key = { it.id }) { channel ->
+                            items(channels.size, key = { channels[it].id }) { index ->
+                                val channel = channels[index]
                                 ChannelRow(
                                     channel = channel,
                                     logo = vm.logoFor(channel),
                                     isCurrent = channel.id == current?.id,
                                     isFavorite = channel.id in favorites,
+                                    // 状态下标高亮：焦点在频道列、且下标指到这一行才画 D 斜杠框。
+                                    highlighted = menuColumn == IptvViewModel.MenuColumn.CHANNEL && index == menuChannelIndex,
                                     showLogo = showLogo,
                                     nowTitle = epgMap[channel.id]
                                         ?.firstOrNull { nowMillis in it.startMillis until it.endMillis }
@@ -206,22 +214,18 @@ private fun HintText(text: String) {
 private fun CategoryRow(
     name: String,
     selected: Boolean,
+    highlighted: Boolean,
     count: Int,
     showChannelNumbers: Boolean,
     onSelect: () -> Unit,
 ) {
-    var focused by remember { mutableStateOf(false) }
-    val isActive = selected || focused
+    // 状态下标高亮（2026-12-08）：不再靠 Compose 焦点，D 斜杠框按下标画；
+    // 点按（触摸）照常用，遥控上下左右/OK 由 Activity 按下标办。
     Box(
         Modifier
             .fillMaxWidth()
-            .focusable()
-            .onFocusChanged {
-                focused = it.isFocused
-                if (it.isFocused) onSelect()
-            }
             .clickable { onSelect() }
-            .dSlashFocus(focused)
+            .dSlashFocus(highlighted)
             .background(
                 if (selected) Color.White.copy(alpha = 0.20f)
                 else Color.White.copy(alpha = 0.07f),
@@ -251,6 +255,7 @@ private fun ChannelRow(
     logo: String?,
     isCurrent: Boolean,
     isFavorite: Boolean,
+    highlighted: Boolean,
     showLogo: Boolean,
     nowTitle: String?,
     progress: Float,
@@ -259,9 +264,8 @@ private fun ChannelRow(
     onToggleFavorite: () -> Unit,
     onOpenProgramme: () -> Unit,
 ) {
-    var focused by remember { mutableStateOf(false) }
-    var downAt by remember { mutableStateOf(0L) }
-    val focusRequester = remember { FocusRequester() }
+    // 状态下标高亮（2026-12-08）：不再靠 Compose 焦点，D 斜杠框按下标画；
+    // 遥控上下左右/OK/长按收藏由 Activity 按下标办。点按（触摸）照常用。
     // 按下即连：用 clickable 自带的 InteractionSource 拿按下事件，和点击、遥控 OK 共用一套，
     // 不会和 clickable 抢手势；按下就开始加载，松手时 onSelect 只关菜单（重复加载会被拦下）。
     val interactionSource = remember { MutableInteractionSource() }
@@ -272,57 +276,18 @@ private fun ChannelRow(
             }
         }
     }
-    LaunchedEffect(isCurrent) {
-        if (isCurrent) {
-            // 重试拿焦点：列表滚动和行布局有先后，单次请求常因行还没画好而失败。
-            // 每 100ms 试一次，最多 1 秒，拿到就停；拿不到菜单里键全没反应。
-            repeat(10) {
-                delay(100)
-                if (focusRequester.requestFocus()) return@LaunchedEffect
-            }
-        }
-    }
     Box(
         Modifier
             .fillMaxWidth()
-            .focusable()
-            .focusRequester(focusRequester)
-            .onFocusChanged { focused = it.isFocused }
-            .onPreviewKeyEvent { event ->
-                when {
-                    event.key == Key.DirectionCenter && event.type == KeyEventType.KeyDown -> {
-                        downAt = System.currentTimeMillis()
-                        false
-                    }
-                    event.key == Key.DirectionCenter && event.type == KeyEventType.KeyUp -> {
-                        // 只有这行自己见过按下（downAt != 0）才算长按。
-                        // OK 开菜单那一下，按下被 Activity 截走了，这行没见过，抬起时 downAt 还是 0，
-                        // 不加这层判断会误当成长按把当前台收藏了。
-                        val held = downAt != 0L && System.currentTimeMillis() - downAt > 600
-                        downAt = 0L
-                        if (held) {
-                            onToggleFavorite()
-                            true
-                        } else {
-                            false // 短按：交给点击处理（播放）
-                        }
-                    }
-                    event.key == Key.DirectionRight && event.type == KeyEventType.KeyDown -> {
-                        onOpenProgramme()
-                        true
-                    }
-                    else -> false
-                }
-            }
-            // 触屏长按收藏：combinedClickable 的 onLongClick，手指长按就触发（以前只有遥控长按 OK 才行）。
-            // 遥控长按 OK 仍走上面 onPreviewKeyEvent，返回 true 消费掉，不会和这里重复触发。
+            // 触屏长按收藏：combinedClickable 的 onLongClick，手指长按就触发。
+            // 遥控长按 OK 由 Activity 的 dispatchKeyEvent 按下标办，不走这里。
             .combinedClickable(
                 interactionSource = interactionSource,
                 indication = null,
                 onLongClick = { onToggleFavorite() },
                 onClick = { onSelect() },
             )
-            .dSlashFocus(focused)
+            .dSlashFocus(highlighted)
             .background(
                 if (isCurrent) Color.White.copy(alpha = 0.16f) else Color.Transparent,
                 RoundedCornerShape(14.dp),
