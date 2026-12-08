@@ -274,9 +274,12 @@ private fun ChannelRow(
     }
     LaunchedEffect(isCurrent) {
         if (isCurrent) {
-            // 等一帧，让这一行先画好再拿焦点，不然没画好就要不到，菜单里键全没反应。
-            delay(100)
-            focusRequester.requestFocus()
+            // 重试拿焦点：列表滚动和行布局有先后，单次请求常因行还没画好而失败。
+            // 每 100ms 试一次，最多 1 秒，拿到就停；拿不到菜单里键全没反应。
+            repeat(10) {
+                delay(100)
+                if (focusRequester.requestFocus()) return@LaunchedEffect
+            }
         }
     }
     Box(

@@ -737,6 +737,11 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         _status.value = null
     }
 
+    /** 顶部毛玻璃提示条（3 秒自动消失）：比如“再按一次返回退出”。 */
+    fun showStatus(msg: String) {
+        _status.value = msg
+    }
+
     // ---------- 节目单 ----------
 
     fun openEpg(channel: Channel) {

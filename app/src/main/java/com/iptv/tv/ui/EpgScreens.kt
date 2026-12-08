@@ -125,8 +125,11 @@ private fun ProgrammeRow(
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(isNow) {
         if (isNow) {
-            delay(100)
-            focusRequester.requestFocus()
+            // 重试拿焦点：行布局有先后，单次请求常因行还没画好而失败。
+            repeat(10) {
+                delay(100)
+                if (focusRequester.requestFocus()) return@LaunchedEffect
+            }
         }
     }
     Box(
@@ -369,8 +372,10 @@ fun ProgrammeDetailScreen(vm: IptvViewModel) {
             // 详情页打开就让第一个按钮拿焦点，不然键全没反应。
             val detailFocusRequester = remember { FocusRequester() }
             LaunchedEffect(Unit) {
-                delay(100)
-                detailFocusRequester.requestFocus()
+                repeat(10) {
+                    delay(100)
+                    if (detailFocusRequester.requestFocus()) return@LaunchedEffect
+                }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 if (canReplay) {

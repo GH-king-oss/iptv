@@ -198,14 +198,15 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // 点画面随时调出信息条（手机上没有遥控器，信息条 5 秒就自动消失，不加这个控制条基本点不到）。
-            // 点一下出极简信息条，再点一下展开按钮排。
+            // 点画面：手机没有遥控器，点一下直接开主菜单（和电视 OK 键一样）。
+            // 电视遥控和手机触摸分开走：电视用 OK/方向键，手机用点屏。
             Box(
                 Modifier
                     .fillMaxSize()
                     .clickable {
-                        if (!vm.infoBarVisible.value) vm.showInfoBar()
-                        else if (!vm.controlsVisible.value) vm.showControls()
+                        if (vm.screen.value == Screen.PLAYER && !vm.menuOpen.value) {
+                            vm.openMenu()
+                        }
                     },
             ) {
                 // 视频层：引擎切换时整个 AndroidView 重建（全屏，不缩放）；
@@ -326,12 +327,51 @@ class MainActivity : ComponentActivity() {
 
     private var pendingJumpChannelId: String? = null
 
+    /** 全屏退出防误触：上一次按返回的时间戳，两次返回间隔 2 秒内才退出。 */
+    private var lastBackPressTime = 0L
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // 返回键：所有界面统一在这里处理，一次到位，不经过焦点系统。
+        // 只处理 ACTION_DOWN 首按（repeatCount==0），避免长按刷屏。
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 &&
+            event.keyCode == KeyEvent.KEYCODE_BACK
+        ) {
+            // 画质面板开着时，返回先关面板。
+            if (picturePanelOpen) {
+                picturePanelOpen = false
+                pictureComparing = false
+                return true
+            }
+            // 全屏根界面：必须要按两次返回才退出，防误操作。
+            // 第一次：信息栏/按钮排出来就先收起来；没出来就提示“再按一次返回退出”。
+            // 第二次（2 秒内）：退出 App。
+            if (vm.screen.value == Screen.PLAYER && !vm.menuOpen.value) {
+                if (vm.controlsVisible.value || vm.infoBarVisible.value) {
+                    vm.hideControls()
+                    vm.hideInfoBar()
+                    lastBackPressTime = System.currentTimeMillis()
+                    return true
+                }
+                val now = System.currentTimeMillis()
+                if (now - lastBackPressTime < 2000) {
+                    finish()
+                    return true
+                }
+                lastBackPressTime = now
+                vm.showStatus("再按一次返回退出")
+                return true
+            }
+            // 其它界面：按返回栈走，一次到位（节目单→全屏、详情→节目单、菜单→全屏、设置→菜单）。
+            if (vm.back()) return true
+            // back() 返回 false（理论上只有全屏根界面），兜底退出。
+            finish()
+            return true
+        }
         // 全屏按键拦截：dispatchKeyEvent 在焦点视图之前先拿到按键。
         // 只处理 ACTION_DOWN 首按（repeatCount==0），避免长按刷屏。
         // 全屏、菜单关着时，所有键都在这里按状态直接办，不经过焦点系统：
         // 按钮排没出时左键出信息栏；按钮排出来后，左右移按钮、OK 点按钮、
-        // 上下换台、返回先收信息栏。这样焦点落不上也不会死键。
+        // 上下换台。这样焦点落不上也不会死键。
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
             if (vm.screen.value == Screen.PLAYER && !vm.menuOpen.value) {
                 if (vm.controlsVisible.value) {
@@ -355,11 +395,6 @@ class MainActivity : ComponentActivity() {
                         }
                         KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
                             infoBarActions().getOrNull(vm.focusedButton.value)?.invoke()
-                            return true
-                        }
-                        KeyEvent.KEYCODE_BACK -> {
-                            vm.hideControls()
-                            vm.hideInfoBar()
                             return true
                         }
                         KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_INFO -> {
@@ -445,12 +480,18 @@ class MainActivity : ComponentActivity() {
                 true
             }
             KeyEvent.KEYCODE_BACK -> {
-                // 画质面板开着时返回先关面板；否则按原来的返回栈走（播放画面先回菜单）。
+                // 画质面板开着时返回先关面板；否则按返回栈走。
+                // 全屏根界面 back() 返回 false，这里直接退出（dispatchKeyEvent 已处理双击防误触，这里是兜底）。
                 if (picturePanelOpen) {
                     picturePanelOpen = false
                     pictureComparing = false
                     true
-                } else if (vm.back()) true else super.onKeyDown(keyCode, event)
+                } else if (vm.back()) {
+                    true
+                } else {
+                    finish()
+                    true
+                }
             }
             KeyEvent.KEYCODE_CHANNEL_UP -> {
                 vm.nextChannel()

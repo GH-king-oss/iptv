@@ -252,8 +252,11 @@ fun SettingsScreen(vm: IptvViewModel) {
     // 设置打开就让第一项拿焦点，不然键全没反应。
     val firstFocusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) {
-        delay(100)
-        firstFocusRequester.requestFocus()
+        // 重试拿焦点：布局有先后，单次请求常因还没画好而失败。
+        repeat(10) {
+            delay(100)
+            if (firstFocusRequester.requestFocus()) return@LaunchedEffect
+        }
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -520,8 +523,11 @@ fun SourcesScreen(vm: IptvViewModel) {
     // 源管理打开就让第一个页签拿焦点，不然键全没反应。
     val firstFocusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) {
-        delay(100)
-        firstFocusRequester.requestFocus()
+        // 重试拿焦点：布局有先后，单次请求常因还没画好而失败。
+        repeat(10) {
+            delay(100)
+            if (firstFocusRequester.requestFocus()) return@LaunchedEffect
+        }
     }
     val playlistPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
@@ -763,8 +769,11 @@ fun EpgSettingsScreen(vm: IptvViewModel) {
     // EPG 设置打开就让第一个开关拿焦点，不然键全没反应。
     val firstFocusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) {
-        delay(100)
-        firstFocusRequester.requestFocus()
+        // 重试拿焦点：布局有先后，单次请求常因还没画好而失败。
+        repeat(10) {
+            delay(100)
+            if (firstFocusRequester.requestFocus()) return@LaunchedEffect
+        }
     }
 
     Box(Modifier.fillMaxSize()) {
