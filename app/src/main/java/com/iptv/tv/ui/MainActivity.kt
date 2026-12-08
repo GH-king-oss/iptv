@@ -110,6 +110,7 @@ class MainActivity : ComponentActivity() {
             controller.autoReconnect = vm.autoReconnect.value
             controller.play(channel.urls.getOrNull(line) ?: channel.urls.first())
         }
+        vm.isEngineBusy = { controller.isSwitching() }
         vm.onEngineChange = { engine ->
             val accepted = controller.switchEngine(
                 if (engine == Engine.MEDIA3) PlayerController.EngineKind.MEDIA3

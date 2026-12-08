@@ -92,6 +92,8 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     /** Activity 注入：真的去播（channel, 线路下标）。 */
     var onPlayRequest: ((Channel, Int) -> Unit)? = null
     var onEngineChange: ((Engine) -> Boolean)? = null
+    /** Activity 注入：控制器现在是不是正在切引擎 / 刚建好还没出画面。 */
+    var isEngineBusy: (() -> Boolean)? = null
     var onAspectChange: ((AspectMode) -> Unit)? = null
 
     private val _channels = MutableStateFlow<List<Channel>>(emptyList())
@@ -1363,7 +1365,10 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setEngine(engine: Engine, manual: Boolean = true) {
         // 切引擎 guard：正在切就先拦住，提示等一下，状态不改，免得和控制器对不上。
-        if (engineSwitching) {
+        // 控制器那边也在建引擎（刚进 App、mpv 还没出画面）时 ViewModel 自己不知道，
+        // 得先问控制器一句，忙就直接回，半点状态都别动，不然先改成 Media3 又改回
+        // mpv，界面来回翻一下就闪退。#246 就是这么崩的。
+        if (engineSwitching || isEngineBusy?.invoke() == true) {
             showStatus("正在切换，请稍等")
             return
         }

@@ -169,6 +169,10 @@ class PlayerController(
 
     /** 切引擎：正在切换初始化时新的切引擎请求直接拒绝（返回 false），等这次切完再说，
      * 否则在 mpv 还没搭好时又切一次，native 层容易闪退。接受返回 true。 */
+    /** 当前是不是正在切引擎 / 刚建好引擎还没出画面。MainActivity 在点切引擎前先问一句，
+     * 忙就只提示、不进 ViewModel，免得 ViewModel 先改了状态又改回去、界面来回翻。 */
+    fun isSwitching(): Boolean = engineSwitching
+
     fun switchEngine(kind: EngineKind): Boolean {
         if (engineSwitching) return false
         if (kind == currentKind && engine != null) return false
