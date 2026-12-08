@@ -91,9 +91,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Activity 注入：真的去播（channel, 线路下标）。 */
     var onPlayRequest: ((Channel, Int) -> Unit)? = null
-    var onEngineChange: ((Engine) -> Boolean)? = null
-    /** Activity 注入：控制器现在是不是正在切引擎 / 刚建好还没出画面。 */
-    var isEngineBusy: (() -> Boolean)? = null
+    var onEngineChange: ((Engine) -> Unit)? = null
     var onAspectChange: ((AspectMode) -> Unit)? = null
 
     private val _channels = MutableStateFlow<List<Channel>>(emptyList())
@@ -1365,10 +1363,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setEngine(engine: Engine, manual: Boolean = true) {
         // 切引擎 guard：正在切就先拦住，提示等一下，状态不改，免得和控制器对不上。
-        // 控制器那边也在建引擎（刚进 App、mpv 还没出画面）时 ViewModel 自己不知道，
-        // 得先问控制器一句，忙就直接回，半点状态都别动，不然先改成 Media3 又改回
-        // mpv，界面来回翻一下就闪退。#246 就是这么崩的。
-        if (engineSwitching || isEngineBusy?.invoke() == true) {
+        if (engineSwitching) {
             showStatus("正在切换，请稍等")
             return
         }
@@ -1391,18 +1386,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         errorLineStart = -1
         _engine.value = engine
         clampFocusedButton()
-        // 控制器可能拦住（正在切 / 刚建好还没出画面）：拦住了就把状态改回去，
-        // 不然 ViewModel 显示 Media3、控制器还在 mpv，对不上。标记和存的引擎也改回去。
-        val accepted = onEngineChange?.invoke(engine) ?: true
-        if (!accepted) {
-            engineSwitching = false
-            engineSwitchJob?.cancel()
-            engineSwitchJob = null
-            val prev = if (engine == Engine.MEDIA3) Engine.MPV else Engine.MEDIA3
-            _engine.value = prev
-            viewModelScope.launch { store.setEngine(prev) }
-            setMpvCrashMarker(prev == Engine.MPV)
-        }
+        onEngineChange?.invoke(engine)
     }
 
     fun setAspect(aspect: AspectMode) {
