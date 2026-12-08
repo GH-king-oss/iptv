@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.tv.material3.Text
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -699,11 +700,11 @@ fun SourcesScreen(vm: IptvViewModel) {
                 }
             } else {
                 LazyColumn(
-                    state = listState,
                     Modifier
                         .fillMaxWidth()
                         .weight(1f)
                         .padding(horizontal = 48.dp),
+                    state = listState,
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     items(list.size, key = { list[it].id }) { index ->
@@ -922,11 +923,11 @@ fun EpgSettingsScreen(vm: IptvViewModel) {
                 Text(text = fmtClock(nowMillis), color = Color.White, fontSize = 26.sp)
             }
             LazyColumn(
-                state = listState,
                 Modifier
                     .fillMaxWidth()
                     .weight(1f)
                     .padding(horizontal = 48.dp),
+                state = listState,
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 item {
