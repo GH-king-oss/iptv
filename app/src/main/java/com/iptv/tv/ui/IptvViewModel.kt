@@ -1331,10 +1331,11 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
             showStatus("正在切换，请稍等")
             return
         }
-        // 手动切回 mpv：连败清零，也不是“从 mpv 回退过来”的状态了，再按 3 次逻辑重算。
-        if (manual && engine == Engine.MPV) {
-            mpvFailStreak = 0
+        // 手动切引擎：不管切到哪边，“从 mpv 回退过来”的标记都清掉——人自己选的，
+        // 下次换台别再自动切回 mpv。手动切回 mpv 时连败也清零，再按 3 次逻辑重算。
+        if (manual) {
             fellBackFromMpv = false
+            if (engine == Engine.MPV) mpvFailStreak = 0
         }
         engineSwitching = true
         engineSwitchJob?.cancel()

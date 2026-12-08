@@ -88,8 +88,26 @@ fun HomeScreen(vm: IptvViewModel) {
     LaunchedEffect(menuChannelIndex) {
         channelListState.scrollToItem(menuChannelIndex)
     }
+    // 分组列：只在选中的分组看不见时才滚，而且只滚到刚好露出来。
+    // 之前 scrollToItem 是把选中的行直接顶到最上面，选央视频道就把上面的
+    // 我的收藏、湖南频道、卫视全顶出去了。频道大窗口那列顶到最上面是实用的，
+    // 分组这列不用顶，平时上面的分组还留着。
     LaunchedEffect(menuCategoryIndex) {
-        categoryListState.scrollToItem(menuCategoryIndex)
+        val visible = categoryListState.layoutInfo.visibleItemsInfo
+        if (visible.isEmpty()) {
+            categoryListState.scrollToItem(menuCategoryIndex)
+            return@LaunchedEffect
+        }
+        val first = visible.first().index
+        val last = visible.last().index
+        if (menuCategoryIndex < first) {
+            // 选中的分组在上面看不见了，滚到它刚好露出来（顶到最上面）。
+            categoryListState.scrollToItem(menuCategoryIndex)
+        } else if (menuCategoryIndex > last) {
+            // 选中的分组在下面看不见了，只滚到它刚好露出来（放到最下面），上面的分组还留着。
+            categoryListState.scrollToItem((menuCategoryIndex - visible.size + 1).coerceAtLeast(0))
+        }
+        // 在视野里就不动，上面的分组留着。
     }
 
     // 切分组时，顺手把前 12 个台的节目单取回来（有缓存就不重复请求）

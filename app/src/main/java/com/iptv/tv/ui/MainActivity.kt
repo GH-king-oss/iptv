@@ -833,6 +833,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStop() {
+        // 退到后台也清 mpv 崩溃标记：Home、切别的 App、锁屏、返回退出都算正常退出，
+        // 人已经离开播放界面了，之后进程被系统杀掉不是 mpv 崩了，下次进来不该说“异常退出”。
+        // 真在前台播的时候崩，onStop 没机会跑，标记还在，下次照样回退到 Media3。
+        vm.onCleanExit()
+        super.onStop()
+    }
+
     override fun onDestroy() {
         // 正常退出才清 mpv 崩溃标记（isFinishing 区分“真退出”和“转屏重建”）。
         // 崩了不会走这里，标记留着，下次启动就知道回退到 Media3。
