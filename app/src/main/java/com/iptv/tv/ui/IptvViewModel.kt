@@ -73,6 +73,19 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     private fun setMpvCrashMarker(active: Boolean) =
         runCatching { crashPrefs.edit().putBoolean("mpv_active", active).commit() }
 
+    /**
+     * 启动崩溃计数（跟 mpv 标记分开，专防“启动就崩、连 App 都进不来”）：
+     * 每次启动先 +1（同步写）；起稳了（播出来，或退到后台正常退出）就清零。
+     * 连着 2 次启动都没起稳就死了，下次进来不管存的是什么引擎、标记什么样，
+     * 直接强制 Media3，保证一定能进 App。mpv 启动崩是拦不住的（native 崩没法 catch），
+     * 只能靠这个次数兜底，不然标记清了、引擎还是 mpv，就死循环了。
+     */
+    private fun getLaunchCrashCount(): Int =
+        runCatching { crashPrefs.getInt("launch_crash_count", 0) }.getOrDefault(0)
+    private fun setLaunchCrashCount(n: Int) =
+        runCatching { crashPrefs.edit().putInt("launch_crash_count", n).commit() }
+    fun resetLaunchCrashCount() = setLaunchCrashCount(0)
+
     /** 正常退出时调：mpv 没崩，把标记清掉，下次启动照常用 mpv。 */
     fun onCleanExit() = setMpvCrashMarker(false)
 
@@ -321,11 +334,32 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         rebuildAssetLogoMap()
         // 崩溃标记只在启动第一次读到引擎时检查；之后用户主动切 mpv 是正常操作，
         // 不能再触发回退——不然一点“切 mpv”就被当成“上次崩了”弹回去，永远切不过去。
+        // 启动崩溃计数：这次启动先 +1（同步写，启动就崩也留得住）；连着 2 次没起稳
+        // 就死了，下次不管存的什么引擎、标记什么样，直接强制 Media3，保证一定能进。
+        val launchCrashes = getLaunchCrashCount()
+        val forceMedia3OnLaunch = launchCrashes >= 2
+        if (forceMedia3OnLaunch) {
+            setLaunchCrashCount(0)
+        } else {
+            setLaunchCrashCount(launchCrashes + 1)
+        }
+        // 起稳了就清零：5 秒后还没死，说明启动过去了（黑屏闪退都不到 1 秒）。
+        // 正常退到后台、播出来，也都清零（见 onStop 和 onLinePlaying）。
+        viewModelScope.launch {
+            kotlinx.coroutines.delay(5_000)
+            resetLaunchCrashCount()
+        }
         var firstEngineLoad = true
         viewModelScope.launch {
             store.engine.collect { saved ->
                 if (firstEngineLoad) {
                     firstEngineLoad = false
+                    // 连着 2 次启动失败：强制回 Media3，别管存的什么引擎。
+                    if (forceMedia3OnLaunch) {
+                        fallbackEngineToMedia3()
+                        _status.value = "连续启动失败，已切回 Media3"
+                        return@collect
+                    }
                     // 上次在 mpv 上崩过：强制回 Media3，别让 App 启动就撞墙。
                     // 不走 setEngine（它有切引擎 guard，拦住了回退就悄悄失败，
                     // 标记不清、引擎还是 mpv，启动再撞一次），直接写回、清标记、切引擎。
@@ -656,6 +690,8 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         errorLineStart = -1
         errorEngineSwitchDone = false
         clearEngineSwitching()
+        // 播出来了：启动算起稳了，启动崩溃计数清零。
+        resetLaunchCrashCount()
         // mpv 播出来了：连败清零，也不是“从 mpv 回退过来”的状态了。
         if (_engine.value == Engine.MPV) {
             mpvFailStreak = 0
