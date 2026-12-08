@@ -327,9 +327,10 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
                 if (firstEngineLoad) {
                     firstEngineLoad = false
                     // 上次在 mpv 上崩过：强制回 Media3，别让 App 启动就撞墙。
-                    // setEngine 会清标记、写回 DataStore、通知 Activity 切引擎。
+                    // 不走 setEngine（它有切引擎 guard，拦住了回退就悄悄失败，
+                    // 标记不清、引擎还是 mpv，启动再撞一次），直接写回、清标记、切引擎。
                     if (saved == Engine.MPV && isMpvCrashMarkerSet()) {
-                        setEngine(Engine.MEDIA3)
+                        fallbackEngineToMedia3()
                         _status.value = "mpv 异常退出，已切回 Media3"
                         return@collect
                     }
@@ -1286,6 +1287,18 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // ---------- 设置 ----------
+
+    /** 启动回退专用：上次 mpv 没正常退出，强制回 Media3。
+     *  不走 setEngine 的切引擎 guard（guard 是防看电视时连点切引擎的，
+     *  启动回退不能被它拦住），也不置 engineSwitching，免得启动后 15 秒内切不了引擎。 */
+    private fun fallbackEngineToMedia3() {
+        viewModelScope.launch { store.setEngine(Engine.MEDIA3) }
+        setMpvCrashMarker(false)
+        errorLineStart = -1
+        _engine.value = Engine.MEDIA3
+        clampFocusedButton()
+        onEngineChange?.invoke(Engine.MEDIA3)
+    }
 
     fun setEngine(engine: Engine) {
         // 切引擎 guard：正在切就先拦住，提示等一下，状态不改，免得和控制器对不上。
