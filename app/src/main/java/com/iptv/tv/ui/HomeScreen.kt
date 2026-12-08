@@ -200,7 +200,7 @@ fun HomeScreen(vm: IptvViewModel) {
             HintText("OK 播放")
             HintText("长按 OK 收藏")
             HintText("→ 节目单")
-            HintText("菜单键 退出")
+            HintText("返回键 退出")
         }
     }
 }
