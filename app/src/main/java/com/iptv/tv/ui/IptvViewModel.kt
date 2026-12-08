@@ -653,8 +653,11 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
 
     fun toggleFavorite(channel: Channel) {
         viewModelScope.launch {
+            // 先记下改之前的状态：_favorites 跟着 DataStore 走，改完马上就变成新状态，
+            // 再读就反了，所以提示要按改之前的状态显示。
+            val wasFavorite = channel.id in _favorites.value
             store.toggleFavorite(channel.id)
-            _status.value = if (channel.id in _favorites.value) "已取消收藏 ${channel.name}" else "已收藏 ${channel.name}"
+            _status.value = if (wasFavorite) "已取消收藏 ${channel.name}" else "已收藏 ${channel.name}"
         }
     }
 
