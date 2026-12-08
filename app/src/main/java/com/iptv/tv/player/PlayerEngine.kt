@@ -111,7 +111,7 @@ class PlayerController(
     val viewEpoch: StateFlow<Int> = _viewEpoch.asStateFlow()
     /** 切走后待销毁的旧 mpv 实例：先让新引擎播稳了再销毁，别在正播着的时候拆它。
      * 切回来还没销毁就直接复用它，不用重建。 */
-    private var pendingDestroyMpv: MpvEngine? = null
+    private var pendingDestroyMpv: PlayerEngine? = null
 
     private val _state = MutableStateFlow(PlayerState.IDLE)
     val state: StateFlow<PlayerState> = _state.asStateFlow()
