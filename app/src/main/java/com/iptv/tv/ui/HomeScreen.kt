@@ -227,7 +227,10 @@ private fun CategoryRow(
             .clickable { onSelect() }
             .dSlashFocus(highlighted)
             .background(
-                if (selected) Color.White.copy(alpha = 0.20f)
+                // 选中（焦点）时只留高亮那层白 8%，不叠底色，不然太亮；
+                // 不选中时照常：当前分组白 20%，别的分组白 7%。
+                if (highlighted) Color.Transparent
+                else if (selected) Color.White.copy(alpha = 0.20f)
                 else Color.White.copy(alpha = 0.07f),
                 RoundedCornerShape(14.dp),
             )
@@ -289,7 +292,10 @@ private fun ChannelRow(
             )
             .dSlashFocus(highlighted)
             .background(
-                if (isCurrent) Color.White.copy(alpha = 0.16f) else Color.Transparent,
+                // 选中（焦点）时只留高亮那层白 8%，不叠底色，不然太亮；
+                // 不选中时照常：正在播的台白 16%，别的台透明。
+                if (highlighted) Color.Transparent
+                else if (isCurrent) Color.White.copy(alpha = 0.16f) else Color.Transparent,
                 RoundedCornerShape(14.dp),
             )
             .padding(horizontal = 14.dp, vertical = 10.dp),
