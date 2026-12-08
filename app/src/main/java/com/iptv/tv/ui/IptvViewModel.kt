@@ -562,7 +562,15 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
 
     // 换台默认弹信息栏：启动那次是 showInfo=false（全屏干净），换台要显示台名/节目
     // （2026-12-07 用户纠正：#218 改成默认 false 是错的，换台也要显示信息栏）。
-    fun switchChannel(channel: Channel, line: Int = 0, showInfo: Boolean = true) {
+    fun switchChannel(channel: Channel, line: Int = 0, showInfo: Boolean = true, autoReturnEngine: Boolean = true) {
+        // 手动换台时切回 mpv：之前 mpv 播不了回退到 Media3 了，换个台就试回 mpv；
+        // mpv 连着 3 次播不出来就不自动切了，留在 Media3，等用户手动点“切 mpv”。
+        // 出错自动换线路（tryNextLineOnError）不走这里，免得错误处理里又切引擎。
+        // 正在切引擎就不重复切，免得 guard 拦住还把“回退过”的标记清掉了。
+        if (autoReturnEngine && _engine.value == Engine.MEDIA3 && fellBackFromMpv && mpvFailStreak < 3 && !engineSwitching) {
+            fellBackFromMpv = false
+            setEngine(Engine.MPV, manual = false)
+        }
         val prev = _current.value
         if (prev != null && prev.id != channel.id) previousChannel = prev
         _current.value = channel
@@ -614,6 +622,11 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     private var errorLineStart = -1
     /** 本轮出错里已经因为播不了换过一次引擎了（Media3↔mpv 只换一次，免得来回跳）。 */
     private var errorEngineSwitchDone = false
+    /** mpv 连着播不出来的次数：回退到 Media3 一次就 +1，播出来或手动切回 mpv 就清零。
+     *  到 3 次就不再自动切回 mpv（留在 Media3），直到用户手动点“切 mpv”，再按这个逻辑重算。 */
+    private var mpvFailStreak = 0
+    /** 现在是 Media3，是因为 mpv 播不了回退过来的。手动换台时要不要切回 mpv 就看它。 */
+    private var fellBackFromMpv = false
     /** 切引擎 guard（2026-12-08）：正在切引擎时再点切引擎不执行，免得状态和控制器对不上。
      * 出画面（onLinePlaying）或报错（tryNextLineOnError）时清掉；15 秒超时也清掉，
      * 防止出画面信号一直没来就卡住切不了。 */
@@ -634,7 +647,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
             errorLineStart = -1
             return false
         }
-        switchChannel(ch, next)
+        switchChannel(ch, next, autoReturnEngine = false)
         return true
     }
 
@@ -643,6 +656,11 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         errorLineStart = -1
         errorEngineSwitchDone = false
         clearEngineSwitching()
+        // mpv 播出来了：连败清零，也不是“从 mpv 回退过来”的状态了。
+        if (_engine.value == Engine.MPV) {
+            mpvFailStreak = 0
+            fellBackFromMpv = false
+        }
     }
 
     /**
@@ -653,7 +671,14 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         if (errorEngineSwitchDone) return false
         errorEngineSwitchDone = true
         val target = if (_engine.value == Engine.MEDIA3) Engine.MPV else Engine.MEDIA3
-        setEngine(target)
+        // mpv 播不了回退到 Media3：记下来（手动换台要切回 mpv 就看它），连败 +1。
+        if (_engine.value == Engine.MPV) {
+            fellBackFromMpv = true
+            mpvFailStreak++
+        } else {
+            fellBackFromMpv = false
+        }
+        setEngine(target, manual = false)
         return true
     }
 
@@ -1300,11 +1325,16 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         onEngineChange?.invoke(Engine.MEDIA3)
     }
 
-    fun setEngine(engine: Engine) {
+    fun setEngine(engine: Engine, manual: Boolean = true) {
         // 切引擎 guard：正在切就先拦住，提示等一下，状态不改，免得和控制器对不上。
         if (engineSwitching) {
             showStatus("正在切换，请稍等")
             return
+        }
+        // 手动切回 mpv：连败清零，也不是“从 mpv 回退过来”的状态了，再按 3 次逻辑重算。
+        if (manual && engine == Engine.MPV) {
+            mpvFailStreak = 0
+            fellBackFromMpv = false
         }
         engineSwitching = true
         engineSwitchJob?.cancel()
