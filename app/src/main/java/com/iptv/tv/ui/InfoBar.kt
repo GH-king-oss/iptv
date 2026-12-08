@@ -111,9 +111,9 @@ private fun ControlButton(
 ) {
     // 高亮由 MainActivity 记的按钮下标驱动，不靠 Compose 焦点：
     // 焦点落不上也不会丢高亮，遥控左右键一定能移、OK 一定能点。
+    // 只用底色深浅区分高亮，不画平行四边形焦点框（信息栏里不要那个框）。
     val mod = Modifier
         .clickable { onClick() }
-        .dSlashFocus(isHighlighted)
         .background(
             if (isHighlighted) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.10f),
             RoundedCornerShape(12.dp),
@@ -152,7 +152,6 @@ private fun PictureControlButton(
     Row(
         Modifier
             .clickable { onClick() }
-            .dSlashFocus(isHighlighted)
             .background(
                 if (isHighlighted) IptvColors.Cyan.copy(alpha = 0.38f) else IptvColors.Cyan.copy(alpha = 0.28f),
                 RoundedCornerShape(12.dp),

@@ -251,8 +251,11 @@ class Media3Engine(context: Context) : PlayerEngine {
                 }
             }
         }
-        val measuredKbps = bandwidthMeter.bitrateEstimate.takeIf { it > 0 }?.div(1000)
-        val bitrate = measuredKbps ?: declaredBitrate.takeIf { it > 0 }?.div(1000)?.toLong()
+        // 码率显示：优先用流里声明的码率（视频本身的编码码率）。
+        // bandwidthMeter.bitrateEstimate 是下载速度，刚开播猛冲缓冲时会虚高几十 Mbps，
+        // 不是真实码率，只能在拿不到声明码率时兜底。
+        val bitrate = declaredBitrate.takeIf { it > 0 }?.div(1000)?.toLong()
+            ?: bandwidthMeter.bitrateEstimate.takeIf { it > 0 }?.div(1000)
         if (width <= 0 && height <= 0 && channels == 0 && bitrate == null) return null
         return StreamInfo(
             quality = StreamInfo.qualityFor(width, height),
