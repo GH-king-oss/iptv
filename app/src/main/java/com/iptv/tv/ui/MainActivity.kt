@@ -176,13 +176,13 @@ class MainActivity : ComponentActivity() {
 
             // 播出来了：清空“试线路”的起点。
             // 播不了：先自动试下一条线路（同引擎）；所有线路都试过，
-            // Media3 再换 mpv 试一圈；mpv 也全试过就停在错误提示，不来回切换。
+            // 再换引擎试一圈（Media3↔mpv 本轮只换一次）；两个引擎都试过就停在错误提示，不来回切换。
             LaunchedEffect(playerState) {
                 when (playerState) {
                     com.iptv.tv.player.PlayerState.PLAYING -> vm.onLinePlaying()
                     com.iptv.tv.player.PlayerState.ERROR -> {
-                        if (!vm.tryNextLineOnError() && vm.engine.value == Engine.MEDIA3) {
-                            vm.setEngine(Engine.MPV)
+                        if (!vm.tryNextLineOnError()) {
+                            vm.tryFallbackEngineOnError()
                         }
                     }
                     else -> {}

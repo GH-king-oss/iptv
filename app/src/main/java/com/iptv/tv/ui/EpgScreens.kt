@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.awaitFrame
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -24,6 +25,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -118,10 +121,19 @@ private fun ProgrammeRow(
     var focused by remember { mutableStateOf(false) }
     val isNow = nowMillis in programme.startMillis until programme.endMillis
     val progress = programme.progressAt(nowMillis)
+    // 正在播的那一条，打开就拿焦点，不然节目单里键全没反应。
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(isNow) {
+        if (isNow) {
+            awaitFrame()
+            focusRequester.requestFocus()
+        }
+    }
     Box(
         Modifier
             .fillMaxWidth()
             .focusable()
+            .focusRequester(focusRequester)
             .onFocusChanged { focused = it.isFocused }
             .clickable { onClick() }
             .dSlashFocus(focused)
@@ -354,18 +366,33 @@ fun ProgrammeDetailScreen(vm: IptvViewModel) {
             Spacer(Modifier.height(24.dp))
             ProgrammeProgress(p.progressAt(nowMillis), Modifier.fillMaxWidth())
             Spacer(Modifier.height(32.dp))
+            // 详情页打开就让第一个按钮拿焦点，不然键全没反应。
+            val detailFocusRequester = remember { FocusRequester() }
+            LaunchedEffect(Unit) {
+                awaitFrame()
+                detailFocusRequester.requestFocus()
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 if (canReplay) {
-                    DetailButton("▶  从头回看") { vm.replay(p) }
+                    DetailButton("▶  从头回看", detailFocusRequester) { vm.replay(p) }
                 }
                 if (p.startMillis > nowMillis) {
                     if (reserved) {
-                        DetailButton("✓  已预约（点一下取消）") { vm.cancelReservation(p) }
+                        DetailButton(
+                            "✓  已预约（点一下取消）",
+                            if (!canReplay) detailFocusRequester else null,
+                        ) { vm.cancelReservation(p) }
                     } else {
-                        DetailButton("预约提醒") { vm.addReservation(p) }
+                        DetailButton(
+                            "预约提醒",
+                            if (!canReplay) detailFocusRequester else null,
+                        ) { vm.addReservation(p) }
                     }
                 }
-                DetailButton("☆  收藏本频道") {
+                DetailButton(
+                    "☆  收藏本频道",
+                    if (!canReplay && p.startMillis <= nowMillis) detailFocusRequester else null,
+                ) {
                     channel?.let { vm.toggleFavorite(it) }
                 }
             }
@@ -384,19 +411,25 @@ fun ProgrammeDetailScreen(vm: IptvViewModel) {
 }
 
 @Composable
-private fun DetailButton(label: String, onClick: () -> Unit) {
+private fun DetailButton(
+    label: String,
+    focusRequester: FocusRequester? = null,
+    onClick: () -> Unit,
+) {
     var focused by remember { mutableStateOf(false) }
+    val mod = Modifier
+        .focusable()
+        .onFocusChanged { focused = it.isFocused }
+        .clickable { onClick() }
+        .dSlashFocus(focused)
+        .background(
+            if (focused) IptvColors.Cyan.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.12f),
+            RoundedCornerShape(14.dp),
+        )
+        .padding(horizontal = 22.dp, vertical = 12.dp)
+    val mod2 = if (focusRequester != null) mod.focusRequester(focusRequester) else mod
     Box(
-        Modifier
-            .focusable()
-            .onFocusChanged { focused = it.isFocused }
-            .clickable { onClick() }
-            .dSlashFocus(focused)
-            .background(
-                if (focused) IptvColors.Cyan.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.12f),
-                RoundedCornerShape(14.dp),
-            )
-            .padding(horizontal = 22.dp, vertical = 12.dp),
+        mod2,
     ) {
         Text(
             text = label,

@@ -32,6 +32,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.awaitFrame
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -42,6 +44,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -97,21 +101,28 @@ private fun copyPlaylistFromUri(context: Context, uri: Uri): Pair<String, String
 @Composable
 // 注意：onClick 必须放最后——Kotlin 的尾随 lambda 只认最后一个参数是函数，
 // 之前 danger(Boolean) 放最后导致所有 RowButton("...") { } 调用都编不过。
-private fun RowButton(label: String, danger: Boolean = false, onClick: () -> Unit) {
+private fun RowButton(
+    label: String,
+    danger: Boolean = false,
+    focusRequester: FocusRequester? = null,
+    onClick: () -> Unit,
+) {
     var focused by remember { mutableStateOf(false) }
+    val mod = Modifier
+        .focusable()
+        .onFocusChanged { focused = it.isFocused }
+        .clickable { onClick() }
+        .dSlashFocus(focused)
+        .background(
+            if (danger) Color(255, 90, 90, 220)
+            else if (focused) IptvColors.Cyan.copy(alpha = 0.85f)
+            else Color.White.copy(alpha = 0.12f),
+            RoundedCornerShape(12.dp),
+        )
+        .padding(horizontal = 20.dp, vertical = 10.dp)
+    val mod2 = if (focusRequester != null) mod.focusRequester(focusRequester) else mod
     Box(
-        Modifier
-            .focusable()
-            .onFocusChanged { focused = it.isFocused }
-            .clickable { onClick() }
-            .dSlashFocus(focused)
-            .background(
-                if (danger) Color(255, 90, 90, 220)
-                else if (focused) IptvColors.Cyan.copy(alpha = 0.85f)
-                else Color.White.copy(alpha = 0.12f),
-                RoundedCornerShape(12.dp),
-            )
-            .padding(horizontal = 20.dp, vertical = 10.dp),
+        mod2,
     ) {
         Text(
             text = label,
@@ -122,16 +133,24 @@ private fun RowButton(label: String, danger: Boolean = false, onClick: () -> Uni
 }
 
 @Composable
-private fun ToggleRow(name: String, desc: String, on: Boolean, onToggle: () -> Unit) {
+private fun ToggleRow(
+    name: String,
+    desc: String,
+    on: Boolean,
+    focusRequester: FocusRequester? = null,
+    onToggle: () -> Unit,
+) {
     var focused by remember { mutableStateOf(false) }
+    val mod = Modifier
+        .fillMaxWidth()
+        .focusable()
+        .onFocusChanged { focused = it.isFocused }
+        .clickable { onToggle() }
+        .dSlashFocus(focused)
+        .padding(vertical = 12.dp, horizontal = 8.dp)
+    val mod2 = if (focusRequester != null) mod.focusRequester(focusRequester) else mod
     Row(
-        Modifier
-            .fillMaxWidth()
-            .focusable()
-            .onFocusChanged { focused = it.isFocused }
-            .clickable { onToggle() }
-            .dSlashFocus(focused)
-            .padding(vertical = 12.dp, horizontal = 8.dp),
+        mod2,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -230,6 +249,13 @@ fun SettingsScreen(vm: IptvViewModel) {
     val context = LocalContext.current
     val nowMillis by vm.nowMillis.collectAsState()
 
+    // 设置打开就让第一项拿焦点，不然键全没反应。
+    val firstFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        awaitFrame()
+        firstFocusRequester.requestFocus()
+    }
+
     Box(Modifier.fillMaxSize()) {
         MenuScrim()
         Column(Modifier.fillMaxSize()) {
@@ -253,28 +279,30 @@ fun SettingsScreen(vm: IptvViewModel) {
             ) {
                 // 左栏
                 Column(Modifier.width(420.dp)) {
-                    categories.forEach { cat ->
+                    categories.forEachIndexed { index, cat ->
                         var focused by remember { mutableStateOf(false) }
+                        val mod = Modifier
+                            .fillMaxWidth()
+                            .focusable()
+                            .onFocusChanged {
+                                focused = it.isFocused
+                                if (it.isFocused) selected = cat
+                            }
+                            .clickable {
+                                selected = cat
+                                if (cat == "直播源&节目源管理") vm.goTo(Screen.SOURCES)
+                                if (cat == "EPG 管理") vm.goTo(Screen.EPG_SETTINGS)
+                            }
+                            .dSlashFocus(focused)
+                            .background(
+                                if (selected == cat) Color.White.copy(alpha = 0.20f)
+                                else Color.White.copy(alpha = 0.07f),
+                                RoundedCornerShape(14.dp),
+                            )
+                            .padding(horizontal = 18.dp, vertical = 16.dp)
+                        val mod2 = if (index == 0) mod.focusRequester(firstFocusRequester) else mod
                         Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .focusable()
-                                .onFocusChanged {
-                                    focused = it.isFocused
-                                    if (it.isFocused) selected = cat
-                                }
-                                .clickable {
-                                    selected = cat
-                                    if (cat == "直播源&节目源管理") vm.goTo(Screen.SOURCES)
-                                    if (cat == "EPG 管理") vm.goTo(Screen.EPG_SETTINGS)
-                                }
-                                .dSlashFocus(focused)
-                                .background(
-                                    if (selected == cat) Color.White.copy(alpha = 0.20f)
-                                    else Color.White.copy(alpha = 0.07f),
-                                    RoundedCornerShape(14.dp),
-                                )
-                                .padding(horizontal = 18.dp, vertical = 16.dp),
+                            mod2,
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
@@ -489,6 +517,12 @@ fun SourcesScreen(vm: IptvViewModel) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var pickMsg by remember { mutableStateOf<String?>(null) }
+    // 源管理打开就让第一个页签拿焦点，不然键全没反应。
+    val firstFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        awaitFrame()
+        firstFocusRequester.requestFocus()
+    }
     val playlistPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
@@ -530,7 +564,7 @@ fun SourcesScreen(vm: IptvViewModel) {
                 Modifier.padding(horizontal = 48.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                RowButton(if (tab == 0) "● 直播源" else "直播源") { tab = 0 }
+                RowButton(if (tab == 0) "● 直播源" else "直播源", focusRequester = firstFocusRequester) { tab = 0 }
                 RowButton(if (tab == 1) "● EPG 源" else "EPG 源") { tab = 1 }
                 Spacer(Modifier.weight(1f))
                 if (tab == 0) RowButton("选择本地文件") { playlistPicker.launch(arrayOf("*/*")) }
@@ -726,6 +760,12 @@ fun EpgSettingsScreen(vm: IptvViewModel) {
     var refreshMsg by remember { mutableStateOf<String?>(null) }
     var isRefreshing by remember { mutableStateOf(false) }
     val nowMillis by vm.nowMillis.collectAsState()
+    // EPG 设置打开就让第一个开关拿焦点，不然键全没反应。
+    val firstFocusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        awaitFrame()
+        firstFocusRequester.requestFocus()
+    }
 
     Box(Modifier.fillMaxSize()) {
         MenuScrim()
@@ -759,7 +799,7 @@ fun EpgSettingsScreen(vm: IptvViewModel) {
                 }
                 item {
                     Spacer(Modifier.height(16.dp))
-                    ToggleRow("启动时更新节目单", "打开 App 时下载一次全量节目单", updateOnStart) { vm.setEpgUpdateOnStart(!updateOnStart) }
+                    ToggleRow("启动时更新节目单", "打开 App 时下载一次全量节目单", updateOnStart, focusRequester = firstFocusRequester) { vm.setEpgUpdateOnStart(!updateOnStart) }
                     ToggleRow("换源时更新节目单", "切换 EPG 源后立即重新下载", updateOnChange) { vm.setEpgUpdateOnChange(!updateOnChange) }
                     CycleRow("保存天数", "节目单在本地留几天", "$retention 天") {
                         val next = if (retention >= 7L) 1L else retention + 1L

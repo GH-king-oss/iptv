@@ -174,8 +174,11 @@ class PlayerController(
         if (url == currentUrl && _state.value != PlayerState.IDLE && _state.value != PlayerState.ERROR) {
             return
         }
-        // mpv 卡死后手动换台：先丢掉卡住的实例再播新台，否则新台的 loadfile 会被挡住。
-        if (currentKind == EngineKind.MPV && mpvStuck && url != currentUrl) {
+        // mpv 卡死 / 加载失败后手动换台：先丢掉坏掉的实例再播新台，
+        // 否则拿坏掉的实例去 loadfile，多点几次就闪退。
+        if (currentKind == EngineKind.MPV &&
+            (mpvStuck || _state.value == PlayerState.ERROR)
+        ) {
             resetMpvEngine()
         }
         ensureEngine()

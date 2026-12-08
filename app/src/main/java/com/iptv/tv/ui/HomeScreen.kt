@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.awaitFrame
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,6 +45,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.collect
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.tv.material3.Text
 import com.iptv.tv.data.Channel
 import com.iptv.tv.theme.IptvColors
@@ -79,6 +81,14 @@ fun HomeScreen(vm: IptvViewModel) {
 
     val channels = remember(selectedGroup, allChannels, favorites) {
         vm.channelsInGroup(selectedGroup)
+    }
+
+    // 频道列表状态：菜单打开时滚到当前台，让当前台那一行露出来、拿到焦点。
+    // 不滚的话当前台在下面没画出来，没人拿焦点，上下左右全没反应。
+    val channelListState = rememberLazyListState()
+    LaunchedEffect(selectedGroup, current?.id) {
+        val idx = channels.indexOfFirst { it.id == current?.id }.coerceAtLeast(0)
+        channelListState.scrollToItem(idx)
     }
 
     // 切分组时，顺手把前 12 个台的节目单取回来（有缓存就不重复请求）
@@ -137,6 +147,7 @@ fun HomeScreen(vm: IptvViewModel) {
                             .padding(vertical = 12.dp, horizontal = 8.dp)
                     ) {
                         LazyColumn(
+                            state = channelListState,
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             items(channels, key = { it.id }) { channel ->
@@ -262,7 +273,11 @@ private fun ChannelRow(
         }
     }
     LaunchedEffect(isCurrent) {
-        if (isCurrent) focusRequester.requestFocus()
+        if (isCurrent) {
+            // 等一帧，让这一行先画好再拿焦点，不然没画好就要不到，菜单里键全没反应。
+            awaitFrame()
+            focusRequester.requestFocus()
+        }
     }
     Box(
         Modifier
@@ -277,7 +292,12 @@ private fun ChannelRow(
                         false
                     }
                     event.key == Key.DirectionCenter && event.type == KeyEventType.KeyUp -> {
-                        if (System.currentTimeMillis() - downAt > 600) {
+                        // 只有这行自己见过按下（downAt != 0）才算长按。
+                        // OK 开菜单那一下，按下被 Activity 截走了，这行没见过，抬起时 downAt 还是 0，
+                        // 不加这层判断会误当成长按把当前台收藏了。
+                        val held = downAt != 0L && System.currentTimeMillis() - downAt > 600
+                        downAt = 0L
+                        if (held) {
                             onToggleFavorite()
                             true
                         } else {

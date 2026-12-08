@@ -587,6 +587,8 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
      * 之后再由 MainActivity 决定换引擎（Media3→mpv）还是停在报错。
      */
     private var errorLineStart = -1
+    /** 本轮出错里已经因为播不了换过一次引擎了（Media3↔mpv 只换一次，免得来回跳）。 */
+    private var errorEngineSwitchDone = false
     fun tryNextLineOnError(): Boolean {
         val ch = _current.value ?: return false
         if (ch.urls.size <= 1) return false
@@ -603,6 +605,19 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     /** 有一条线路播出来了，清空“试线路”的起点，下次出错重新从当前线路开始试。 */
     fun onLinePlaying() {
         errorLineStart = -1
+        errorEngineSwitchDone = false
+    }
+
+    /**
+     * 出错时换引擎兜底：Media3 播不了换 mpv，mpv 播不了换回 Media3。
+     * 本轮出错只换一次，换过就返回 false，停在错误提示，不来回切换。
+     */
+    fun tryFallbackEngineOnError(): Boolean {
+        if (errorEngineSwitchDone) return false
+        errorEngineSwitchDone = true
+        val target = if (_engine.value == Engine.MEDIA3) Engine.MPV else Engine.MEDIA3
+        setEngine(target)
+        return true
     }
 
     fun toggleFavorite(channel: Channel) {
@@ -657,15 +672,12 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun back(): Boolean {
-        // 返回一级一级走：设置里的二级菜单（直播源、EPG）先回设置主页，再回菜单。
+        // 返回一级一级走：真正的返回，不是动不动跳主菜单。
+        // 全屏干净播放时按返回 = 退出 App（交给 Activity），菜单用 OK / 菜单键开。
         return when (_screen.value) {
             Screen.PLAYER -> {
-                if (!_menuOpen.value) {
-                    openMenu()
-                    true
-                } else {
-                    false // 交给 Activity 退出
-                }
+                // 全屏就是主界面，没上一级了：返回 false，让 Activity 退出。
+                false
             }
             Screen.MENU -> {
                 closeMenu()
@@ -673,6 +685,16 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
             }
             Screen.SOURCES, Screen.EPG_SETTINGS -> {
                 goTo(Screen.SETTINGS)
+                true
+            }
+            Screen.DETAIL -> {
+                // 节目详情 → 回节目单列表。
+                goTo(Screen.PROGRAMME)
+                true
+            }
+            Screen.PROGRAMME -> {
+                // 节目单 → 回全屏播放。
+                goTo(Screen.PLAYER)
                 true
             }
             else -> {
