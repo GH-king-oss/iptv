@@ -380,7 +380,7 @@ fun ProgrammeDetailScreen(vm: IptvViewModel) {
                     if (reserved) add("✓  已预约（点一下取消）" to { vm.cancelReservation(p) })
                     else add("预约提醒" to { vm.addReservation(p) })
                 }
-                add("☆  收藏本频道" to { if (channel != null) vm.toggleFavorite(channel) })
+                add("☆  收藏本频道" to { channel?.let { vm.toggleFavorite(it) } ?: Unit })
             }
             LaunchedEffect(buttons.map { it.first }) {
                 vm.setDetailRows(buttons.map { (_, action) -> IptvViewModel.PanelRowAction(onActivate = action) })
