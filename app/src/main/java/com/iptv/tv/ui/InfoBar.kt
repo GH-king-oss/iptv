@@ -4,7 +4,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,9 +21,6 @@ import com.iptv.tv.data.Engine
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -111,24 +107,19 @@ private fun Chip(label: String) {
 private fun ControlButton(
     label: String,
     onClick: () -> Unit,
-    focusRequester: FocusRequester? = null,
-    onFocused: () -> Unit = {},
+    isHighlighted: Boolean = false,
 ) {
-    var focused = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    // 高亮由 MainActivity 记的按钮下标驱动，不靠 Compose 焦点：
+    // 焦点落不上也不会丢高亮，遥控左右键一定能移、OK 一定能点。
     val mod = Modifier
-        .focusable()
-        .onFocusChanged { focused.value = it.isFocused }
-        // 注意：没加 clickable 时触屏点按和遥控 OK 都触发不了 onClick，
-        // 控制条会变成只能看不能点的摆设。
         .clickable { onClick() }
-        .dSlashFocus(focused.value)
+        .dSlashFocus(isHighlighted)
         .background(
-            if (focused.value) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.10f),
+            if (isHighlighted) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.10f),
             RoundedCornerShape(12.dp),
         )
         .padding(horizontal = 16.dp, vertical = 9.dp)
-    val mod2 = if (focusRequester != null) mod.focusRequester(focusRequester) else mod
-    Box(mod2, contentAlignment = Alignment.Center) {
+    Box(mod, contentAlignment = Alignment.Center) {
         Text(text = label, color = Color.White, fontSize = 18.sp)
     }
 }
@@ -156,16 +147,14 @@ private fun SparkleIcon() {
 private fun PictureControlButton(
     label: String,
     onClick: () -> Unit,
+    isHighlighted: Boolean = false,
 ) {
-    var focused = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
     Row(
         Modifier
-            .focusable()
-            .onFocusChanged { focused.value = it.isFocused }
             .clickable { onClick() }
-            .dSlashFocus(focused.value)
+            .dSlashFocus(isHighlighted)
             .background(
-                if (focused.value) IptvColors.Cyan.copy(alpha = 0.38f) else IptvColors.Cyan.copy(alpha = 0.28f),
+                if (isHighlighted) IptvColors.Cyan.copy(alpha = 0.38f) else IptvColors.Cyan.copy(alpha = 0.28f),
                 RoundedCornerShape(12.dp),
             )
             .border(1.5.dp, IptvColors.Cyan, RoundedCornerShape(12.dp))
@@ -197,7 +186,7 @@ fun InfoBar(
     showChannelNumbers: Boolean,
     showLogo: Boolean,
     controlsVisible: Boolean,
-    stripFocusRequester: FocusRequester,
+    focusedButtonIndex: Int,
     aspect: AspectMode,
     showPictureButton: Boolean,
     onProgrammeList: () -> Unit,
@@ -301,20 +290,31 @@ fun InfoBar(
             if (controlsVisible) {
                 Spacer(Modifier.height(16.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    ControlButton("节目单", onProgrammeList, stripFocusRequester)
-                    ControlButton(
-                        if (channel.urls.size > 1) "线路 ${currentLine + 1}" else "线路",
-                        onCycleLine,
-                    )
-                    ControlButton("暂停 / 继续", onTogglePlay)
-                    // 比例按钮显示当前模式：原始 → 16:9 → 4:3 → 铺满 → 拉伸 → 原始。
-                    ControlButton(aspect.label, onCycleAspect)
-                    ControlButton(if (engine == Engine.MEDIA3) "切 mpv" else "切 Media3", onToggleEngine)
-                    // 画质增强：只在 mpv 下显示，点开右侧画质面板。
-                    if (showPictureButton) {
-                        PictureControlButton("画质增强", onOpenPicture)
+                    // 按钮顺序与 MainActivity.infoBarActions() 一致，改一处要改两处。
+                    // 高亮由 focusedButtonIndex 驱动（遥控左/右移、OK 点），不靠焦点。
+                    val buttons = buildList {
+                        add("节目单" to onProgrammeList)
+                        add(
+                            (if (channel.urls.size > 1) "线路 ${currentLine + 1}" else "线路") to onCycleLine
+                        )
+                        add("暂停 / 继续" to onTogglePlay)
+                        // 比例按钮显示当前模式：原始 → 16:9 → 4:3 → 铺满 → 拉伸 → 原始。
+                        add(aspect.label to onCycleAspect)
+                        add(
+                            (if (engine == Engine.MEDIA3) "切 mpv" else "切 Media3") to onToggleEngine
+                        )
+                        // 画质增强：只在 mpv 下显示，点开右侧画质面板。
+                        if (showPictureButton) add("画质增强" to onOpenPicture)
+                        add("设置" to onOpenSettings)
                     }
-                    ControlButton("设置", onOpenSettings)
+                    buttons.forEachIndexed { index, (label, onClick) ->
+                        val highlighted = focusedButtonIndex == index
+                        if (label == "画质增强") {
+                            PictureControlButton(label, onClick, highlighted)
+                        } else {
+                            ControlButton(label, onClick, highlighted)
+                        }
+                    }
                 }
             }
         }

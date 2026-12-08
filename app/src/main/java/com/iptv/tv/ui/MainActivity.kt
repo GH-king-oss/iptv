@@ -78,7 +78,6 @@ class MainActivity : ComponentActivity() {
     private val vm: IptvViewModel by viewModels()
 
     private lateinit var controller: PlayerController
-    private val stripFocusRequester = androidx.compose.ui.focus.FocusRequester()
 
     /** 画质增强面板是否打开（Compose 状态放类里，onKeyDown 的返回键也要能关它）。 */
     private var picturePanelOpen by mutableStateOf(false)
@@ -89,6 +88,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 播放时不让系统屏保弹：别的影视软件都加这行；没加的话电视放着没人按，
+        // 屏保一弹就把视频 surface 销毁，回来画面接不回去就黑屏。
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         controller = PlayerController(
             applicationContext,
             vm.viewModelScope,
@@ -134,6 +136,7 @@ class MainActivity : ComponentActivity() {
             val showChannelNumbers by vm.showChannelNumbers.collectAsState()
             val showLogo by vm.showLogo.collectAsState()
             val controlsVisible by vm.controlsVisible.collectAsState()
+            val focusedButton by vm.focusedButton.collectAsState()
             val aspect by vm.aspect.collectAsState()
             val pictureSettings by vm.pictureSettings.collectAsState()
             val maskStrength by vm.maskStrength.collectAsState()
@@ -233,23 +236,13 @@ class MainActivity : ComponentActivity() {
                                 showChannelNumbers = showChannelNumbers,
                                 showLogo = showLogo,
                                 controlsVisible = controlsVisible,
-                                stripFocusRequester = stripFocusRequester,
+                                focusedButtonIndex = focusedButton,
                                 aspect = aspect,
                                 showPictureButton = engine == Engine.MPV,
                                 onProgrammeList = { current?.let { vm.openProgramme(it) } },
                                 onCycleLine = { vm.cycleLine() },
                                 onTogglePlay = { controller.togglePause() },
-                                onCycleAspect = {
-                                    // 比例循环：原始 → 16:9 → 4:3 → 铺满 → 拉伸 → 原始。
-                                    val next = when (vm.aspect.value) {
-                                        AspectMode.ORIGINAL -> AspectMode.FILL_16_9
-                                        AspectMode.FILL_16_9 -> AspectMode.RATIO_4_3
-                                        AspectMode.RATIO_4_3 -> AspectMode.FILL
-                                        AspectMode.FILL -> AspectMode.STRETCH
-                                        AspectMode.STRETCH -> AspectMode.ORIGINAL
-                                    }
-                                    vm.setAspect(next)
-                                },
+                                onCycleAspect = { cycleAspect() },
                                 onToggleEngine = {
                                     vm.setEngine(
                                         if (vm.engine.value == Engine.MEDIA3) Engine.MPV else Engine.MEDIA3
@@ -336,42 +329,109 @@ class MainActivity : ComponentActivity() {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         // 全屏按键拦截：dispatchKeyEvent 在焦点视图之前先拿到按键。
         // 只处理 ACTION_DOWN 首按（repeatCount==0），避免长按刷屏。
+        // 全屏、菜单关着时，所有键都在这里按状态直接办，不经过焦点系统：
+        // 按钮排没出时左键出信息栏；按钮排出来后，左右移按钮、OK 点按钮、
+        // 上下换台、返回先收信息栏。这样焦点落不上也不会死键。
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-            // 全屏、菜单关着、按钮排没出时，所有键都在这里直接办了，不给画面元素
-            // （视频层 / 可点层）半路吃掉的机会：之前只拦 OK，右/左/菜单键还是被吃，
-            // 用户按了没反应，只有上下键和返回键能走到 onKeyDown。
-            // 按钮排出来 / 菜单打开时放行，让方向键在按钮/频道之间移动、OK 点按钮。
-            if (vm.screen.value == Screen.PLAYER && !vm.menuOpen.value &&
-                !vm.controlsVisible.value
-            ) {
-                when (event.keyCode) {
-                    KeyEvent.KEYCODE_DPAD_UP -> {
-                        vm.prevChannel()
-                        return true
+            if (vm.screen.value == Screen.PLAYER && !vm.menuOpen.value) {
+                if (vm.controlsVisible.value) {
+                    // 按钮排已出：按状态办。
+                    when (event.keyCode) {
+                        KeyEvent.KEYCODE_DPAD_UP -> {
+                            vm.prevChannel()
+                            return true
+                        }
+                        KeyEvent.KEYCODE_DPAD_DOWN -> {
+                            vm.nextChannel()
+                            return true
+                        }
+                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                            vm.moveFocusedButton(-1)
+                            return true
+                        }
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                            vm.moveFocusedButton(1)
+                            return true
+                        }
+                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                            infoBarActions().getOrNull(vm.focusedButton.value)?.invoke()
+                            return true
+                        }
+                        KeyEvent.KEYCODE_BACK -> {
+                            vm.hideControls()
+                            vm.hideInfoBar()
+                            return true
+                        }
+                        KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_INFO -> {
+                            vm.hideControls()
+                            vm.hideInfoBar()
+                            vm.openMenu()
+                            return true
+                        }
                     }
-                    KeyEvent.KEYCODE_DPAD_DOWN -> {
-                        vm.nextChannel()
-                        return true
-                    }
-                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                        vm.current.value?.let { vm.openProgramme(it) }
-                        return true
-                    }
-                    KeyEvent.KEYCODE_DPAD_LEFT -> {
-                        vm.showInfoBar()
-                        vm.showControls()
-                        stripFocusRequester.requestFocus()
-                        return true
-                    }
-                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
-                    KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_INFO -> {
-                        vm.openMenu()
-                        return true
+                } else {
+                    // 全屏干净播放：左键出信息栏 + 按钮排，其余直达。
+                    when (event.keyCode) {
+                        KeyEvent.KEYCODE_DPAD_UP -> {
+                            vm.prevChannel()
+                            return true
+                        }
+                        KeyEvent.KEYCODE_DPAD_DOWN -> {
+                            vm.nextChannel()
+                            return true
+                        }
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                            vm.current.value?.let { vm.openProgramme(it) }
+                            return true
+                        }
+                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                            vm.showInfoBar()
+                            vm.showControls()
+                            return true
+                        }
+                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
+                        KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_INFO -> {
+                            vm.openMenu()
+                            return true
+                        }
                     }
                 }
             }
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    // 信息栏按钮排的动作，顺序必须与 InfoBar.kt 按钮排一致：
+    // 节目单、线路、暂停/继续、比例、切引擎、（mpv）画质增强、设置。
+    // OK 按 focusedButton 的下标点这里对应的动作。
+    private fun infoBarActions(): List<() -> Unit> {
+        val actions = mutableListOf<() -> Unit>()
+        actions += { vm.current.value?.let { vm.openProgramme(it) } }
+        actions += { vm.cycleLine() }
+        actions += { controller.togglePause() }
+        actions += { cycleAspect() }
+        actions += {
+            vm.setEngine(
+                if (vm.engine.value == Engine.MEDIA3) Engine.MPV else Engine.MEDIA3
+            )
+        }
+        if (vm.engine.value == Engine.MPV) {
+            actions += { picturePanelOpen = true }
+        }
+        actions += { vm.goTo(Screen.SETTINGS) }
+        return actions
+    }
+
+    // 比例循环：原始 → 16:9 → 4:3 → 铺满 → 拉伸 → 原始。
+    private fun cycleAspect() {
+        val next = when (vm.aspect.value) {
+            AspectMode.ORIGINAL -> AspectMode.FILL_16_9
+            AspectMode.FILL_16_9 -> AspectMode.RATIO_4_3
+            AspectMode.RATIO_4_3 -> AspectMode.FILL
+            AspectMode.FILL -> AspectMode.STRETCH
+            AspectMode.STRETCH -> AspectMode.ORIGINAL
+        }
+        vm.setAspect(next)
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
@@ -441,15 +501,14 @@ class MainActivity : ComponentActivity() {
                 }
             }
             KeyEvent.KEYCODE_DPAD_LEFT -> {
-                // 全屏播放：左键弹出带按钮的信息栏并落焦点；按钮排已出时交给焦点系统左移。
+                // 全屏播放：左键弹出带按钮的信息栏；按钮排已出时交给焦点系统左移。
+                // （首按走 dispatchKeyEvent 按状态办，这里只接长按重复和兜底；不调 requestFocus。）
                 if (vm.screen.value == Screen.PLAYER && !vm.menuOpen.value) {
                     if (!vm.infoBarVisible.value) {
                         vm.showInfoBar()
                         vm.showControls()
-                        stripFocusRequester.requestFocus()
                     } else if (!vm.controlsVisible.value) {
                         vm.showControls()
-                        stripFocusRequester.requestFocus()
                     } else {
                         super.onKeyDown(keyCode, event)
                     }

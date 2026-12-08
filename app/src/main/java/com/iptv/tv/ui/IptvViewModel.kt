@@ -213,8 +213,30 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     /** 信息栏按钮排是否展开：换台时只显示极简信息，按确认/下键才展开按钮排。 */
     private val _controlsVisible = MutableStateFlow(false)
     val controlsVisible: StateFlow<Boolean> = _controlsVisible.asStateFlow()
-    fun showControls() { _controlsVisible.value = true }
+    fun showControls() {
+        _controlsVisible.value = true
+        resetFocusedButton()
+    }
     fun hideControls() { _controlsVisible.value = false }
+
+    // 信息栏按钮排的“当前是第几个按钮”：按状态记，不靠 Compose 焦点。
+    // 遥控左/右改这个值，OK 按这个值去点对应的按钮；焦点落不上也不会死键。
+    // 按钮排顺序与 InfoBar.kt / MainActivity.infoBarActions() 一致：
+    // 节目单、线路、暂停/继续、比例、切引擎、（mpv 才有）画质增强、设置。
+    // Media3 6 个，mpv 7 个。
+    private val _focusedButton = MutableStateFlow(0)
+    val focusedButton: StateFlow<Int> = _focusedButton.asStateFlow()
+    fun infoBarButtonCount(): Int = if (_engine.value == Engine.MPV) 7 else 6
+    fun resetFocusedButton() { _focusedButton.value = 0 }
+    fun moveFocusedButton(delta: Int) {
+        val count = infoBarButtonCount().coerceAtLeast(1)
+        _focusedButton.value = (_focusedButton.value + delta).coerceIn(0, count - 1)
+        pokeInfoBarTimer()
+    }
+    private fun clampFocusedButton() {
+        val count = infoBarButtonCount().coerceAtLeast(1)
+        _focusedButton.value = _focusedButton.value.coerceIn(0, count - 1)
+    }
 
     /** 台标文件名规范化：去后缀（高清/HD/4K/标清/超清）、去空格、去横杠下划线、小写，方便模糊配对。 */
     private fun normLogoName(s: String): String {
@@ -679,6 +701,16 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         _controlsVisible.value = false
     }
 
+    // 按钮排里按左/右移动时，把 6 秒自动收起的计时重算一次，免得正选着按钮栏就收了。
+    fun pokeInfoBarTimer() {
+        infoJob?.cancel()
+        infoJob = viewModelScope.launch {
+            delay(6_000)
+            _infoBarVisible.value = false
+            _controlsVisible.value = false
+        }
+    }
+
     fun clearStatus() {
         _status.value = null
     }
@@ -948,6 +980,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         // 换引擎后在新引擎上从头试线路。
         errorLineStart = -1
         _engine.value = engine
+        clampFocusedButton()
         onEngineChange?.invoke(engine)
     }
 
