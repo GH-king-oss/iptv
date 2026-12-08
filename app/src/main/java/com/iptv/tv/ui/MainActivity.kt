@@ -351,7 +351,7 @@ class MainActivity : ComponentActivity() {
                 // 节目单更新不弹窗，静默清除。
                 vm.clearStatus()
             } else if (status != null) {
-                FrostedStatusToast(text = status!!, onDismiss = { vm.clearStatus() })
+                FrostedStatusToast(text = status!!)
             }
             }
         }
@@ -842,13 +842,11 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-/** 通用磨砂玻璃状态提示：顶部小横条，青色播放三角 + 白字 + 右侧“刚刚”，3 秒自动消失。 */
+/** 通用磨砂玻璃状态提示：顶部小横条，青色播放三角 + 白字 + 右侧“刚刚”。
+ *  只负责显示，3 秒自动消失由 ViewModel 的 showStatus 计时器管（Job 每次重计时），
+ *  不再自己 LaunchedEffect 计时，避免同样文字不重启定时器、提示挂住。 */
 @androidx.compose.runtime.Composable
-private fun FrostedStatusToast(text: String, onDismiss: () -> Unit) {
-    LaunchedEffect(text) {
-        delay(3000)
-        onDismiss()
-    }
+private fun FrostedStatusToast(text: String) {
     Box(
         Modifier
             .fillMaxSize()

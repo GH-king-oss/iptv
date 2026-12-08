@@ -300,6 +300,11 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _status = MutableStateFlow<String?>(null)
     val status: StateFlow<String?> = _status.asStateFlow()
+    /** 提示条 3 秒自动消失的计时器：showStatus 每次都取消上一个、重新计时，
+     *  这样同样一句话连弹两次也不会卡住不消失（之前靠 FrostedStatusToast 里
+     *  LaunchedEffect(text) 计时，同样文字不重启定时器，提示就挂住了，
+     *  多按返回还撞上闪退）。报错条“直播源加载失败”不自动消失，不启动计时。 */
+    private var statusJob: Job? = null
 
     private val _loadingPlaylist = MutableStateFlow(false)
     val loadingPlaylist: StateFlow<Boolean> = _loadingPlaylist.asStateFlow()
@@ -1006,12 +1011,20 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun clearStatus() {
+        statusJob?.cancel()
         _status.value = null
     }
 
     /** 顶部毛玻璃提示条（3 秒自动消失）：比如“再按一次返回退出”。 */
     fun showStatus(msg: String) {
+        statusJob?.cancel()
         _status.value = msg
+        if (!msg.contains("直播源加载失败")) {
+            statusJob = viewModelScope.launch {
+                delay(3000)
+                _status.value = null
+            }
+        }
     }
 
     // ---------- 节目单 ----------
