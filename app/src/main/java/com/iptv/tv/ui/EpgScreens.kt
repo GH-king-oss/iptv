@@ -16,7 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.awaitFrame
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -125,7 +125,7 @@ private fun ProgrammeRow(
     val focusRequester = remember { FocusRequester() }
     LaunchedEffect(isNow) {
         if (isNow) {
-            awaitFrame()
+            delay(100)
             focusRequester.requestFocus()
         }
     }
@@ -369,7 +369,7 @@ fun ProgrammeDetailScreen(vm: IptvViewModel) {
             // 详情页打开就让第一个按钮拿焦点，不然键全没反应。
             val detailFocusRequester = remember { FocusRequester() }
             LaunchedEffect(Unit) {
-                awaitFrame()
+                delay(100)
                 detailFocusRequester.requestFocus()
             }
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {

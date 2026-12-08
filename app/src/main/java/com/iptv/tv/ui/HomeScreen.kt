@@ -21,7 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.awaitFrame
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -275,7 +275,7 @@ private fun ChannelRow(
     LaunchedEffect(isCurrent) {
         if (isCurrent) {
             // 等一帧，让这一行先画好再拿焦点，不然没画好就要不到，菜单里键全没反应。
-            awaitFrame()
+            delay(100)
             focusRequester.requestFocus()
         }
     }

@@ -33,7 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.awaitFrame
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -252,7 +252,7 @@ fun SettingsScreen(vm: IptvViewModel) {
     // 设置打开就让第一项拿焦点，不然键全没反应。
     val firstFocusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) {
-        awaitFrame()
+        delay(100)
         firstFocusRequester.requestFocus()
     }
 
@@ -520,7 +520,7 @@ fun SourcesScreen(vm: IptvViewModel) {
     // 源管理打开就让第一个页签拿焦点，不然键全没反应。
     val firstFocusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) {
-        awaitFrame()
+        delay(100)
         firstFocusRequester.requestFocus()
     }
     val playlistPicker = rememberLauncherForActivityResult(
@@ -763,7 +763,7 @@ fun EpgSettingsScreen(vm: IptvViewModel) {
     // EPG 设置打开就让第一个开关拿焦点，不然键全没反应。
     val firstFocusRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) {
-        awaitFrame()
+        delay(100)
         firstFocusRequester.requestFocus()
     }
 
