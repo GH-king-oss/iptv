@@ -22,7 +22,7 @@ import androidx.compose.ui.unit.dp
  * “原版 v2 超透薄纱”视觉语言（2026-12-04 用户定稿）：
  * - 面板：超透薄纱——白底 alpha 约 0.23 + 顶部柔光 + 白边，圆角 18dp
  * - 字体：全白字；次要文字浅灰
- * - 焦点：干净圆角矩形底色加亮（2026-12-08 用户要求去掉平行四边形框）
+ * - 焦点：干净圆角矩形底色加亮，不画平行四边形框；亮度恢复以前的淡度
  * - 排版工整、不越线：文字先量宽再落笔，超宽自动缩小、再超宽截断加 …
  * - 行之间不画横线分隔
  * - 入场动态：菜单从左滑入淡入，卡片缩放淡入；分组切换时也有入场动效
@@ -61,14 +61,14 @@ fun Modifier.sheerPanel(cornerDp: Int = 18): Modifier = this
     }
 
 /**
- * 焦点高亮（2026-12-08 用户要求去掉平行四边形框）：
- * 只画干净的圆角矩形底色加亮，不画斜切平行四边形框和边线。
- * 只改视觉，不动按键逻辑：遥控仍按下标走，焦点靠底色深浅区分。
+ * 焦点高亮（2026-12-08）：不画平行四边形框，只画干净的圆角矩形底色；
+ * 亮度恢复以前的淡度（白 8%，跟以前 dSlashFocus 的填充一样淡），不刺眼。
+ * 只改视觉，不动按键逻辑：遥控仍按下标走。
  */
 fun Modifier.dSlashFocus(enabled: Boolean): Modifier = this.drawBehind {
     if (!enabled) return@drawBehind
     drawRoundRect(
-        color = Color.White.copy(alpha = 0.22f),
+        color = Color.White.copy(alpha = 0.08f),
         size = size,
         cornerRadius = CornerRadius(14.dp.toPx()),
     )
