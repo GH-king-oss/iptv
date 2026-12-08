@@ -91,7 +91,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Activity 注入：真的去播（channel, 线路下标）。 */
     var onPlayRequest: ((Channel, Int) -> Unit)? = null
-    var onEngineChange: ((Engine) -> Unit)? = null
+    var onEngineChange: ((Engine) -> Boolean)? = null
     var onAspectChange: ((AspectMode) -> Unit)? = null
 
     private val _channels = MutableStateFlow<List<Channel>>(emptyList())
@@ -1386,7 +1386,18 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         errorLineStart = -1
         _engine.value = engine
         clampFocusedButton()
-        onEngineChange?.invoke(engine)
+        // 控制器可能拦住（正在切 / 刚建好还没出画面）：拦住了就把状态改回去，
+        // 不然 ViewModel 显示 Media3、控制器还在 mpv，对不上。标记和存的引擎也改回去。
+        val accepted = onEngineChange?.invoke(engine) ?: true
+        if (!accepted) {
+            engineSwitching = false
+            engineSwitchJob?.cancel()
+            engineSwitchJob = null
+            val prev = if (engine == Engine.MEDIA3) Engine.MPV else Engine.MEDIA3
+            _engine.value = prev
+            viewModelScope.launch { store.setEngine(prev) }
+            setMpvCrashMarker(prev == Engine.MPV)
+        }
     }
 
     fun setAspect(aspect: AspectMode) {

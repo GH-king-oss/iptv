@@ -115,8 +115,10 @@ class MainActivity : ComponentActivity() {
                 if (engine == Engine.MEDIA3) PlayerController.EngineKind.MEDIA3
                 else PlayerController.EngineKind.MPV
             )
-            // 控制器也拦了一道（正在切）：提示等一下，ViewModel 的状态由它自己的 guard 兜着。
+            // 控制器也拦了一道（正在切 / 刚建好还没出画面）：提示等一下，
+            // ViewModel 那边收到 false 会把引擎状态改回去，免得和控制器对不上。
             if (!accepted) vm.showStatus("正在切换，请稍等")
+            accepted
         }
         vm.onAspectChange = { aspect -> controller.setAspect(aspect) }
         controller.setAspect(vm.aspect.value)

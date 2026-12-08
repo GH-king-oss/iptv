@@ -142,6 +142,17 @@ class PlayerController(
                 it.setOnError { msg -> onEngineError(msg) }
             }
             cachedView = engine!!.createView(context)
+            // 刚建好引擎、还没出画面：当成一次切换在进行，拦住这时候的切引擎。
+            // 不然在 mpv 初始化一半时切走、销毁它，native 层会闪退。
+            // 出画面（onPlaying）或报错、15 秒超时都会清掉这个 guard，
+            // 这期间点切引擎就提示“正在切换，请稍等”，搭好了再切。
+            engineSwitching = true
+            pendingUrl = null
+            switchTimeoutJob?.cancel()
+            switchTimeoutJob = scope.launch {
+                delay(15_000)
+                if (engineSwitching) finishEngineSwitch()
+            }
         }
     }
 
