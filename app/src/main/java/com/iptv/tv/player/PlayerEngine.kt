@@ -164,9 +164,15 @@ class PlayerController(
             delay(15_000)
             if (engineSwitching) finishEngineSwitch()
         }
-        // 只暂停旧引擎，不销毁：mpv 销毁后重建 native 实例会崩。
-        // 旧引擎留着复用，下次切回来直接用；真正销毁只在 App 退出时（release）。
-        runCatching { engine?.pause() }
+        // 切离 mpv：直接丢掉 mpv 实例，不 pause 它。
+        // 再进 App 时新建的 mpv 实例可能底子就是坏的（花屏），pause 是调 native 的，
+        // 坏实例上调 pause 会 native 闪退，runCatching 拦不住。丢掉它，下次切回 mpv
+        // 再新建一个干净的。切离 Media3 还是 pause（Media3 pause 安全，留着复用）。
+        if (currentKind == EngineKind.MPV) {
+            resetMpvEngine()
+        } else {
+            runCatching { engine?.pause() }
+        }
         engine = null
         cachedView = null
         currentKind = kind
@@ -185,8 +191,9 @@ class PlayerController(
         if (pending != null && pending != currentUrl) play(pending)
     }
 
-    /** mpv 卡死时重置：丢掉卡住的 mpv 实例（连同它的 view），下次播自动建个新的。
-     * 只在看门狗确认卡死、且用户手动换到别的台时调用；平时不走这里。 */
+    /** 丢掉 mpv 实例（连同它的 view），下次播自动建个新的。
+     * 切离 mpv 时调用：坏实例（花屏）上调 pause 会 native 闪退，直接丢掉最安全。
+     * mpv 卡死、报错换台时也走这里。 */
     fun resetMpvEngine() {
         if (currentKind != EngineKind.MPV) return
         runCatching { mpvEngine?.release() }
