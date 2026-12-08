@@ -12,10 +12,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
 
@@ -23,7 +22,7 @@ import androidx.compose.ui.unit.dp
  * “原版 v2 超透薄纱”视觉语言（2026-12-04 用户定稿）：
  * - 面板：超透薄纱——白底 alpha 约 0.23 + 顶部柔光 + 白边，圆角 18dp
  * - 字体：全白字；次要文字浅灰
- * - 焦点：D 斜杠——斜切平行四边形框，白边上下 + 细青边左右（两条黑色斜杆已去掉）
+ * - 焦点：干净圆角矩形底色加亮（2026-12-08 用户要求去掉平行四边形框）
  * - 排版工整、不越线：文字先量宽再落笔，超宽自动缩小、再超宽截断加 …
  * - 行之间不画横线分隔
  * - 入场动态：菜单从左滑入淡入，卡片缩放淡入；分组切换时也有入场动效
@@ -62,29 +61,17 @@ fun Modifier.sheerPanel(cornerDp: Int = 18): Modifier = this
     }
 
 /**
- * D 斜杠焦点框：斜切平行四边形；上下边白、左右边细青；外层一圈青色微光。
- * 斜切量 14dp，与定稿视频一致。
+ * 焦点高亮（2026-12-08 用户要求去掉平行四边形框）：
+ * 只画干净的圆角矩形底色加亮，不画斜切平行四边形框和边线。
+ * 只改视觉，不动按键逻辑：遥控仍按下标走，焦点靠底色深浅区分。
  */
 fun Modifier.dSlashFocus(enabled: Boolean): Modifier = this.drawBehind {
     if (!enabled) return@drawBehind
-    val skew = 14.dp.toPx()
-    val w = size.width
-    val h = size.height
-    // 外层微光
-    val glow = Path().apply {
-        moveTo(-skew - 4f, -4f); lineTo(w - 4f, -4f); lineTo(w + skew + 4f, h + 4f); lineTo(4f, h + 4f); close()
-    }
-    drawPath(glow, color = IptvColors.Cyan.copy(alpha = 0.25f), style = Stroke(width = 6.dp.toPx()))
-    val frame = Path().apply {
-        moveTo(-skew, 0f); lineTo(w, 0f); lineTo(w + skew, h); lineTo(0f, h); close()
-    }
-    // 上下白边
-    drawLine(IptvColors.White, Offset(-skew + 2f, 0f), Offset(w - 2f, 0f), strokeWidth = 2.5.dp.toPx())
-    drawLine(IptvColors.White, Offset(2f, h), Offset(w + skew - 2f, h), strokeWidth = 2.5.dp.toPx())
-    // 左右细青边
-    drawLine(IptvColors.Cyan, Offset(-skew, 0f), Offset(0f, h), strokeWidth = 1.5.dp.toPx())
-    drawLine(IptvColors.Cyan, Offset(w, 0f), Offset(w + skew, h), strokeWidth = 1.5.dp.toPx())
-    drawPath(frame, color = Color.White.copy(alpha = 0.08f))
+    drawRoundRect(
+        color = Color.White.copy(alpha = 0.22f),
+        size = size,
+        cornerRadius = CornerRadius(14.dp.toPx()),
+    )
 }
 
 /** 菜单入场：从屏幕外整个滑入 + 淡入（350ms，看得见又不拖沓）。 */

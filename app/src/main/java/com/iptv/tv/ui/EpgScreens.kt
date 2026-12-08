@@ -22,9 +22,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -157,18 +155,6 @@ private fun ProgrammeRow(
     }
 }
 
-/** 平行四边形白色磨砂填充：跟 dSlashFocus 同一个斜切形状（skew 14dp），填白 20% 磨砂。 */
-private fun Modifier.parallelogramFrost(enabled: Boolean): Modifier = this.drawBehind {
-    if (!enabled) return@drawBehind
-    val skew = 14.dp.toPx()
-    val w = size.width
-    val h = size.height
-    val path = Path().apply {
-        moveTo(-skew, 0f); lineTo(w, 0f); lineTo(w + skew, h); lineTo(0f, h); close()
-    }
-    drawPath(path, color = Color.White.copy(alpha = 0.20f))
-}
-
 /** 节目单 7 天日期条：今天 + 往后 6 天，点一下直接跳到那天。 */
 @Composable
 private fun DateStrip(vm: IptvViewModel) {
@@ -204,7 +190,6 @@ private fun DateStripItem(modifier: Modifier, day: Long, isToday: Boolean, isSel
     Box(
         modifier
             .clickable { onClick() }
-            .parallelogramFrost(isSelected)
             .dSlashFocus(isSelected)
             .padding(vertical = 10.dp),
         contentAlignment = Alignment.Center,
