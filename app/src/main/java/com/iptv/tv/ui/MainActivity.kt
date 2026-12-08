@@ -15,6 +15,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -213,7 +214,12 @@ class MainActivity : ComponentActivity() {
             Box(
                 Modifier
                     .fillMaxSize()
-                    .clickable {
+                    // 手机点屏：关掉默认水波纹（全屏点按会闪一下，费眼睛），只保留点按动作；
+                    // 只改手机触控这条线，电视遥控走 dispatchKeyEvent/onKeyDown，互不影响。
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) {
                         if (vm.screen.value == Screen.PLAYER && !vm.menuOpen.value) {
                             val pending = pendingSingleTap
                             if (pending?.isActive == true) {
