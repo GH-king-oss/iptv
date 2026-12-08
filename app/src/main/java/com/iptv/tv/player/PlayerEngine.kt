@@ -176,6 +176,13 @@ class PlayerController(
     fun switchEngine(kind: EngineKind): Boolean {
         if (engineSwitching) return false
         if (kind == currentKind && engine != null) return false
+        // 还没建过引擎（启动回退时就是这样）：只改个 kind 就行，没有正在播的
+        // 东西要切，别置 guard。不然第一次 play 会被当成 pendingUrl 晾着，
+        // 等 15 秒超时才播——闪退后重进黑屏等好久就是这么来的。
+        if (engine == null) {
+            currentKind = kind
+            return true
+        }
         val url = currentUrl
         engineSwitching = true
         pendingUrl = null
