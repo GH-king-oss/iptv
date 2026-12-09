@@ -135,6 +135,18 @@ class MainActivity : ComponentActivity() {
             val status by vm.status.collectAsState()
             val statusShownAt by vm.statusShownAt.collectAsState()
             val due by vm.dueReservation.collectAsState()
+            // 强制重画：mpv 全屏下界面不主动重画，提示藏不住。
+            // 上一版 LaunchedEffect(status) 没触发（只在状态变化时启动）。
+            // 改成常驻：有提示时每 500ms 顶一下整个界面重画，提示藏掉即停。
+            var recomposeTick by remember { mutableStateOf(0) }
+            LaunchedEffect(Unit) {
+                while (true) {
+                    delay(500)
+                    if (vm.status.value != null) recomposeTick++
+                }
+            }
+            @Suppress("UNUSED_VARIABLE")
+            val tickGuard = recomposeTick // 订阅，逼整个 setContent 重画
             val infoVisible by vm.infoBarVisible.collectAsState()
             val current by vm.current.collectAsState()
             val info by controller.info.collectAsState()
@@ -370,16 +382,6 @@ class MainActivity : ComponentActivity() {
             // 预约/收藏等一般提示 3 秒自动消失；直播源加载失败用加宽的毛玻璃条，
             // 不自动消失、带“知道了”按钮，方便看清完整报错和截图反馈。
             CompositionLocalProvider(LocalDensity provides scaledDensity) {
-            // 强制重画：mpv 全屏下界面不主动重画，返回提示藏不住。
-            // 有提示时每 500ms 顶一下（订阅 pumpTick 逼重画），提示藏掉就停，不耗电。
-            var pumpTick by remember { mutableStateOf(0) }
-            LaunchedEffect(status) {
-                if (status == null) return@LaunchedEffect
-                while (true) {
-                    delay(500)
-                    pumpTick++
-                }
-            }
             if (status != null && status!!.contains("直播源加载失败")) {
                 FrostedErrorBar(text = status!!, onDismiss = { vm.clearStatus() })
             } else if (status != null && status!!.contains("节目单已更新")) {
@@ -392,7 +394,7 @@ class MainActivity : ComponentActivity() {
                     delay(3000)
                     vm.clearStatus()
                 }
-                if (nowMillis - statusShownAt < 3000L && pumpTick >= 0) {
+                if (nowMillis - statusShownAt < 3000L) {
                     FrostedStatusToast(text = status!!)
                 }
             }
