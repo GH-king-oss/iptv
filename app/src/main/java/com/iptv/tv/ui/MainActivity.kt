@@ -1,6 +1,7 @@
 package com.iptv.tv.ui
 
 import android.os.Bundle
+import android.util.Log
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -379,7 +380,9 @@ class MainActivity : ComponentActivity() {
                 // 界面内 3 秒计时：提示出现就开始数，3 秒到清状态。
                 // 不依赖 ViewModel 计时器和 1 秒时钟——mpv 全屏下那两个没跑起来。
                 LaunchedEffect(status, statusShownAt) {
+                    Log.d("BackToast", "UI LaunchedEffect start status=$status shownAt=$statusShownAt")
                     delay(3000)
+                    Log.d("BackToast", "UI LaunchedEffect 3s done, calling clearStatus")
                     vm.clearStatus()
                 }
                 if (nowMillis - statusShownAt < 3000L) {
@@ -439,6 +442,7 @@ class MainActivity : ComponentActivity() {
                 backPressCount++
                 lastBackPressTime = now
                 if (backPressCount == 1) {
+                    Log.d("BackToast", "Back pressed count=1 now=${System.currentTimeMillis()}")
                     vm.showStatus("按2次返回键退出")
                 } else if (backPressCount >= 3) {
                     finish()
