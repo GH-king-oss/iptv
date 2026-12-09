@@ -55,6 +55,13 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     private var picSettings: PictureSettings = PictureSettings()
     /** 音效当前设置（面板改动即生效、AppStore 自动保存）。 */
     private var audioSettings: AudioSettings = AudioSettings()
+    /** 环绕输出探测：输出设备能不能真正出多声道（5.1 回音壁/音响），null=还没探出来。
+     * 第一次开环绕时先按能上混假定（pan 5.1），1.5 秒后读 audio-out-params/channel-count：
+     * >2 真出多声道，保持上混；=2 是立体声设备（上混会被混回立体声、白费），改成立体声加宽。
+     * 读不到（还没在播）就不改，下次重应用时再探。按实例缓存，换台不重探；
+     * 新建实例（切引擎/重置）重新探，换输出设备能被拾到。 */
+    private var surroundMultichannel: Boolean? = null
+    private var surroundProbeJob: Job? = null
     /** 按住对比：true 时临时显示原片（全部增强关闭），松开恢复 picSettings。 */
     private var compareOriginal: Boolean = false
     /** vo 兜底标记：gpu-next 建不起来时退回 vo=gpu，CAS 改用预烘焙文件。 */
@@ -371,11 +378,45 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
 
     /** 把当前音效设置应用到 mpv：按 AudioSettings.buildAfChain 拼好的 af 链写进去。
      * 全关且预设原声时链是空字符串，af 清空（无滤镜）。
-     * 换台、切引擎新建实例后也要重应用（mpv 新实例不保留旧滤镜，见 load/flushPending）。 */
+     * 换台、切引擎新建实例后也要重应用（mpv 新实例不保留旧滤镜，见 load/flushPending）。
+     * 环绕按输出声道数走：已探出多声道才真上混 5.1；立体声（或还没探出来）先按上混上，
+     * 探出来是立体声再改加宽——见 scheduleSurroundProbe。 */
     private fun applyAudioSettingsNow() {
         val mpv = view?.mpv ?: return
         runCatching {
-            mpv.setPropertyString("af", AudioSettings.buildAfChain(audioSettings))
+            val outChannels = when (surroundMultichannel) {
+                true -> 6   // 已探出多声道：真上混
+                false -> 2  // 已探出立体声：加宽
+                null -> 6   // 还没探出来：先上混，让探测读输出来定
+            }
+            mpv.setPropertyString("af", AudioSettings.buildAfChain(audioSettings, outputChannels = outChannels))
+            surroundProbeJob?.cancel()
+            if (audioSettings.surroundLevel != "OFF" && surroundMultichannel == null) {
+                scheduleSurroundProbe()
+            }
+        }
+    }
+
+    /** 探一次输出声道数：上混已上，输出仍是 2 声道就是立体声设备，改加宽。
+     * 探的时候环绕必须还开着、且还没探出结果，否则这次探测作废（环绕已关时
+     * 输出本来就是立体声，读了会误判成立体声设备）。读不到（还没在播）就不改，
+     * 下次重应用时再探。 */
+    private fun scheduleSurroundProbe() {
+        surroundProbeJob?.cancel()
+        surroundProbeJob = scope.launch {
+            delay(1500)
+            if (audioSettings.surroundLevel == "OFF" || surroundMultichannel != null) return@launch
+            val mpv = view?.mpv ?: return@launch
+            val outChannels = runCatching {
+                mpv.getPropertyString("audio-out-params/channel-count")?.toIntOrNull()
+            }.getOrNull() ?: 0
+            if (outChannels > 2) {
+                surroundMultichannel = true
+            } else if (outChannels == 2) {
+                surroundMultichannel = false
+                applyAudioSettingsNow()
+            }
+            // 读不到（0/空）：不改，下次重应用时再探。
         }
     }
 

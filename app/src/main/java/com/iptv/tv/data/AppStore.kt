@@ -61,7 +61,10 @@ class AppStore(private val context: Context) {
         private val PIC_MEMC = booleanPreferencesKey("pic_memc")
         // 音效（mpv 专属）：改动即生效、自动保存；第一次打开默认全关、预设原声。
         private val AUDIO_SURROUND = stringPreferencesKey("audio_surround")
-        private val AUDIO_CONCERT_HALL = booleanPreferencesKey("audio_concert_hall")
+        private val AUDIO_CONCERT_HALL_LEVEL = stringPreferencesKey("audio_concert_hall_level")
+        private val AUDIO_CONCERT_HALL_MIGRATED = booleanPreferencesKey("audio_concert_hall_migrated")
+        // 旧版音乐厅是布尔开关（同名 key "audio_concert_hall"）：只在一次性迁移里读，读完删除。
+        private val AUDIO_CONCERT_HALL_OLD = booleanPreferencesKey("audio_concert_hall")
         private val AUDIO_VOCAL_BOOST = booleanPreferencesKey("audio_vocal_boost")
         private val AUDIO_VOLUME_LEVELING = booleanPreferencesKey("audio_volume_leveling")
         private val AUDIO_PRESET = stringPreferencesKey("audio_preset")
@@ -125,9 +128,9 @@ class AppStore(private val context: Context) {
     val picColorPreset: Flow<String> = context.dataStore.data.map { it[PIC_COLOR_PRESET] ?: "ORIGINAL" }
     val picMemc: Flow<Boolean> = context.dataStore.data.map { it[PIC_MEMC] ?: false }
 
-    // 音效设置（mpv 专属）：环绕 OFF/LOW/MEDIUM/HIGH，默认 OFF；预设默认原声。
+    // 音效设置（mpv 专属）：环绕 OFF/LOW/MEDIUM/HIGH，默认 OFF；音乐厅同档位，默认 OFF；预设默认原声。
     val audioSurround: Flow<String> = context.dataStore.data.map { it[AUDIO_SURROUND] ?: "OFF" }
-    val audioConcertHall: Flow<Boolean> = context.dataStore.data.map { it[AUDIO_CONCERT_HALL] ?: false }
+    val audioConcertHall: Flow<String> = context.dataStore.data.map { it[AUDIO_CONCERT_HALL_LEVEL] ?: "OFF" }
     val audioVocalBoost: Flow<Boolean> = context.dataStore.data.map { it[AUDIO_VOCAL_BOOST] ?: false }
     val audioVolumeLeveling: Flow<Boolean> = context.dataStore.data.map { it[AUDIO_VOLUME_LEVELING] ?: false }
     val audioPreset: Flow<String> = context.dataStore.data.map { it[AUDIO_PRESET] ?: "ORIGINAL" }
@@ -206,7 +209,19 @@ class AppStore(private val context: Context) {
     suspend fun setPicColorPreset(v: String) = context.dataStore.edit { it[PIC_COLOR_PRESET] = v }
     suspend fun setPicMemc(v: Boolean) = context.dataStore.edit { it[PIC_MEMC] = v }
     suspend fun setAudioSurround(v: String) = context.dataStore.edit { it[AUDIO_SURROUND] = v }
-    suspend fun setAudioConcertHall(v: Boolean) = context.dataStore.edit { it[AUDIO_CONCERT_HALL] = v }
+    suspend fun setAudioConcertHall(v: String) = context.dataStore.edit { it[AUDIO_CONCERT_HALL_LEVEL] = v }
+    /** 音乐厅布尔开关 → 档位一次性迁移：旧版 true 变成 "MEDIUM"（原来唯一的强度），
+     *  false 变成 "OFF"；只跑一次，跑完删掉旧 key。ViewModel 启动时先调它再读数。 */
+    suspend fun migrateAudioConcertHall() {
+        val prefs = context.dataStore.data.first()
+        if (prefs[AUDIO_CONCERT_HALL_MIGRATED] == true) return
+        val old = prefs[AUDIO_CONCERT_HALL_OLD]
+        context.dataStore.edit {
+            if (old == true) it[AUDIO_CONCERT_HALL_LEVEL] = "MEDIUM"
+            it.remove(AUDIO_CONCERT_HALL_OLD)
+            it[AUDIO_CONCERT_HALL_MIGRATED] = true
+        }
+    }
     suspend fun setAudioVocalBoost(v: Boolean) = context.dataStore.edit { it[AUDIO_VOCAL_BOOST] = v }
     suspend fun setAudioVolumeLeveling(v: Boolean) = context.dataStore.edit { it[AUDIO_VOLUME_LEVELING] = v }
     suspend fun setAudioPreset(v: String) = context.dataStore.edit { it[AUDIO_PRESET] = v }
@@ -289,7 +304,13 @@ class AppStore(private val context: Context) {
                     "pic_color_preset" -> prefs[PIC_COLOR_PRESET] = v
                     "pic_memc" -> prefs[PIC_MEMC] = v.toBoolean()
                     "audio_surround" -> prefs[AUDIO_SURROUND] = v
-                    "audio_concert_hall" -> prefs[AUDIO_CONCERT_HALL] = v.toBoolean()
+                    // 旧备份里的 "audio_concert_hall" 是布尔文本：true→MEDIUM，false→OFF。
+                    "audio_concert_hall" -> prefs[AUDIO_CONCERT_HALL_LEVEL] = when (v) {
+                        "true" -> "MEDIUM"
+                        "false" -> "OFF"
+                        else -> v
+                    }
+                    "audio_concert_hall_level" -> prefs[AUDIO_CONCERT_HALL_LEVEL] = v
                     "audio_vocal_boost" -> prefs[AUDIO_VOCAL_BOOST] = v.toBoolean()
                     "audio_volume_leveling" -> prefs[AUDIO_VOLUME_LEVELING] = v.toBoolean()
                     "audio_preset" -> prefs[AUDIO_PRESET] = v

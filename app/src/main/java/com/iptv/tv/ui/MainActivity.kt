@@ -772,36 +772,8 @@ class MainActivity : ComponentActivity() {
                 vm.goTo(Screen.SETTINGS)
                 true
             }
-            KeyEvent.KEYCODE_BACK -> {
-                // 音效面板开着时返回先关面板；画质面板开着时返回先关面板；否则按返回栈走。
-                // 全屏根界面也要 3 次才退（dispatchKeyEvent 已处理，这里是兜底，同样按 3 次的规矩）。
-                if (audioPanelOpen) {
-                    audioPanelOpen = false
-                    true
-                } else if (picturePanelOpen) {
-                    picturePanelOpen = false
-                    pictureComparing = false
-                    true
-                } else if (vm.back()) {
-                    if (vm.screen.value == Screen.PLAYER) {
-                        lastBackPressTime = 0L
-                        backPressCount = 0
-                    }
-                    true
-                } else {
-                    val now = System.currentTimeMillis()
-                    if (now - lastBackPressTime > 2000) backPressCount = 0
-                    backPressCount++
-                    lastBackPressTime = now
-                    if (backPressCount == 1) {
-                        vm.showStatus("按2次返回键退出")
-                    } else if (backPressCount >= 3) {
-                        finish()
-                    }
-                    // 第 2 次不提醒，只计数。
-                    true
-                }
-            }
+            // 返回键不在这里处理：dispatchKeyEvent 是唯一的返回入口（首按、3 次退出都在那），
+            // 这里再留一份，同一按压会被两处计数、重复 showStatus，3 秒定时器永远走不完。
             KeyEvent.KEYCODE_CHANNEL_UP -> {
                 vm.nextChannel()
                 true

@@ -144,13 +144,14 @@ data class HeadphonePreset(val preampDb: Double, val filters: List<EqFilter>)
 /**
  * 音效设置（音效面板，mpv 专属；Media3 忽略）。
  * 值全部用字符串/布尔存 DataStore，改动即生效、自动保存。
- * 环绕档位 OFF=关、LOW=低、MEDIUM=中、HIGH=高；与音乐厅互斥（面板里保证不同时开）。
+ * 环绕档位 OFF=关、LOW=低、MEDIUM=中、HIGH=高；音乐厅档位同样 OFF/LOW/MEDIUM/HIGH；
+ * 二者互斥（面板里保证不同时开）。
  * 预设 ORIGINAL=原声（平直）、CINEMA=影院、BASS=低音、CLEAR=清澈；
  * AKG/Sony/AirPods 是 AutoEq 十段实测曲线（见 HEADPHONE_PRESETS）。
  */
 data class AudioSettings(
     val surroundLevel: String = "OFF",
-    val concertHall: Boolean = false,
+    val concertHallLevel: String = "OFF",
     val vocalBoost: Boolean = false,
     val volumeLeveling: Boolean = false,
     val preset: String = "ORIGINAL",
@@ -159,6 +160,18 @@ data class AudioSettings(
         /** 环绕档位（面板第二行四个小开关的顺序）。 */
         val SURROUND_LEVELS: List<Pair<String, String>> = listOf(
             "OFF" to "关", "LOW" to "低", "MEDIUM" to "中", "HIGH" to "高",
+        )
+        /** 音乐厅档位（面板第二行四个小开关的顺序，和环绕一样）。 */
+        val CONCERT_HALL_LEVELS: List<Pair<String, String>> = listOf(
+            "OFF" to "关", "LOW" to "低", "MEDIUM" to "中", "HIGH" to "高",
+        )
+        /** 音乐厅混响 aecho 参数（in_gain:out_gain:delays:decays）：
+         * 中档就是原来唯一的强度（0.8:0.7:60|120|240:0.4|0.3|0.2）；
+         * 低档延迟更短、衰减更小、输出更轻，高档延迟更长、衰减更大、输出更强。 */
+        val CONCERT_HALL_AECHO: Map<String, String> = mapOf(
+            "LOW" to "aecho=0.8:0.5:40|80|160:0.25|0.2|0.12",
+            "MEDIUM" to "aecho=0.8:0.7:60|120|240:0.4|0.3|0.2",
+            "HIGH" to "aecho=0.8:0.9:90|180|360:0.55|0.45|0.3",
         )
         /** 通用预设（面板第一行顺序：影院 / 原声 / 低音 / 清澈）。 */
         val GENERIC_PRESET_LABELS: List<Pair<String, String>> = listOf(
@@ -179,25 +192,33 @@ data class AudioSettings(
         val SURROUND_REAR_GAIN: Map<String, Double> = mapOf(
             "LOW" to 0.35, "MEDIUM" to 0.6, "HIGH" to 0.9,
         )
+        /** 立体声加宽（extrastereo 的 m，左右声道差值倍数）：输出是立体声时用它代替 5.1 上混。
+         * 5.1 上混在立体声喇叭上会被混回立体声、听不出变化；加宽直接拉大左右差，立体声喇叭也听得出。
+         * 实测（FFmpeg 8.1.2）：边带（L-R）声能随 m 单调上升，1.5→+3.5dB、2.5→+8.0dB、4.0→+12.1dB。 */
+        val SURROUND_WIDEN_M: Map<String, Double> = mapOf(
+            "LOW" to 1.5, "MEDIUM" to 2.5, "HIGH" to 4.0,
+        )
         /**
-         * AutoEq 耳机预设（2026-12-09 核实，oratory1990 实测，Harman over-ear 2018 目标；
-         * AirPods Pro 2 是 crinacle 实测，最新有 AutoEq 曲线的 AirPods Pro 型号）。
+         * AutoEq 耳机预设。AKG 是 Headphone.com 实测（AutoEq "Headphone.com Legacy"，
+         * 2026-12-09 用户要椒盐/Headphone.com 那套曲线）；Sony 是 oratory1990 实测，
+         * AirPods Pro 2 是 crinacle 实测（Sony 与 AirPods 没有已发布的 Headphone.com 版，
+         * 保持原值不动）。Harman over-ear 2018 目标。
          * 滤波器按 AutoEq 原顺序（低架在前），不要重排。
          */
         val HEADPHONE_PRESETS: Map<String, HeadphonePreset> = mapOf(
             "AKG_K240" to HeadphonePreset(
                 preampDb = -6.2,
                 filters = listOf(
-                    EqFilter("LS", 105, 6.2, 0.70),
-                    EqFilter("PK", 180, -4.0, 0.56),
-                    EqFilter("PK", 4180, 5.6, 3.17),
-                    EqFilter("PK", 1605, 4.7, 3.06),
-                    EqFilter("PK", 56, 1.5, 1.88),
-                    EqFilter("HS", 10000, 1.2, 0.70),
-                    EqFilter("PK", 2807, -2.7, 3.81),
-                    EqFilter("PK", 6678, -2.4, 6.00),
-                    EqFilter("PK", 3488, 2.5, 6.00),
-                    EqFilter("PK", 558, 1.5, 6.00),
+                    EqFilter("LS", 105, 6.5, 0.70),
+                    EqFilter("PK", 111, -5.6, 0.48),
+                    EqFilter("PK", 1260, 3.2, 0.51),
+                    EqFilter("PK", 8992, -4.8, 2.72),
+                    EqFilter("PK", 52, 2.3, 0.94),
+                    EqFilter("HS", 10000, -2.7, 0.70),
+                    EqFilter("PK", 5252, 2.3, 4.64),
+                    EqFilter("PK", 2390, -1.4, 4.45),
+                    EqFilter("PK", 1544, 0.5, 2.75),
+                    EqFilter("PK", 447, -0.6, 5.34),
                 ),
             ),
             "SONY_XM5" to HeadphonePreset(
@@ -236,6 +257,9 @@ data class AudioSettings(
          * 把音效设置拼成一条 mpv af 音频滤镜链。
          * 顺序：音量（preamp）→ 均衡器（预设）→ 人声增强 → 环绕上混或音乐厅混响
          * → 音量均衡 → 限幅器。关掉的环节直接跳过；全关且预设原声时返回 ""（af 清空）。
+         * outputChannels 是 mpv 实际输出声道数（MpvEngine 探出来的）：>2 才真上混 5.1，
+         * 立体声（<=2）时环绕改成立体声加宽——5.1 上混在立体声喇叭上会被混回立体声、
+         * 听不出变化；加宽直接拉大左右差，立体声喇叭也听得出。默认 2（加宽，安全）。
          *
          * 均衡器不用 FFmpeg 8.1 的 anequalizer：它在 8.1 里只有 params 一个选项，
          * 格式是 "c0 f=1000 w=200 g=3"（空格分隔、无宽窄类型），而且全部滤波器
@@ -244,10 +268,11 @@ data class AudioSettings(
          * 频点/增益/Q 与 AutoEq 原值一一对应（2026-12-09 在 FFmpeg 8.1.2 上
          * 实测整条链能建起来、音量变化与预设一致：AKG 在 1kHz -6.1dB，
          * 低音预设在 60Hz +6.5dB）。
-         * 环绕用 pan 立体声→5.1（LFE 必须写 0*c0，裸 0 会被 pan 拒掉）；
+         * 环绕上混用 pan 立体声→5.1（LFE 必须写 0*c0，裸 0 会被 pan 拒掉）；
+         * 立体声加宽用 extrastereo（m 按档位 1.5/2.5/4.0）；
          * 音量均衡用 dynaudnorm（直播不用 loudnorm，会抽风）。
          */
-        fun buildAfChain(s: AudioSettings): String {
+        fun buildAfChain(s: AudioSettings, outputChannels: Int = 2): String {
             val stages = mutableListOf<String>()
             val hp = HEADPHONE_PRESETS[s.preset]
             val gains = GENERIC_PRESET_GAINS[s.preset]
@@ -277,12 +302,20 @@ data class AudioSettings(
                 stages += "equalizer=f=4000:width_type=q:width=1:g=3"
             }
             // 4. 环绕上混（pan 立体声→5.1，后环声道按档位给增益）或音乐厅混响
-            //    （aecho，中等混响）；二者互斥，环绕优先，音乐厅只在环绕关时才进链。
+            //    （aecho，按档位低/中/高）；二者互斥，环绕优先，音乐厅只在环绕关时才进链。
+            //    输出是立体声时环绕改成立体声加宽（extrastereo，m 按档位 1.5/2.5/4.0）：
+            //    5.1 上混在立体声喇叭上会被混回立体声、听不出变化；加宽直接拉大左右差，
+            //    立体声喇叭也听得出。输出多声道（>2）时才真上混 5.1。
             val rear = SURROUND_REAR_GAIN[s.surroundLevel]
             if (rear != null) {
-                stages += "pan=5.1|FL=c0|FR=c1|FC=0.5*c0+0.5*c1|LFE=0*c0|BL=${rear}*c0|BR=${rear}*c1"
-            } else if (s.concertHall) {
-                stages += "aecho=0.8:0.7:60|120|240:0.4|0.3|0.2"
+                if (outputChannels > 2) {
+                    stages += "pan=5.1|FL=c0|FR=c1|FC=0.5*c0+0.5*c1|LFE=0*c0|BL=${rear}*c0|BR=${rear}*c1"
+                } else {
+                    val m = SURROUND_WIDEN_M[s.surroundLevel] ?: 2.5
+                    stages += "extrastereo=m=$m"
+                }
+            } else {
+                CONCERT_HALL_AECHO[s.concertHallLevel]?.let { stages += it }
             }
             // 5. 音量均衡：动态归一化，大小声自动拉平。
             if (s.volumeLeveling) stages += "dynaudnorm"

@@ -38,8 +38,8 @@ import com.iptv.tv.theme.dSlashFocus
  * 深色毛玻璃，背景跟着主菜单遮罩强度；选中项青色玻璃效果；开关都是滑动开关；
  * 改动即生效、自动保存，没有保存按钮；底部没有提示文字。
  * 遥控器：上下换行、左右改值、OK 确认/切换、返回退出。
- * 行：0 环绕（标签 + 关/低/中/高四个小开关）、1 音乐厅氛围、2 人声增强、
- * 3 音量均衡、4 通用预设（影院/原声/低音/清澈）、5 耳机预设。
+ * 行：0 环绕（标签 + 关/低/中/高四个小开关）、1 音乐厅氛围（标签 + 关/低/中/高四个小开关）、
+ * 2 人声增强、3 音量均衡、4 通用预设（影院/原声/低音/清澈）、5 耳机预设。
  * 环绕和音乐厅互斥：开了环绕，音乐厅那行变灰点不了；打开音乐厅，环绕回关。
  */
 @Composable
@@ -61,12 +61,11 @@ fun AudioPanel(
     }
     fun selectSurroundLevel(level: String) {
         // 选了某档环绕就关掉音乐厅（互斥）；选“关”不动音乐厅。
-        change(settings.copy(surroundLevel = level, concertHall = if (level == "OFF") settings.concertHall else false))
+        change(settings.copy(surroundLevel = level, concertHallLevel = if (level == "OFF") settings.concertHallLevel else "OFF"))
     }
-    fun toggleConcertHall() {
-        val on = !settings.concertHall
-        // 打开音乐厅就把环绕回关（互斥）；关掉音乐厅不动环绕。
-        change(settings.copy(concertHall = on, surroundLevel = if (on) "OFF" else settings.surroundLevel))
+    fun selectConcertHallLevel(level: String) {
+        // 选了某档音乐厅就把环绕回关（互斥）；选“关”不动环绕。
+        change(settings.copy(concertHallLevel = level, surroundLevel = if (level == "OFF") settings.surroundLevel else "OFF"))
     }
     // 每行的动作（左右改值 / OK 执行）注册到 ViewModel，Activity 按下标调。
     SideEffect {
@@ -77,7 +76,9 @@ fun AudioPanel(
                     onCycle = { cycleOption(AudioSettings.SURROUND_LEVELS, settings.surroundLevel, it, ::selectSurroundLevel) },
                 ),
                 IptvViewModel.PanelRowAction(
-                    onActivate = { if (!surroundOn) toggleConcertHall() },
+                    // 音乐厅行：环绕开着时点不了（互斥）；左右在四档之间移，OK 往下一档。
+                    onActivate = { if (!surroundOn) cycleOption(AudioSettings.CONCERT_HALL_LEVELS, settings.concertHallLevel, 1, ::selectConcertHallLevel) },
+                    onCycle = { if (!surroundOn) cycleOption(AudioSettings.CONCERT_HALL_LEVELS, settings.concertHallLevel, it, ::selectConcertHallLevel) },
                 ),
                 IptvViewModel.PanelRowAction(
                     onActivate = { change(settings.copy(vocalBoost = !settings.vocalBoost)) },
@@ -156,15 +157,24 @@ fun AudioPanel(
                     }
                 }
                 item {
-                    // 音乐厅氛围：环绕开着时整行变灰、点不了（互斥）。
-                    AudioSwitchRow(
-                        label = "音乐厅氛围",
-                        note = "混响声场",
-                        checked = settings.concertHall,
-                        enabled = !surroundOn,
-                        highlighted = hl(1),
-                        onToggle = { if (!surroundOn) toggleConcertHall() },
-                    )
+                    // 音乐厅氛围：和环绕一样，标签 + 注释同一行，下面四个小开关：关 / 低 / 中 / 高。
+                    // 环绕开着时整行变灰、点不了（互斥）。
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .dSlashFocus(hl(1))
+                            .padding(vertical = 8.dp)
+                            .alpha(if (surroundOn) 0.4f else 1f),
+                    ) {
+                        LabelWithNote(label = "音乐厅氛围", note = "混响声场")
+                        Spacer(Modifier.height(10.dp))
+                        CompactChipRow(
+                            options = AudioSettings.CONCERT_HALL_LEVELS,
+                            selected = settings.concertHallLevel,
+                            enabled = !surroundOn,
+                            onSelect = ::selectConcertHallLevel,
+                        )
+                    }
                 }
                 item {
                     AudioSwitchRow(

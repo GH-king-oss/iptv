@@ -231,7 +231,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         _audioSettings.value = s
         viewModelScope.launch {
             store.setAudioSurround(s.surroundLevel)
-            store.setAudioConcertHall(s.concertHall)
+            store.setAudioConcertHall(s.concertHallLevel)
             store.setAudioVocalBoost(s.vocalBoost)
             store.setAudioVolumeLeveling(s.volumeLeveling)
             store.setAudioPreset(s.preset)
@@ -489,11 +489,16 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
             store.picMemc.collect { _pictureSettings.value = _pictureSettings.value.copy(memc = it) }
         }
         // 音效设置：存盘值读回来（第一次打开全是默认值：全关、预设原声）。
+        // 先跑一次音乐厅布尔→档位迁移（旧版 true 变成 MEDIUM），再开始收数。
+        viewModelScope.launch { store.migrateAudioConcertHall() }
         viewModelScope.launch {
             store.audioSurround.collect { _audioSettings.value = _audioSettings.value.copy(surroundLevel = it) }
         }
         viewModelScope.launch {
-            store.audioConcertHall.collect { _audioSettings.value = _audioSettings.value.copy(concertHall = it) }
+            store.audioConcertHall.collect {
+                val level = it.takeIf { v -> v in setOf("OFF", "LOW", "MEDIUM", "HIGH") } ?: "OFF"
+                _audioSettings.value = _audioSettings.value.copy(concertHallLevel = level)
+            }
         }
         viewModelScope.launch {
             store.audioVocalBoost.collect { _audioSettings.value = _audioSettings.value.copy(vocalBoost = it) }
