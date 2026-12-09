@@ -432,7 +432,7 @@ class MainActivity : ComponentActivity() {
                 backPressCount++
                 lastBackPressTime = now
                 if (backPressCount == 1) {
-                    vm.showStatus("按2次返回键退出")
+                    vm.showBackToast()
                 } else if (backPressCount >= 3) {
                     finish()
                     return true
