@@ -345,6 +345,23 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
      *  多按返回还撞上闪退）。报错条“直播源加载失败”不自动消失，不启动计时。 */
     private var statusJob: Job? = null
 
+    // 强制重画顶针：mpv 全屏下界面不主动重画，提示藏不住。
+    // 只在有提示时跑，每 500ms 推一个数；提示清掉后最后顶一次就彻底退出，不留常驻循环。
+    private val _recomposeTick = MutableStateFlow(0)
+    val recomposeTick: StateFlow<Int> = _recomposeTick.asStateFlow()
+    private var recomposeJob: Job? = null
+    private fun startRecomposePump() {
+        if (recomposeJob?.isActive == true) return
+        recomposeJob = viewModelScope.launch {
+            while (true) {
+                delay(500)
+                _recomposeTick.value++
+                if (_status.value == null) break
+            }
+            recomposeJob = null
+        }
+    }
+
     private val _loadingPlaylist = MutableStateFlow(false)
     val loadingPlaylist: StateFlow<Boolean> = _loadingPlaylist.asStateFlow()
 
@@ -599,6 +616,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         statusJob?.cancel()
         val text = _status.value ?: return
         if (text.contains("直播源加载失败")) return
+        startRecomposePump()
         statusJob = viewModelScope.launch {
             delay(3000)
             _status.value = null
@@ -1196,6 +1214,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         if (_status.value == msg && System.currentTimeMillis() - _statusShownAt.value < 3000L) return
         _status.value = msg
         _statusShownAt.value = System.currentTimeMillis()
+        startRecomposePump()
         restartStatusTimer()
     }
 

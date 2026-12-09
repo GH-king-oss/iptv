@@ -134,19 +134,8 @@ class MainActivity : ComponentActivity() {
             val screen by vm.screen.collectAsState()
             val status by vm.status.collectAsState()
             val statusShownAt by vm.statusShownAt.collectAsState()
+            val recomposeTick by vm.recomposeTick.collectAsState()
             val due by vm.dueReservation.collectAsState()
-            // 强制重画：mpv 全屏下界面不主动重画，提示藏不住。
-            // 上一版 LaunchedEffect(status) 没触发（只在状态变化时启动）。
-            // 改成常驻：有提示时每 500ms 顶一下整个界面重画，提示藏掉即停。
-            var recomposeTick by remember { mutableStateOf(0) }
-            LaunchedEffect(Unit) {
-                while (true) {
-                    delay(500)
-                    if (vm.status.value != null) recomposeTick++
-                }
-            }
-            @Suppress("UNUSED_VARIABLE")
-            val tickGuard = recomposeTick // 订阅，逼整个 setContent 重画
             val infoVisible by vm.infoBarVisible.collectAsState()
             val current by vm.current.collectAsState()
             val info by controller.info.collectAsState()
@@ -394,7 +383,7 @@ class MainActivity : ComponentActivity() {
                     delay(3000)
                     vm.clearStatus()
                 }
-                if (nowMillis - statusShownAt < 3000L) {
+                if (nowMillis - statusShownAt < 3000L && recomposeTick >= 0) {
                     FrostedStatusToast(text = status!!)
                 }
             }
