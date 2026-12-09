@@ -375,9 +375,16 @@ class MainActivity : ComponentActivity() {
             } else if (status != null && status!!.contains("节目单已更新")) {
                 // 节目单更新不弹窗，静默清除。
                 vm.clearStatus()
-            } else if (status != null && nowMillis - statusShownAt < 3000L) {
-                // 时间兜底：1 秒时钟每秒对表，超 3 秒直接藏，不依赖协程计时器。
-                FrostedStatusToast(text = status!!)
+            } else if (status != null) {
+                // 界面内 3 秒计时：提示出现就开始数，3 秒到清状态。
+                // 不依赖 ViewModel 计时器和 1 秒时钟——mpv 全屏下那两个没跑起来。
+                LaunchedEffect(status, statusShownAt) {
+                    delay(3000)
+                    vm.clearStatus()
+                }
+                if (nowMillis - statusShownAt < 3000L) {
+                    FrostedStatusToast(text = status!!)
+                }
             }
             }
         }
@@ -432,7 +439,7 @@ class MainActivity : ComponentActivity() {
                 backPressCount++
                 lastBackPressTime = now
                 if (backPressCount == 1) {
-                    vm.showBackToast()
+                    vm.showStatus("按2次返回键退出")
                 } else if (backPressCount >= 3) {
                     finish()
                     return true

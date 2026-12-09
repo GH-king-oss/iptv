@@ -1186,10 +1186,6 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         _statusShownAt.value = 0L
     }
 
-    /** 返回提示上次显示的时间戳（毫秒）：mpv 下返回键会被重复送达，计时器清掉状态后
-     *  重复送达会重新弹提示、永远挂住。showBackToast 5 秒内只显示一次。 */
-    private var lastBackToastAt = 0L
-
     /** 顶部毛玻璃提示条（3 秒自动消失）：比如“再按一次返回退出”。
      *  报错“直播源加载失败”不自动消失（restartStatusTimer 里拦住了）。
      *  同一条文字在 3 秒内已经在显示时，不重计时：返回键在个别设备上一次按压会多次送达，
@@ -1201,15 +1197,6 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         _status.value = msg
         _statusShownAt.value = System.currentTimeMillis()
         restartStatusTimer()
-    }
-
-    /** 返回提示专用：5 秒内只显示一次。重复送达的返回键不再重弹提示，
-     *  正常按 3 次退出不受影响（退出计数在 Activity 里另行维护）。 */
-    fun showBackToast() {
-        val now = System.currentTimeMillis()
-        if (now - lastBackToastAt < 5000L) return
-        lastBackToastAt = now
-        showStatus("按2次返回键退出")
     }
 
     // ---------- 节目单 ----------
