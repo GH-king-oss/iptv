@@ -134,7 +134,6 @@ class MainActivity : ComponentActivity() {
             val screen by vm.screen.collectAsState()
             val status by vm.status.collectAsState()
             val statusShownAt by vm.statusShownAt.collectAsState()
-            val recomposeTick by vm.recomposeTick.collectAsState()
             val due by vm.dueReservation.collectAsState()
             val infoVisible by vm.infoBarVisible.collectAsState()
             val current by vm.current.collectAsState()
@@ -377,13 +376,8 @@ class MainActivity : ComponentActivity() {
                 // 节目单更新不弹窗，静默清除。
                 vm.clearStatus()
             } else if (status != null) {
-                // 界面内 3 秒计时：提示出现就开始数，3 秒到清状态。
-                // 不依赖 ViewModel 计时器和 1 秒时钟——mpv 全屏下那两个没跑起来。
-                LaunchedEffect(status, statusShownAt) {
-                    delay(3000)
-                    vm.clearStatus()
-                }
-                if (nowMillis - statusShownAt < 3000L && recomposeTick >= 0) {
+                // 一般提示 3 秒自动消失（ViewModel 计时器清状态 + 下面时间条件兜底）。
+                if (nowMillis - statusShownAt < 3000L) {
                     FrostedStatusToast(text = status!!)
                 }
             }
@@ -393,9 +387,9 @@ class MainActivity : ComponentActivity() {
 
     private var pendingJumpChannelId: String? = null
 
-    /** 全屏退出防误触：干净全屏要按 3 次返回才退出（用户定，2026-12-08）。
-     * 第 1 次提示“按2次返回键退出”，第 2 次不提醒只计数，第 3 次退出。
-     * 两次按压间隔超过 2 秒就重新计数。收信息栏、从别的界面回全屏那一下不算数。 */
+    /** 全屏退出防误触：干净全屏要连按 3 次返回才退出（用户定，2026-12-08；
+     *  2026-12-10 起不再弹“按2次返回键退出”提示，3 次只计数不提示）。
+     *  两次按压间隔超过 2 秒就重新计数。收信息栏、从别的界面回全屏那一下不算数。 */
     private var lastBackPressTime = 0L
     private var backPressCount = 0
     /** 菜单里 OK 长按收藏：按下时间戳。只在菜单已开时按下才记，开菜单那一下不算。 */
@@ -423,10 +417,9 @@ class MainActivity : ComponentActivity() {
                 vm.settingsBackToCategories()
                 return true
             }
-            // 全屏根界面：必须要按 3 次返回才退出，防误操作（用户定，2026-12-08）。
+            // 全屏根界面：必须要连按 3 次返回才退出，防误操作（用户定，2026-12-08）。
             // 第 1 次：信息栏/按钮排出来就先收起来，只收，不计入退出的 3 次。
-            // 干净全屏：第 1 次提示“按2次返回键退出”，第 2 次不提醒只计数，
-            // 第 3 次（每次间隔 2 秒内）退出。超时重新计数。
+            // 干净全屏：连按 3 次（每次间隔 2 秒内）直接退出，不再弹提示。超时重新计数。
             if (vm.screen.value == Screen.PLAYER && !vm.menuOpen.value) {
                 if (vm.controlsVisible.value || vm.infoBarVisible.value) {
                     vm.hideControls()
@@ -439,9 +432,7 @@ class MainActivity : ComponentActivity() {
                 if (now - lastBackPressTime > 2000) backPressCount = 0
                 backPressCount++
                 lastBackPressTime = now
-                if (backPressCount == 1) {
-                    vm.showStatus("按2次返回键退出")
-                } else if (backPressCount >= 3) {
+                if (backPressCount >= 3) {
                     finish()
                     return true
                 }

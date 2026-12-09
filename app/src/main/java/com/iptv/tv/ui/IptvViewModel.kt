@@ -345,23 +345,6 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
      *  多按返回还撞上闪退）。报错条“直播源加载失败”不自动消失，不启动计时。 */
     private var statusJob: Job? = null
 
-    // 强制重画顶针：mpv 全屏下界面不主动重画，提示藏不住。
-    // 只在有提示时跑，每 500ms 推一个数；提示清掉后最后顶一次就彻底退出，不留常驻循环。
-    private val _recomposeTick = MutableStateFlow(0)
-    val recomposeTick: StateFlow<Int> = _recomposeTick.asStateFlow()
-    private var recomposeJob: Job? = null
-    private fun startRecomposePump() {
-        if (recomposeJob?.isActive == true) return
-        recomposeJob = viewModelScope.launch {
-            while (true) {
-                delay(500)
-                _recomposeTick.value++
-                if (_status.value == null) break
-            }
-            recomposeJob = null
-        }
-    }
-
     private val _loadingPlaylist = MutableStateFlow(false)
     val loadingPlaylist: StateFlow<Boolean> = _loadingPlaylist.asStateFlow()
 
@@ -616,7 +599,6 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         statusJob?.cancel()
         val text = _status.value ?: return
         if (text.contains("直播源加载失败")) return
-        startRecomposePump()
         statusJob = viewModelScope.launch {
             delay(3000)
             _status.value = null
@@ -1204,17 +1186,16 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         _statusShownAt.value = 0L
     }
 
-    /** 顶部毛玻璃提示条（3 秒自动消失）：比如“再按一次返回退出”。
+    /** 顶部毛玻璃提示条（3 秒自动消失）：比如收藏成功之类的提示。
      *  报错“直播源加载失败”不自动消失（restartStatusTimer 里拦住了）。
-     *  同一条文字在 3 秒内已经在显示时，不重计时：返回键在个别设备上一次按压会多次送达，
-     *  每次都重计时会让“按2次返回键退出”永远不消失；保持第一次的 3 秒倒计时，
+     *  同一条文字在 3 秒内已经在显示时，不重计时：个别设备上一次操作会多次送达，
+     *  每次都重计时会让提示永远不消失；保持第一次的 3 秒倒计时，
      *  3 秒后照常消失。若同文已过期（计时任务没跑完、状态残留），重新显示并重计时。
      *  退出计数（backPressCount）不受影响，仍由 Activity 另行维护。 */
     fun showStatus(msg: String) {
         if (_status.value == msg && System.currentTimeMillis() - _statusShownAt.value < 3000L) return
         _status.value = msg
         _statusShownAt.value = System.currentTimeMillis()
-        startRecomposePump()
         restartStatusTimer()
     }
 
