@@ -180,13 +180,16 @@ data class AudioSettings(
         val HEADPHONE_PRESET_LABELS: List<Pair<String, String>> = listOf(
             "AKG_K240" to "AKG K240 MKII", "SONY_XM5" to "Sony XM5", "AIRPODS_PRO" to "AirPods Pro",
         )
-        /** 通用预设 10 段增益（频点 31/62/125/250/500/1k/2k/4k/8k/16k Hz）。 */
+        /** 通用预设 10 段增益（频点 31/62/125/250/500/1k/2k/4k/8k/16k Hz）。
+         * 2026-12-09 加量：原来 ±2~5dB 在电视喇叭上听不出（低频段 31/62Hz 喇叭根本
+         * 发不出来）。低音重心上移到 125/250Hz（喇叭能发出来），各档增益提到 +4~+6dB；
+         * 清澈砍低中频浑浊、抬高频；影院低频高频一起抬。原声仍全 0。末端有限幅器兜底。 */
         val GENERIC_BAND_FREQS: List<Int> = listOf(31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000)
         val GENERIC_PRESET_GAINS: Map<String, List<Double>> = mapOf(
             "ORIGINAL" to listOf(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
-            "CINEMA" to listOf(3.0, 3.0, 2.0, 0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 2.0),
-            "BASS" to listOf(5.0, 4.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
-            "CLEAR" to listOf(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 3.0, 2.0, 0.0),
+            "CINEMA" to listOf(5.0, 5.0, 4.0, 2.0, 0.0, 0.0, 1.0, 3.0, 4.0, 4.0),
+            "BASS" to listOf(6.0, 6.0, 6.0, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+            "CLEAR" to listOf(0.0, 0.0, 0.0, -2.0, -1.0, 1.0, 4.0, 5.0, 4.0, 2.0),
         )
         /** 环绕后环声道增益：低/中/高（前声道保持原音量，只调后环）。 */
         val SURROUND_REAR_GAIN: Map<String, Double> = mapOf(
@@ -296,10 +299,12 @@ data class AudioSettings(
                     stages += "equalizer=f=${GENERIC_BAND_FREQS[i]}:width_type=q:width=1:g=$g"
                 }
             }
-            // 3. 人声增强：2k/4k 各 +3dB，Q=1，对白更清晰。
+            // 3. 人声增强：1k +3dB、2k/4k 各 +6dB，Q=1，对白更清晰（2026-12-09 用户反馈
+            //    原来 2k/4k +3dB 在电视喇叭上听不出，提到 +6dB 并补 1k +3dB）。
             if (s.vocalBoost) {
-                stages += "equalizer=f=2000:width_type=q:width=1:g=3"
-                stages += "equalizer=f=4000:width_type=q:width=1:g=3"
+                stages += "equalizer=f=1000:width_type=q:width=1:g=3"
+                stages += "equalizer=f=2000:width_type=q:width=1:g=6"
+                stages += "equalizer=f=4000:width_type=q:width=1:g=6"
             }
             // 4. 环绕上混（pan 立体声→5.1，后环声道按档位给增益）或音乐厅混响
             //    （aecho，按档位低/中/高）；二者互斥，环绕优先，音乐厅只在环绕关时才进链。
@@ -317,8 +322,10 @@ data class AudioSettings(
             } else {
                 CONCERT_HALL_AECHO[s.concertHallLevel]?.let { stages += it }
             }
-            // 5. 音量均衡：动态归一化，大小声自动拉平。
-            if (s.volumeLeveling) stages += "dynaudnorm"
+            // 5. 音量均衡：动态归一化，大小声自动拉平（2026-12-09 用户反馈默认太弱听不出：
+            //    帧长 500→250ms 反应更快，最大放大 10→20 倍轻声抬得更高，压缩 0→10 压得更紧；
+            //    峰值上限仍 0.95，帧长仍远长于单个音节，不会在平稳对白上抽吸）。
+            if (s.volumeLeveling) stages += "dynaudnorm=f=250:m=20:s=10"
             // 6. 限幅器兜底：EQ 提升 + 多效果叠加也不爆音；只限峰，不自动抬音量。
             if (stages.isNotEmpty()) stages += "alimiter=limit=0.95:level=false"
             return stages.joinToString(",")
