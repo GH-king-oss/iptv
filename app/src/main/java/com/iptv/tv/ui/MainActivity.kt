@@ -394,19 +394,23 @@ class MainActivity : ComponentActivity() {
             // 诊断用临时浮层：显示 BackToast 日志，手机没 logcat 也能截图。找到原因后删掉。
             if (debugLog.isNotEmpty()) {
                 Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .background(Color.Black.copy(alpha = 0.75f))
-                        .padding(8.dp)
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.BottomCenter
                 ) {
-                    Column {
-                        debugLog.forEach { line ->
-                            Text(
-                                text = line,
-                                color = Color.Green,
-                                fontSize = 10.sp,
-                            )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color.Black.copy(alpha = 0.75f))
+                            .padding(8.dp)
+                    ) {
+                        Column {
+                            debugLog.forEach { line ->
+                                Text(
+                                    text = line,
+                                    color = Color.Green,
+                                    fontSize = 10.sp,
+                                )
+                            }
                         }
                     }
                 }
