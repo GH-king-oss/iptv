@@ -144,34 +144,65 @@ data class HeadphonePreset(val preampDb: Double, val filters: List<EqFilter>)
 /**
  * 音效设置（音效面板，mpv 专属；Media3 忽略）。
  * 值全部用字符串/布尔存 DataStore，改动即生效、自动保存。
- * 环绕档位 OFF=关、LOW=低、MEDIUM=中、HIGH=高；音乐厅档位同样 OFF/LOW/MEDIUM/HIGH；
- * 二者互斥（面板里保证不同时开）。
+ * 环绕档位 OFF=关、LOW=临境、MEDIUM=磅礴、HIGH=穹顶；音乐厅档位 OFF=关、LOW=小型室内、
+ * MEDIUM=中型剧场、HIGH=大型大厅；二者互斥（面板里保证不同时开）。
+ * 混响延迟 OFF=关、LOW=咫尺（+20ms）、MEDIUM=萦绕（+60ms）、HIGH=浩瀚（+120ms）：
+ * 预延迟，只在音乐厅开着时生效（加到音乐厅 aecho 的每个延迟节点上）。
+ * 声音延迟 OFF=关、LOW=轻灵（113ms）、MEDIUM=悠远（211ms）、HIGH=空谷（337ms）：
+ * 独立单次回声，不依赖音乐厅。
+ * 人声增强 OFF=关、LOW=清晰、MEDIUM=透彻、HIGH=极致：3000Hz 单峰，+2.5/+4.0/+5.5dB。
  * 预设 ORIGINAL=原声（平直）、CINEMA=影院、BASS=低音、CLEAR=清澈；
  * AKG/Sony/AirPods 是 AutoEq 十段实测曲线（见 HEADPHONE_PRESETS）。
  */
 data class AudioSettings(
     val surroundLevel: String = "OFF",
     val concertHallLevel: String = "OFF",
-    val vocalBoost: Boolean = false,
+    val reverbDelay: String = "OFF",
+    val echoDelay: String = "OFF",
+    val vocalBoost: String = "OFF",
     val volumeLeveling: Boolean = false,
     val preset: String = "ORIGINAL",
 ) {
     companion object {
-        /** 环绕档位（面板第二行四个小开关的顺序）。 */
+        /** 环绕档位（面板四个小开关的顺序；只改名，参数不动）。 */
         val SURROUND_LEVELS: List<Pair<String, String>> = listOf(
-            "OFF" to "关", "LOW" to "低", "MEDIUM" to "中", "HIGH" to "高",
+            "OFF" to "关", "LOW" to "临境", "MEDIUM" to "磅礴", "HIGH" to "穹顶",
         )
-        /** 音乐厅档位（面板第二行四个小开关的顺序，和环绕一样）。 */
+        /** 音乐厅档位（面板四个小开关的顺序；只改名）。 */
         val CONCERT_HALL_LEVELS: List<Pair<String, String>> = listOf(
-            "OFF" to "关", "LOW" to "低", "MEDIUM" to "中", "HIGH" to "高",
+            "OFF" to "关", "LOW" to "小型室内", "MEDIUM" to "中型剧场", "HIGH" to "大型大厅",
         )
-        /** 音乐厅混响 aecho 参数（in_gain:out_gain:delays:decays）：
-         * 中档就是原来唯一的强度（0.8:0.7:60|120|240:0.4|0.3|0.2）；
-         * 低档延迟更短、衰减更小、输出更轻，高档延迟更长、衰减更大、输出更强。 */
+        /** 混响延迟档位：预延迟偏移量（ms），加到音乐厅 aecho 的每个延迟节点上。 */
+        val REVERB_DELAY_LEVELS: List<Pair<String, String>> = listOf(
+            "OFF" to "关", "LOW" to "咫尺", "MEDIUM" to "萦绕", "HIGH" to "浩瀚",
+        )
+        val REVERB_DELAY_MS: Map<String, Int> = mapOf(
+            "LOW" to 20, "MEDIUM" to 60, "HIGH" to 120,
+        )
+        /** 声音延迟档位：独立单次空间回声（单抽头 aecho，毫秒数取质数防共振）。 */
+        val ECHO_DELAY_LEVELS: List<Pair<String, String>> = listOf(
+            "OFF" to "关", "LOW" to "轻灵", "MEDIUM" to "悠远", "HIGH" to "空谷",
+        )
+        val ECHO_DELAY_AECHO: Map<String, String> = mapOf(
+            "LOW" to "aecho=0.85:0.50:113:0.25",
+            "MEDIUM" to "aecho=0.85:0.55:211:0.30",
+            "HIGH" to "aecho=0.80:0.60:337:0.35",
+        )
+        /** 人声增强档位：3000Hz 单峰（Q=1.2）增益。 */
+        val VOCAL_BOOST_LEVELS: List<Pair<String, String>> = listOf(
+            "OFF" to "关", "LOW" to "清晰", "MEDIUM" to "透彻", "HIGH" to "极致",
+        )
+        val VOCAL_BOOST_GAIN: Map<String, Double> = mapOf(
+            "LOW" to 2.5, "MEDIUM" to 4.0, "HIGH" to 5.5,
+        )
+        /** 音乐厅混响 aecho 参数（in_gain:out_gain:delays:decays）。
+         * 2026-12-09 黄金值：Gemini 互质延迟（23/47/89、43/89/167/251、67/131/223/337，
+         * 旧等比倍增 40/80/160 易梳状滤波金属感）+ DeepSeek 输出音量递进（0.4/0.6/0.75，
+         * 大厅旧 0.9 易削波）；中/大档 4 抽头漫反射。 */
         val CONCERT_HALL_AECHO: Map<String, String> = mapOf(
-            "LOW" to "aecho=0.8:0.5:40|80|160:0.25|0.2|0.12",
-            "MEDIUM" to "aecho=0.8:0.7:60|120|240:0.4|0.3|0.2",
-            "HIGH" to "aecho=0.8:0.9:90|180|360:0.55|0.45|0.3",
+            "LOW" to "aecho=0.85:0.4:23|47|89:0.22|0.14|0.08",
+            "MEDIUM" to "aecho=0.80:0.6:43|89|167|251:0.32|0.22|0.14|0.08",
+            "HIGH" to "aecho=0.75:0.75:67|131|223|337:0.42|0.30|0.20|0.11",
         )
         /** 通用预设（面板第一行顺序：影院 / 原声 / 低音 / 清澈）。 */
         val GENERIC_PRESET_LABELS: List<Pair<String, String>> = listOf(
@@ -181,15 +212,16 @@ data class AudioSettings(
             "AKG_K240" to "AKG K240 MKII", "SONY_XM5" to "Sony XM5", "AIRPODS_PRO" to "AirPods Pro",
         )
         /** 通用预设 10 段增益（频点 31/62/125/250/500/1k/2k/4k/8k/16k Hz）。
-         * 2026-12-09 加量：原来 ±2~5dB 在电视喇叭上听不出（低频段 31/62Hz 喇叭根本
-         * 发不出来）。低音重心上移到 125/250Hz（喇叭能发出来），各档增益提到 +4~+6dB；
-         * 清澈砍低中频浑浊、抬高频；影院低频高频一起抬。原声仍全 0。末端有限幅器兜底。 */
+         * 2026-12-09 电视喇叭专用数值：31Hz 电视发不出来（拉高只耗功率破音，故全削减）；
+         * 低频压在 62/125Hz（喇叭能发出来）；250Hz 是电视箱体盒音重灾区（影院/清澈削减）；
+         * 清澈 500Hz +1dB 补人声厚度（砍了 250Hz 又减低频，人声易瘦干；500Hz 高于箱体
+         * 共振区，补厚度不带回浑浊）。原声仍全 0。末端有限幅器兜底。 */
         val GENERIC_BAND_FREQS: List<Int> = listOf(31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000)
         val GENERIC_PRESET_GAINS: Map<String, List<Double>> = mapOf(
             "ORIGINAL" to listOf(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
-            "CINEMA" to listOf(5.0, 5.0, 4.0, 2.0, 0.0, 0.0, 1.0, 3.0, 4.0, 4.0),
-            "BASS" to listOf(6.0, 6.0, 6.0, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
-            "CLEAR" to listOf(0.0, 0.0, 0.0, -2.0, -1.0, 1.0, 4.0, 5.0, 4.0, 2.0),
+            "CINEMA" to listOf(-2.0, 5.0, 4.5, -1.5, -1.0, 1.0, 2.5, 3.5, 3.0, 2.0),
+            "BASS" to listOf(-3.0, 7.5, 8.0, 1.5, -2.0, -1.5, 1.0, 2.0, 2.5, 1.5),
+            "CLEAR" to listOf(-4.0, -2.0, -1.0, -3.0, 1.0, 2.0, 4.0, 5.0, 5.0, 4.5),
         )
         /** 环绕后环声道增益：低/中/高（前声道保持原音量，只调后环）。 */
         val SURROUND_REAR_GAIN: Map<String, Double> = mapOf(
@@ -258,8 +290,10 @@ data class AudioSettings(
 
         /**
          * 把音效设置拼成一条 mpv af 音频滤镜链。
-         * 顺序：音量（preamp）→ 均衡器（预设）→ 人声增强 → 环绕上混或音乐厅混响
-         * → 音量均衡 → 限幅器。关掉的环节直接跳过；全关且预设原声时返回 ""（af 清空）。
+         * 顺序（固定 7 步，关掉的环节直接跳过）：1 音量（preamp）→ 2 均衡器（预设）
+         * → 3 人声增强 → 4 环绕上混或音乐厅混响（混响延迟偏移量直接折进音乐厅 aecho
+         * 的延迟节点）→ 5 声音延迟（独立回声）→ 6 音量均衡 → 7 限幅器。
+         * 全关且预设原声时返回 ""（af 清空）。
          * outputChannels 是 mpv 实际输出声道数（MpvEngine 探出来的）：>2 才真上混 5.1，
          * 立体声（<=2）时环绕改成立体声加宽——5.1 上混在立体声喇叭上会被混回立体声、
          * 听不出变化；加宽直接拉大左右差，立体声喇叭也听得出。默认 2（加宽，安全）。
@@ -275,6 +309,18 @@ data class AudioSettings(
          * 立体声加宽用 extrastereo（m 按档位 1.5/2.5/4.0）；
          * 音量均衡用 dynaudnorm（直播不用 loudnorm，会抽风）。
          */
+        /** 混响延迟：把预延迟偏移量（ms）加到 aecho 的每个延迟节点上。
+         * 例：中型剧场 43|89|167|251 +60ms → 103|149|227|311。 */
+        fun shiftAechoDelays(aecho: String, offsetMs: Int): String {
+            if (offsetMs == 0) return aecho
+            val parts = aecho.split(":")
+            if (parts.size < 4) return aecho
+            val shifted = parts[2].split("|").joinToString("|") { d ->
+                (d.toIntOrNull()?.plus(offsetMs) ?: return aecho).toString()
+            }
+            return listOf(parts[0], parts[1], shifted, parts[3]).joinToString(":") +
+                if (parts.size > 4) ":" + parts.drop(4).joinToString(":") else ""
+        }
         fun buildAfChain(s: AudioSettings, outputChannels: Int = 2): String {
             val stages = mutableListOf<String>()
             val hp = HEADPHONE_PRESETS[s.preset]
@@ -299,15 +345,14 @@ data class AudioSettings(
                     stages += "equalizer=f=${GENERIC_BAND_FREQS[i]}:width_type=q:width=1:g=$g"
                 }
             }
-            // 3. 人声增强：1k +3dB、2k/4k 各 +6dB，Q=1，对白更清晰（2026-12-09 用户反馈
-            //    原来 2k/4k +3dB 在电视喇叭上听不出，提到 +6dB 并补 1k +3dB）。
-            if (s.vocalBoost) {
-                stages += "equalizer=f=1000:width_type=q:width=1:g=3"
-                stages += "equalizer=f=2000:width_type=q:width=1:g=6"
-                stages += "equalizer=f=4000:width_type=q:width=1:g=6"
+            // 3. 人声增强：3000Hz 单峰，Q=1.2，对白更清晰（2026-12-09 定稿：Gemini 版，
+            //    只推 3kHz 一个点；+2.5/+4.0/+5.5dB，3kHz 是人耳最敏感区，上限 +5.5dB 防齿音发冲）。
+            VOCAL_BOOST_GAIN[s.vocalBoost]?.let { g ->
+                stages += "equalizer=f=3000:width_type=q:width=1.2:g=$g"
             }
             // 4. 环绕上混（pan 立体声→5.1，后环声道按档位给增益）或音乐厅混响
-            //    （aecho，按档位低/中/高）；二者互斥，环绕优先，音乐厅只在环绕关时才进链。
+            //    （aecho，按档位小型室内/中型剧场/大型大厅）；二者互斥，环绕优先，音乐厅只在环绕关时才进链。
+            //    混响延迟（预延迟偏移）直接折进音乐厅 aecho 的每个延迟节点；音乐厅关着时混响延迟不起作用。
             //    输出是立体声时环绕改成立体声加宽（extrastereo，m 按档位 1.5/2.5/4.0）：
             //    5.1 上混在立体声喇叭上会被混回立体声、听不出变化；加宽直接拉大左右差，
             //    立体声喇叭也听得出。输出多声道（>2）时才真上混 5.1。
@@ -320,13 +365,19 @@ data class AudioSettings(
                     stages += "extrastereo=m=$m"
                 }
             } else {
-                CONCERT_HALL_AECHO[s.concertHallLevel]?.let { stages += it }
+                CONCERT_HALL_AECHO[s.concertHallLevel]?.let { aecho ->
+                    val offset = REVERB_DELAY_MS[s.reverbDelay] ?: 0
+                    stages += shiftAechoDelays(aecho, offset)
+                }
             }
-            // 5. 音量均衡：动态归一化，大小声自动拉平（2026-12-09 用户反馈默认太弱听不出：
+            // 5. 声音延迟：独立单次空间回声（单抽头 aecho），不依赖音乐厅；和音乐厅一起开
+            //    就是混响加回声（串联，链尾有限幅器兜底）。
+            ECHO_DELAY_AECHO[s.echoDelay]?.let { stages += it }
+            // 6. 音量均衡：动态归一化，大小声自动拉平（2026-12-09 用户反馈默认太弱听不出：
             //    帧长 500→250ms 反应更快，最大放大 10→20 倍轻声抬得更高，压缩 0→10 压得更紧；
             //    峰值上限仍 0.95，帧长仍远长于单个音节，不会在平稳对白上抽吸）。
             if (s.volumeLeveling) stages += "dynaudnorm=f=250:m=20:s=10"
-            // 6. 限幅器兜底：EQ 提升 + 多效果叠加也不爆音；只限峰，不自动抬音量。
+            // 7. 限幅器兜底：EQ 提升 + 多效果叠加也不爆音；只限峰，不自动抬音量。
             if (stages.isNotEmpty()) stages += "alimiter=limit=0.95:level=false"
             return stages.joinToString(",")
         }

@@ -65,7 +65,13 @@ class AppStore(private val context: Context) {
         private val AUDIO_CONCERT_HALL_MIGRATED = booleanPreferencesKey("audio_concert_hall_migrated")
         // 旧版音乐厅是布尔开关（同名 key "audio_concert_hall"）：只在一次性迁移里读，读完删除。
         private val AUDIO_CONCERT_HALL_OLD = booleanPreferencesKey("audio_concert_hall")
-        private val AUDIO_VOCAL_BOOST = booleanPreferencesKey("audio_vocal_boost")
+        private val AUDIO_REVERB_DELAY = stringPreferencesKey("audio_reverb_delay")
+        private val AUDIO_ECHO_DELAY = stringPreferencesKey("audio_echo_delay")
+        // 人声增强 2026-12-09 由布尔开关改四档（OFF/LOW/MEDIUM/HIGH，存新 key
+        // "audio_vocal_boost_level"）；旧布尔 key "audio_vocal_boost" 只在一次性迁移里读，读完删除。
+        private val AUDIO_VOCAL_BOOST = stringPreferencesKey("audio_vocal_boost_level")
+        private val AUDIO_VOCAL_BOOST_OLD = booleanPreferencesKey("audio_vocal_boost")
+        private val AUDIO_VOCAL_MIGRATED = booleanPreferencesKey("audio_vocal_migrated")
         private val AUDIO_VOLUME_LEVELING = booleanPreferencesKey("audio_volume_leveling")
         private val AUDIO_PRESET = stringPreferencesKey("audio_preset")
     }
@@ -128,10 +134,13 @@ class AppStore(private val context: Context) {
     val picColorPreset: Flow<String> = context.dataStore.data.map { it[PIC_COLOR_PRESET] ?: "ORIGINAL" }
     val picMemc: Flow<Boolean> = context.dataStore.data.map { it[PIC_MEMC] ?: false }
 
-    // 音效设置（mpv 专属）：环绕 OFF/LOW/MEDIUM/HIGH，默认 OFF；音乐厅同档位，默认 OFF；预设默认原声。
+    // 音效设置（mpv 专属）：环绕 OFF/LOW/MEDIUM/HIGH，默认 OFF；音乐厅同档位，默认 OFF；
+    // 混响延迟/声音延迟/人声增强同档位制，默认 OFF；预设默认原声。
     val audioSurround: Flow<String> = context.dataStore.data.map { it[AUDIO_SURROUND] ?: "OFF" }
     val audioConcertHall: Flow<String> = context.dataStore.data.map { it[AUDIO_CONCERT_HALL_LEVEL] ?: "OFF" }
-    val audioVocalBoost: Flow<Boolean> = context.dataStore.data.map { it[AUDIO_VOCAL_BOOST] ?: false }
+    val audioReverbDelay: Flow<String> = context.dataStore.data.map { it[AUDIO_REVERB_DELAY] ?: "OFF" }
+    val audioEchoDelay: Flow<String> = context.dataStore.data.map { it[AUDIO_ECHO_DELAY] ?: "OFF" }
+    val audioVocalBoost: Flow<String> = context.dataStore.data.map { it[AUDIO_VOCAL_BOOST] ?: "OFF" }
     val audioVolumeLeveling: Flow<Boolean> = context.dataStore.data.map { it[AUDIO_VOLUME_LEVELING] ?: false }
     val audioPreset: Flow<String> = context.dataStore.data.map { it[AUDIO_PRESET] ?: "ORIGINAL" }
 
@@ -222,7 +231,21 @@ class AppStore(private val context: Context) {
             it[AUDIO_CONCERT_HALL_MIGRATED] = true
         }
     }
-    suspend fun setAudioVocalBoost(v: Boolean) = context.dataStore.edit { it[AUDIO_VOCAL_BOOST] = v }
+    suspend fun setAudioReverbDelay(v: String) = context.dataStore.edit { it[AUDIO_REVERB_DELAY] = v }
+    suspend fun setAudioEchoDelay(v: String) = context.dataStore.edit { it[AUDIO_ECHO_DELAY] = v }
+    /** 人声增强布尔开关 → 四档一次性迁移：旧版 true 变成 "MEDIUM"（透彻，原来 +6dB 那档
+     *  的近似强度），false 变成 "OFF"；只跑一次，跑完删掉旧 key。ViewModel 启动时先调它再读数。 */
+    suspend fun migrateAudioVocalBoost() {
+        val prefs = context.dataStore.data.first()
+        if (prefs[AUDIO_VOCAL_MIGRATED] == true) return
+        val old = prefs[AUDIO_VOCAL_BOOST_OLD]
+        context.dataStore.edit {
+            if (old == true) it[AUDIO_VOCAL_BOOST] = "MEDIUM"
+            it.remove(AUDIO_VOCAL_BOOST_OLD)
+            it[AUDIO_VOCAL_MIGRATED] = true
+        }
+    }
+    suspend fun setAudioVocalBoost(v: String) = context.dataStore.edit { it[AUDIO_VOCAL_BOOST] = v }
     suspend fun setAudioVolumeLeveling(v: Boolean) = context.dataStore.edit { it[AUDIO_VOLUME_LEVELING] = v }
     suspend fun setAudioPreset(v: String) = context.dataStore.edit { it[AUDIO_PRESET] = v }
     suspend fun setActivePlaylistId(id: String) = context.dataStore.edit { it[ACTIVE_PLAYLIST_ID] = id }
@@ -311,7 +334,16 @@ class AppStore(private val context: Context) {
                         else -> v
                     }
                     "audio_concert_hall_level" -> prefs[AUDIO_CONCERT_HALL_LEVEL] = v
-                    "audio_vocal_boost" -> prefs[AUDIO_VOCAL_BOOST] = v.toBoolean()
+                    "audio_reverb_delay" -> prefs[AUDIO_REVERB_DELAY] = v
+                    "audio_echo_delay" -> prefs[AUDIO_ECHO_DELAY] = v
+                    // 旧备份里的 "audio_vocal_boost" 是布尔文本：true→MEDIUM，false→OFF；
+                    // 新备份用 "audio_vocal_boost_level" 直接存档位。
+                    "audio_vocal_boost" -> prefs[AUDIO_VOCAL_BOOST] = when (v) {
+                        "true" -> "MEDIUM"
+                        "false" -> "OFF"
+                        else -> v
+                    }
+                    "audio_vocal_boost_level" -> prefs[AUDIO_VOCAL_BOOST] = v
                     "audio_volume_leveling" -> prefs[AUDIO_VOLUME_LEVELING] = v.toBoolean()
                     "audio_preset" -> prefs[AUDIO_PRESET] = v
                 }

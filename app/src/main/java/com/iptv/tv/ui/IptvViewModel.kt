@@ -228,13 +228,20 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     private val _audioSettings = MutableStateFlow(AudioSettings())
     val audioSettings: StateFlow<AudioSettings> = _audioSettings.asStateFlow()
     fun setAudioSettings(s: AudioSettings) {
-        _audioSettings.value = s
+        // 互斥兜底：环绕和音乐厅不同时开（面板选档时已保证，这里再拦一次防存盘状态不一致）；
+        // 环绕优先，和 buildAfChain 的顺序一致。
+        val norm = if (s.surroundLevel != "OFF" && s.concertHallLevel != "OFF") {
+            s.copy(concertHallLevel = "OFF")
+        } else s
+        _audioSettings.value = norm
         viewModelScope.launch {
-            store.setAudioSurround(s.surroundLevel)
-            store.setAudioConcertHall(s.concertHallLevel)
-            store.setAudioVocalBoost(s.vocalBoost)
-            store.setAudioVolumeLeveling(s.volumeLeveling)
-            store.setAudioPreset(s.preset)
+            store.setAudioSurround(norm.surroundLevel)
+            store.setAudioConcertHall(norm.concertHallLevel)
+            store.setAudioReverbDelay(norm.reverbDelay)
+            store.setAudioEchoDelay(norm.echoDelay)
+            store.setAudioVocalBoost(norm.vocalBoost)
+            store.setAudioVolumeLeveling(norm.volumeLeveling)
+            store.setAudioPreset(norm.preset)
         }
     }
 
@@ -489,8 +496,9 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
             store.picMemc.collect { _pictureSettings.value = _pictureSettings.value.copy(memc = it) }
         }
         // 音效设置：存盘值读回来（第一次打开全是默认值：全关、预设原声）。
-        // 先跑一次音乐厅布尔→档位迁移（旧版 true 变成 MEDIUM），再开始收数。
+        // 先跑一次音乐厅、人声增强的布尔→档位迁移，再开始收数。
         viewModelScope.launch { store.migrateAudioConcertHall() }
+        viewModelScope.launch { store.migrateAudioVocalBoost() }
         viewModelScope.launch {
             store.audioSurround.collect { _audioSettings.value = _audioSettings.value.copy(surroundLevel = it) }
         }
@@ -501,7 +509,22 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         viewModelScope.launch {
-            store.audioVocalBoost.collect { _audioSettings.value = _audioSettings.value.copy(vocalBoost = it) }
+            store.audioReverbDelay.collect {
+                val level = it.takeIf { v -> v in setOf("OFF", "LOW", "MEDIUM", "HIGH") } ?: "OFF"
+                _audioSettings.value = _audioSettings.value.copy(reverbDelay = level)
+            }
+        }
+        viewModelScope.launch {
+            store.audioEchoDelay.collect {
+                val level = it.takeIf { v -> v in setOf("OFF", "LOW", "MEDIUM", "HIGH") } ?: "OFF"
+                _audioSettings.value = _audioSettings.value.copy(echoDelay = level)
+            }
+        }
+        viewModelScope.launch {
+            store.audioVocalBoost.collect {
+                val level = it.takeIf { v -> v in setOf("OFF", "LOW", "MEDIUM", "HIGH") } ?: "OFF"
+                _audioSettings.value = _audioSettings.value.copy(vocalBoost = level)
+            }
         }
         viewModelScope.launch {
             store.audioVolumeLeveling.collect { _audioSettings.value = _audioSettings.value.copy(volumeLeveling = it) }
@@ -1158,8 +1181,12 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** 顶部毛玻璃提示条（3 秒自动消失）：比如“再按一次返回退出”。
-     *  报错“直播源加载失败”不自动消失（restartStatusTimer 里拦住了）。 */
+     *  报错“直播源加载失败”不自动消失（restartStatusTimer 里拦住了）。
+     *  同一条文字已经在显示时，不重计时：返回键在个别设备上一次按压会多次送达，
+     *  每次都重计时会让“按2次返回键退出”永远不消失；保持第一次的 3 秒倒计时，
+     *  3 秒后照常消失。退出计数（backPressCount）不受影响，仍由 Activity 另行维护。 */
     fun showStatus(msg: String) {
+        if (_status.value == msg) return
         _status.value = msg
         restartStatusTimer()
     }

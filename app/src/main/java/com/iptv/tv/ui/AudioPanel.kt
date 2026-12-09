@@ -38,9 +38,11 @@ import com.iptv.tv.theme.dSlashFocus
  * 深色毛玻璃，背景跟着主菜单遮罩强度；选中项青色玻璃效果；开关都是滑动开关；
  * 改动即生效、自动保存，没有保存按钮；底部没有提示文字。
  * 遥控器：上下换行、左右改值、OK 确认/切换、返回退出。
- * 行：0 环绕（标签 + 关/低/中/高四个小开关）、1 音乐厅氛围（标签 + 关/低/中/高四个小开关）、
- * 2 人声增强、3 音量均衡、4 通用预设（影院/原声/低音/清澈）、5 耳机预设。
+ * 行：0 环绕（关/临境/磅礴/穹顶）、1 音乐厅氛围（关/小型室内/中型剧场/大型大厅）、
+ * 2 混响延迟（关/咫尺/萦绕/浩瀚）、3 声音延迟（关/轻灵/悠远/空谷）、
+ * 4 人声增强（关/清晰/透彻/极致）、5 音量均衡、6 通用预设（影院/原声/低音/清澈）、7 耳机预设。
  * 环绕和音乐厅互斥：开了环绕，音乐厅那行变灰点不了；打开音乐厅，环绕回关。
+ * 混响延迟只在音乐厅开着时生效、可操作，音乐厅关着时整行变灰点不了。
  */
 @Composable
 fun AudioPanel(
@@ -54,6 +56,7 @@ fun AudioPanel(
     val rowIndex by vm.audioRowIndex.collectAsState()
     fun hl(i: Int) = rowIndex == i
     val surroundOn = settings.surroundLevel != "OFF"
+    val concertHallOn = settings.concertHallLevel != "OFF"
     fun change(s: AudioSettings) = onSettingChange(s)
     fun cycleOption(options: List<Pair<String, String>>, current: String, delta: Int, onSelect: (String) -> Unit) {
         val idx = options.indexOfFirst { it.first == current }.takeIf { it >= 0 } ?: 0
@@ -66,6 +69,16 @@ fun AudioPanel(
     fun selectConcertHallLevel(level: String) {
         // 选了某档音乐厅就把环绕回关（互斥）；选“关”不动环绕。
         change(settings.copy(concertHallLevel = level, surroundLevel = if (level == "OFF") settings.surroundLevel else "OFF"))
+    }
+    fun selectReverbDelayLevel(level: String) {
+        // 混响延迟只在音乐厅开着时可操作；音乐厅关着时点不了。
+        if (concertHallOn) change(settings.copy(reverbDelay = level))
+    }
+    fun selectEchoDelayLevel(level: String) {
+        change(settings.copy(echoDelay = level))
+    }
+    fun selectVocalBoostLevel(level: String) {
+        change(settings.copy(vocalBoost = level))
     }
     // 每行的动作（左右改值 / OK 执行）注册到 ViewModel，Activity 按下标调。
     SideEffect {
@@ -81,7 +94,17 @@ fun AudioPanel(
                     onCycle = { if (!surroundOn) cycleOption(AudioSettings.CONCERT_HALL_LEVELS, settings.concertHallLevel, it, ::selectConcertHallLevel) },
                 ),
                 IptvViewModel.PanelRowAction(
-                    onActivate = { change(settings.copy(vocalBoost = !settings.vocalBoost)) },
+                    // 混响延迟行：音乐厅关着时点不了；左右在四档之间移，OK 往下一档。
+                    onActivate = { if (concertHallOn) cycleOption(AudioSettings.REVERB_DELAY_LEVELS, settings.reverbDelay, 1, ::selectReverbDelayLevel) },
+                    onCycle = { if (concertHallOn) cycleOption(AudioSettings.REVERB_DELAY_LEVELS, settings.reverbDelay, it, ::selectReverbDelayLevel) },
+                ),
+                IptvViewModel.PanelRowAction(
+                    onActivate = { cycleOption(AudioSettings.ECHO_DELAY_LEVELS, settings.echoDelay, 1, ::selectEchoDelayLevel) },
+                    onCycle = { cycleOption(AudioSettings.ECHO_DELAY_LEVELS, settings.echoDelay, it, ::selectEchoDelayLevel) },
+                ),
+                IptvViewModel.PanelRowAction(
+                    onActivate = { cycleOption(AudioSettings.VOCAL_BOOST_LEVELS, settings.vocalBoost, 1, ::selectVocalBoostLevel) },
+                    onCycle = { cycleOption(AudioSettings.VOCAL_BOOST_LEVELS, settings.vocalBoost, it, ::selectVocalBoostLevel) },
                 ),
                 IptvViewModel.PanelRowAction(
                     onActivate = { change(settings.copy(volumeLeveling = !settings.volumeLeveling)) },
@@ -139,7 +162,7 @@ fun AudioPanel(
             LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
                 item {
                     // 环绕：标签 + 注释同一行（注释跟在标签后面，不另起一行），
-                    // 下面四个小开关：关 / 低 / 中 / 高。
+                    // 下面四个小开关：关 / 临境 / 磅礴 / 穹顶。
                     Column(
                         Modifier
                             .fillMaxWidth()
@@ -157,7 +180,8 @@ fun AudioPanel(
                     }
                 }
                 item {
-                    // 音乐厅氛围：和环绕一样，标签 + 注释同一行，下面四个小开关：关 / 低 / 中 / 高。
+                    // 音乐厅氛围：和环绕一样，标签 + 注释同一行，下面四个小开关：
+                    // 关 / 小型室内 / 中型剧场 / 大型大厅。
                     // 环绕开着时整行变灰、点不了（互斥）。
                     Column(
                         Modifier
@@ -177,20 +201,74 @@ fun AudioPanel(
                     }
                 }
                 item {
-                    AudioSwitchRow(
-                        label = "人声增强",
-                        note = "对白更清晰",
-                        checked = settings.vocalBoost,
-                        highlighted = hl(2),
-                        onToggle = { change(settings.copy(vocalBoost = !settings.vocalBoost)) },
-                    )
+                    // 混响延迟：预延迟，只在音乐厅开着时生效、可操作；音乐厅关着时整行变灰、点不了。
+                    // 标签 + 注释同一行，下面四个小开关：关 / 咫尺 / 萦绕 / 浩瀚，
+                    // 再下面一行灰色小字注释各档的毫秒数和听感。
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .dSlashFocus(hl(2))
+                            .padding(vertical = 8.dp)
+                            .alpha(if (concertHallOn) 1f else 0.4f),
+                    ) {
+                        LabelWithNote(label = "混响延迟", note = "混响越晚空间感越远")
+                        Spacer(Modifier.height(10.dp))
+                        CompactChipRow(
+                            options = AudioSettings.REVERB_DELAY_LEVELS,
+                            selected = settings.reverbDelay,
+                            enabled = concertHallOn,
+                            onSelect = ::selectReverbDelayLevel,
+                        )
+                        Text(
+                            text = "20ms 贴耳亲切 · 60ms 环绕包裹 · 120ms 深远辽阔",
+                            color = IptvColors.Muted,
+                            fontSize = 15.sp,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
+                }
+                item {
+                    // 声音延迟：独立单次空间回声，不依赖音乐厅；下面四个小开关：关 / 轻灵 / 悠远 / 空谷。
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .dSlashFocus(hl(3))
+                            .padding(vertical = 8.dp),
+                    ) {
+                        LabelWithNote(label = "声音延迟", note = "独立回声")
+                        Spacer(Modifier.height(10.dp))
+                        CompactChipRow(
+                            options = AudioSettings.ECHO_DELAY_LEVELS,
+                            selected = settings.echoDelay,
+                            enabled = true,
+                            onSelect = ::selectEchoDelayLevel,
+                        )
+                    }
+                }
+                item {
+                    // 人声增强：标签 + 注释同一行，下面四个小开关：关 / 清晰 / 透彻 / 极致。
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .dSlashFocus(hl(4))
+                            .padding(vertical = 8.dp),
+                    ) {
+                        LabelWithNote(label = "人声增强", note = "对白更清晰")
+                        Spacer(Modifier.height(10.dp))
+                        CompactChipRow(
+                            options = AudioSettings.VOCAL_BOOST_LEVELS,
+                            selected = settings.vocalBoost,
+                            enabled = true,
+                            onSelect = ::selectVocalBoostLevel,
+                        )
+                    }
                 }
                 item {
                     AudioSwitchRow(
                         label = "音量均衡",
                         note = "大小声自动拉平",
                         checked = settings.volumeLeveling,
-                        highlighted = hl(3),
+                        highlighted = hl(5),
                         onToggle = { change(settings.copy(volumeLeveling = !settings.volumeLeveling)) },
                     )
                 }
@@ -209,7 +287,7 @@ fun AudioPanel(
                         options = AudioSettings.GENERIC_PRESET_LABELS,
                         selected = settings.preset,
                         enabled = true,
-                        highlighted = hl(4),
+                        highlighted = hl(6),
                         onSelect = { change(settings.copy(preset = it)) },
                     )
                 }
@@ -219,7 +297,7 @@ fun AudioPanel(
                         options = AudioSettings.HEADPHONE_PRESET_LABELS,
                         selected = settings.preset,
                         enabled = true,
-                        highlighted = hl(5),
+                        highlighted = hl(7),
                         onSelect = { change(settings.copy(preset = it)) },
                     )
                 }
