@@ -2,7 +2,6 @@ package com.iptv.tv.ui
 
 import android.app.Application
 import android.content.Context
-import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -586,19 +585,9 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         loadPlaylist()
     }
 
-    // 诊断用：BackToast 日志同时写一份到界面，手机没装 logcat 也能截图发我。
-    // 找到原因后删掉。只保留最近 12 条。
-    private val _debugLog = MutableStateFlow<List<String>>(emptyList())
-    val debugLog: StateFlow<List<String>> = _debugLog.asStateFlow()
-    fun dlog(msg: String) {
-        Log.d("BackToast", msg)
-        _debugLog.value = (_debugLog.value + msg).takeLast(12)
-    }
-
     /** 状态提示：多条失败不互相覆盖，换行拼在一起，弹窗一次看全。
      *  拼完重计时 3 秒（除非累积文字里有“直播源加载失败”——报错条不自动消失）。 */
     private fun reportStatus(msg: String) {
-        dlog("reportStatus msg=$msg cur=${_status.value}")
         _status.value = _status.value?.let { "$it\n$msg" } ?: msg
         _statusShownAt.value = System.currentTimeMillis()
         restartStatusTimer()
@@ -610,10 +599,8 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         statusJob?.cancel()
         val text = _status.value ?: return
         if (text.contains("直播源加载失败")) return
-        dlog("restartStatusTimer start 3s timer text=$text")
         statusJob = viewModelScope.launch {
             delay(3000)
-            dlog("statusJob 3s done, clearing status text=$text")
             _status.value = null
         }
     }
@@ -1194,7 +1181,6 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun clearStatus() {
-        dlog("clearStatus called, status was=${_status.value}")
         statusJob?.cancel()
         _status.value = null
         _statusShownAt.value = 0L
@@ -1207,11 +1193,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
      *  3 秒后照常消失。若同文已过期（计时任务没跑完、状态残留），重新显示并重计时。
      *  退出计数（backPressCount）不受影响，仍由 Activity 另行维护。 */
     fun showStatus(msg: String) {
-        dlog("showStatus msg=$msg cur=${_status.value} shownAt=${_statusShownAt.value} now=${System.currentTimeMillis()}")
-        if (_status.value == msg && System.currentTimeMillis() - _statusShownAt.value < 3000L) {
-            dlog("showStatus early-return same msg within 3s")
-            return
-        }
+        if (_status.value == msg && System.currentTimeMillis() - _statusShownAt.value < 3000L) return
         _status.value = msg
         _statusShownAt.value = System.currentTimeMillis()
         restartStatusTimer()

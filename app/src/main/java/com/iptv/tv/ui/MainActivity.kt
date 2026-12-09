@@ -1,7 +1,6 @@
 package com.iptv.tv.ui
 
 import android.os.Bundle
-import android.util.Log
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -135,7 +134,6 @@ class MainActivity : ComponentActivity() {
             val screen by vm.screen.collectAsState()
             val status by vm.status.collectAsState()
             val statusShownAt by vm.statusShownAt.collectAsState()
-            val debugLog by vm.debugLog.collectAsState()
             val due by vm.dueReservation.collectAsState()
             val infoVisible by vm.infoBarVisible.collectAsState()
             val current by vm.current.collectAsState()
@@ -381,39 +379,13 @@ class MainActivity : ComponentActivity() {
                 // 界面内 3 秒计时：提示出现就开始数，3 秒到清状态。
                 // 不依赖 ViewModel 计时器和 1 秒时钟——mpv 全屏下那两个没跑起来。
                 LaunchedEffect(status, statusShownAt) {
-                    vm.dlog("UI LaunchedEffect start status=$status shownAt=$statusShownAt")
                     delay(3000)
-                    vm.dlog("UI LaunchedEffect 3s done, calling clearStatus")
                     vm.clearStatus()
                 }
                 if (nowMillis - statusShownAt < 3000L) {
                     FrostedStatusToast(text = status!!)
                 }
             }
-            }
-            // 诊断用临时浮层：显示 BackToast 日志，手机没 logcat 也能截图。找到原因后删掉。
-            if (debugLog.isNotEmpty()) {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.BottomCenter
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(Color.Black.copy(alpha = 0.75f))
-                            .padding(8.dp)
-                    ) {
-                        Column {
-                            debugLog.forEach { line ->
-                                Text(
-                                    text = line,
-                                    color = Color.Green,
-                                    fontSize = 10.sp,
-                                )
-                            }
-                        }
-                    }
-                }
             }
         }
     }
@@ -467,7 +439,6 @@ class MainActivity : ComponentActivity() {
                 backPressCount++
                 lastBackPressTime = now
                 if (backPressCount == 1) {
-                    vm.dlog("Back pressed count=1 now=${System.currentTimeMillis()}")
                     vm.showStatus("按2次返回键退出")
                 } else if (backPressCount >= 3) {
                     finish()
