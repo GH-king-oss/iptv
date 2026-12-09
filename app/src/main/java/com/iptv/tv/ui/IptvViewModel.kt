@@ -335,6 +335,10 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _status = MutableStateFlow<String?>(null)
     val status: StateFlow<String?> = _status.asStateFlow()
+    /** 提示条出现的时间戳（毫秒）：界面用现成的 1 秒时钟对表，超过 3 秒直接藏，
+     *  不依赖协程计时器——电视上计时任务偶尔跑不完，提示会挂住不消失。 */
+    private val _statusShownAt = MutableStateFlow(0L)
+    val statusShownAt: StateFlow<Long> = _statusShownAt.asStateFlow()
     /** 提示条 3 秒自动消失的计时器：showStatus 每次都取消上一个、重新计时，
      *  这样同样一句话连弹两次也不会卡住不消失（之前靠 FrostedStatusToast 里
      *  LaunchedEffect(text) 计时，同样文字不重启定时器，提示就挂住了，
@@ -585,6 +589,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
      *  拼完重计时 3 秒（除非累积文字里有“直播源加载失败”——报错条不自动消失）。 */
     private fun reportStatus(msg: String) {
         _status.value = _status.value?.let { "$it\n$msg" } ?: msg
+        _statusShownAt.value = System.currentTimeMillis()
         restartStatusTimer()
     }
 
@@ -1178,16 +1183,19 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     fun clearStatus() {
         statusJob?.cancel()
         _status.value = null
+        _statusShownAt.value = 0L
     }
 
     /** 顶部毛玻璃提示条（3 秒自动消失）：比如“再按一次返回退出”。
      *  报错“直播源加载失败”不自动消失（restartStatusTimer 里拦住了）。
-     *  同一条文字已经在显示时，不重计时：返回键在个别设备上一次按压会多次送达，
+     *  同一条文字在 3 秒内已经在显示时，不重计时：返回键在个别设备上一次按压会多次送达，
      *  每次都重计时会让“按2次返回键退出”永远不消失；保持第一次的 3 秒倒计时，
-     *  3 秒后照常消失。退出计数（backPressCount）不受影响，仍由 Activity 另行维护。 */
+     *  3 秒后照常消失。若同文已过期（计时任务没跑完、状态残留），重新显示并重计时。
+     *  退出计数（backPressCount）不受影响，仍由 Activity 另行维护。 */
     fun showStatus(msg: String) {
-        if (_status.value == msg) return
+        if (_status.value == msg && System.currentTimeMillis() - _statusShownAt.value < 3000L) return
         _status.value = msg
+        _statusShownAt.value = System.currentTimeMillis()
         restartStatusTimer()
     }
 

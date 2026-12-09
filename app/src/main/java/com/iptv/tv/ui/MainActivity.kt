@@ -133,6 +133,7 @@ class MainActivity : ComponentActivity() {
             val viewEpoch by controller.viewEpoch.collectAsState()
             val screen by vm.screen.collectAsState()
             val status by vm.status.collectAsState()
+            val statusShownAt by vm.statusShownAt.collectAsState()
             val due by vm.dueReservation.collectAsState()
             val infoVisible by vm.infoBarVisible.collectAsState()
             val current by vm.current.collectAsState()
@@ -374,7 +375,8 @@ class MainActivity : ComponentActivity() {
             } else if (status != null && status!!.contains("节目单已更新")) {
                 // 节目单更新不弹窗，静默清除。
                 vm.clearStatus()
-            } else if (status != null) {
+            } else if (status != null && nowMillis - statusShownAt < 3000L) {
+                // 时间兜底：1 秒时钟每秒对表，超 3 秒直接藏，不依赖协程计时器。
                 FrostedStatusToast(text = status!!)
             }
             }
