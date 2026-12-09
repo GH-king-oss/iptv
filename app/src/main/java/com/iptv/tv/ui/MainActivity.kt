@@ -370,6 +370,16 @@ class MainActivity : ComponentActivity() {
             // 预约/收藏等一般提示 3 秒自动消失；直播源加载失败用加宽的毛玻璃条，
             // 不自动消失、带“知道了”按钮，方便看清完整报错和截图反馈。
             CompositionLocalProvider(LocalDensity provides scaledDensity) {
+            // 强制重画：mpv 全屏下界面不主动重画，返回提示藏不住。
+            // 有提示时每 500ms 顶一下（订阅 pumpTick 逼重画），提示藏掉就停，不耗电。
+            var pumpTick by remember { mutableStateOf(0) }
+            LaunchedEffect(status) {
+                if (status == null) return@LaunchedEffect
+                while (true) {
+                    delay(500)
+                    pumpTick++
+                }
+            }
             if (status != null && status!!.contains("直播源加载失败")) {
                 FrostedErrorBar(text = status!!, onDismiss = { vm.clearStatus() })
             } else if (status != null && status!!.contains("节目单已更新")) {
@@ -382,7 +392,7 @@ class MainActivity : ComponentActivity() {
                     delay(3000)
                     vm.clearStatus()
                 }
-                if (nowMillis - statusShownAt < 3000L) {
+                if (nowMillis - statusShownAt < 3000L && pumpTick >= 0) {
                     FrostedStatusToast(text = status!!)
                 }
             }
