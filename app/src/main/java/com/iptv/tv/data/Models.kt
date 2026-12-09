@@ -135,6 +135,164 @@ data class PictureSettings(
     }
 }
 
+/** 单只 AutoEq 滤波器：type=LS 低架 / HS 高架 / PK 峰值，freq Hz，gain dB，Q。 */
+data class EqFilter(val type: String, val freq: Int, val gain: Double, val q: Double)
+
+/** AutoEq 耳机预设：preamp（负增益，防 EQ 提升削波）+ 10 只滤波器。 */
+data class HeadphonePreset(val preampDb: Double, val filters: List<EqFilter>)
+
+/**
+ * 音效设置（音效面板，mpv 专属；Media3 忽略）。
+ * 值全部用字符串/布尔存 DataStore，改动即生效、自动保存。
+ * 环绕档位 OFF=关、LOW=低、MEDIUM=中、HIGH=高；与音乐厅互斥（面板里保证不同时开）。
+ * 预设 ORIGINAL=原声（平直）、CINEMA=影院、BASS=低音、CLEAR=清澈；
+ * AKG/Sony/AirPods 是 AutoEq 十段实测曲线（见 HEADPHONE_PRESETS）。
+ */
+data class AudioSettings(
+    val surroundLevel: String = "OFF",
+    val concertHall: Boolean = false,
+    val vocalBoost: Boolean = false,
+    val volumeLeveling: Boolean = false,
+    val preset: String = "ORIGINAL",
+) {
+    companion object {
+        /** 环绕档位（面板第二行四个小开关的顺序）。 */
+        val SURROUND_LEVELS: List<Pair<String, String>> = listOf(
+            "OFF" to "关", "LOW" to "低", "MEDIUM" to "中", "HIGH" to "高",
+        )
+        /** 通用预设（面板第一行顺序：影院 / 原声 / 低音 / 清澈）。 */
+        val GENERIC_PRESET_LABELS: List<Pair<String, String>> = listOf(
+            "CINEMA" to "影院", "ORIGINAL" to "原声", "BASS" to "低音", "CLEAR" to "清澈",
+        )
+        val HEADPHONE_PRESET_LABELS: List<Pair<String, String>> = listOf(
+            "AKG_K240" to "AKG K240 MKII", "SONY_XM5" to "Sony XM5", "AIRPODS_PRO" to "AirPods Pro",
+        )
+        /** 通用预设 10 段增益（频点 31/62/125/250/500/1k/2k/4k/8k/16k Hz）。 */
+        val GENERIC_BAND_FREQS: List<Int> = listOf(31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000)
+        val GENERIC_PRESET_GAINS: Map<String, List<Double>> = mapOf(
+            "ORIGINAL" to listOf(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+            "CINEMA" to listOf(3.0, 3.0, 2.0, 0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 2.0),
+            "BASS" to listOf(5.0, 4.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+            "CLEAR" to listOf(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 3.0, 2.0, 0.0),
+        )
+        /** 环绕后环声道增益：低/中/高（前声道保持原音量，只调后环）。 */
+        val SURROUND_REAR_GAIN: Map<String, Double> = mapOf(
+            "LOW" to 0.35, "MEDIUM" to 0.6, "HIGH" to 0.9,
+        )
+        /**
+         * AutoEq 耳机预设（2026-12-09 核实，oratory1990 实测，Harman over-ear 2018 目标；
+         * AirPods Pro 2 是 crinacle 实测，最新有 AutoEq 曲线的 AirPods Pro 型号）。
+         * 滤波器按 AutoEq 原顺序（低架在前），不要重排。
+         */
+        val HEADPHONE_PRESETS: Map<String, HeadphonePreset> = mapOf(
+            "AKG_K240" to HeadphonePreset(
+                preampDb = -6.2,
+                filters = listOf(
+                    EqFilter("LS", 105, 6.2, 0.70),
+                    EqFilter("PK", 180, -4.0, 0.56),
+                    EqFilter("PK", 4180, 5.6, 3.17),
+                    EqFilter("PK", 1605, 4.7, 3.06),
+                    EqFilter("PK", 56, 1.5, 1.88),
+                    EqFilter("HS", 10000, 1.2, 0.70),
+                    EqFilter("PK", 2807, -2.7, 3.81),
+                    EqFilter("PK", 6678, -2.4, 6.00),
+                    EqFilter("PK", 3488, 2.5, 6.00),
+                    EqFilter("PK", 558, 1.5, 6.00),
+                ),
+            ),
+            "SONY_XM5" to HeadphonePreset(
+                preampDb = -6.2,
+                filters = listOf(
+                    EqFilter("LS", 105, -3.2, 0.70),
+                    EqFilter("PK", 2448, 6.9, 2.46),
+                    EqFilter("PK", 173, -5.6, 0.96),
+                    EqFilter("PK", 3028, -5.4, 2.03),
+                    EqFilter("PK", 1327, 3.3, 0.58),
+                    EqFilter("HS", 10000, 4.9, 0.70),
+                    EqFilter("PK", 6100, -2.3, 5.81),
+                    EqFilter("PK", 875, -1.2, 4.07),
+                    EqFilter("PK", 1200, 1.0, 3.28),
+                    EqFilter("PK", 63, 0.4, 2.13),
+                ),
+            ),
+            "AIRPODS_PRO" to HeadphonePreset(
+                preampDb = -3.0,
+                filters = listOf(
+                    EqFilter("LS", 105, 0.4, 0.70),
+                    EqFilter("PK", 428, -2.6, 0.73),
+                    EqFilter("PK", 3442, 2.1, 0.66),
+                    EqFilter("PK", 9534, 2.8, 3.14),
+                    EqFilter("PK", 76, 1.8, 1.34),
+                    EqFilter("HS", 10000, -1.9, 0.70),
+                    EqFilter("PK", 6065, 2.6, 1.35),
+                    EqFilter("PK", 6487, -5.9, 5.95),
+                    EqFilter("PK", 1149, 1.0, 4.85),
+                    EqFilter("PK", 3243, -1.6, 4.39),
+                ),
+            ),
+        )
+
+        /**
+         * 把音效设置拼成一条 mpv af 音频滤镜链。
+         * 顺序：音量（preamp）→ 均衡器（预设）→ 人声增强 → 环绕上混或音乐厅混响
+         * → 音量均衡 → 限幅器。关掉的环节直接跳过；全关且预设原声时返回 ""（af 清空）。
+         *
+         * 均衡器不用 FFmpeg 8.1 的 anequalizer：它在 8.1 里只有 params 一个选项，
+         * 格式是 "c0 f=1000 w=200 g=3"（空格分隔、无宽窄类型），而且全部滤波器
+         * 都是带通峰值设计，没有低架/高架——AutoEq 的 LS/HS 没法忠实表达。
+         * 改用单段 biquad 滤波器直连：LS→lowshelf、HS→highshelf、PK→equalizer，
+         * 频点/增益/Q 与 AutoEq 原值一一对应（2026-12-09 在 FFmpeg 8.1.2 上
+         * 实测整条链能建起来、音量变化与预设一致：AKG 在 1kHz -6.1dB，
+         * 低音预设在 60Hz +6.5dB）。
+         * 环绕用 pan 立体声→5.1（LFE 必须写 0*c0，裸 0 会被 pan 拒掉）；
+         * 音量均衡用 dynaudnorm（直播不用 loudnorm，会抽风）。
+         */
+        fun buildAfChain(s: AudioSettings): String {
+            val stages = mutableListOf<String>()
+            val hp = HEADPHONE_PRESETS[s.preset]
+            val gains = GENERIC_PRESET_GAINS[s.preset]
+            // 1. preamp：耳机预设自带负增益，先降音量，防 EQ 提升削波。
+            val preamp = hp?.preampDb ?: 0.0
+            if (preamp != 0.0) stages += "volume=${preamp}dB"
+            // 2. 均衡器：耳机预设 10 只 AutoEq 滤波器；通用预设 10 个固定频点峰值；
+            //    原声（全 0）跳过。增益为 0 的滤波器也跳过。
+            if (hp != null) {
+                for (f in hp.filters) {
+                    if (f.gain == 0.0) continue
+                    stages += when (f.type) {
+                        "LS" -> "lowshelf=f=${f.freq}:width_type=q:width=${f.q}:g=${f.gain}"
+                        "HS" -> "highshelf=f=${f.freq}:width_type=q:width=${f.q}:g=${f.gain}"
+                        else -> "equalizer=f=${f.freq}:width_type=q:width=${f.q}:g=${f.gain}"
+                    }
+                }
+            } else if (gains != null) {
+                for ((i, g) in gains.withIndex()) {
+                    if (g == 0.0) continue
+                    stages += "equalizer=f=${GENERIC_BAND_FREQS[i]}:width_type=q:width=1:g=$g"
+                }
+            }
+            // 3. 人声增强：2k/4k 各 +3dB，Q=1，对白更清晰。
+            if (s.vocalBoost) {
+                stages += "equalizer=f=2000:width_type=q:width=1:g=3"
+                stages += "equalizer=f=4000:width_type=q:width=1:g=3"
+            }
+            // 4. 环绕上混（pan 立体声→5.1，后环声道按档位给增益）或音乐厅混响
+            //    （aecho，中等混响）；二者互斥，环绕优先，音乐厅只在环绕关时才进链。
+            val rear = SURROUND_REAR_GAIN[s.surroundLevel]
+            if (rear != null) {
+                stages += "pan=5.1|FL=c0|FR=c1|FC=0.5*c0+0.5*c1|LFE=0*c0|BL=${rear}*c0|BR=${rear}*c1"
+            } else if (s.concertHall) {
+                stages += "aecho=0.8:0.7:60|120|240:0.4|0.3|0.2"
+            }
+            // 5. 音量均衡：动态归一化，大小声自动拉平。
+            if (s.volumeLeveling) stages += "dynaudnorm"
+            // 6. 限幅器兜底：EQ 提升 + 多效果叠加也不爆音；只限峰，不自动抬音量。
+            if (stages.isNotEmpty()) stages += "alimiter=limit=0.95:level=false"
+            return stages.joinToString(",")
+        }
+    }
+}
+
 /** 预约：到点提醒，点一下切过去看。 */
 data class Reservation(
     val channelId: String,

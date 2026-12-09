@@ -59,6 +59,12 @@ class AppStore(private val context: Context) {
         private val PIC_ANIME4K = stringPreferencesKey("pic_anime4k")
         private val PIC_COLOR_PRESET = stringPreferencesKey("pic_color_preset")
         private val PIC_MEMC = booleanPreferencesKey("pic_memc")
+        // 音效（mpv 专属）：改动即生效、自动保存；第一次打开默认全关、预设原声。
+        private val AUDIO_SURROUND = stringPreferencesKey("audio_surround")
+        private val AUDIO_CONCERT_HALL = booleanPreferencesKey("audio_concert_hall")
+        private val AUDIO_VOCAL_BOOST = booleanPreferencesKey("audio_vocal_boost")
+        private val AUDIO_VOLUME_LEVELING = booleanPreferencesKey("audio_volume_leveling")
+        private val AUDIO_PRESET = stringPreferencesKey("audio_preset")
     }
 
     // 默认按频道接口：无。112114 接口已移除（用户侧被屏蔽），只用默认 XMLTV 源（kuke31）。
@@ -118,6 +124,13 @@ class AppStore(private val context: Context) {
     val picAnime4k: Flow<String> = context.dataStore.data.map { it[PIC_ANIME4K] ?: "OFF" }
     val picColorPreset: Flow<String> = context.dataStore.data.map { it[PIC_COLOR_PRESET] ?: "ORIGINAL" }
     val picMemc: Flow<Boolean> = context.dataStore.data.map { it[PIC_MEMC] ?: false }
+
+    // 音效设置（mpv 专属）：环绕 OFF/LOW/MEDIUM/HIGH，默认 OFF；预设默认原声。
+    val audioSurround: Flow<String> = context.dataStore.data.map { it[AUDIO_SURROUND] ?: "OFF" }
+    val audioConcertHall: Flow<Boolean> = context.dataStore.data.map { it[AUDIO_CONCERT_HALL] ?: false }
+    val audioVocalBoost: Flow<Boolean> = context.dataStore.data.map { it[AUDIO_VOCAL_BOOST] ?: false }
+    val audioVolumeLeveling: Flow<Boolean> = context.dataStore.data.map { it[AUDIO_VOLUME_LEVELING] ?: false }
+    val audioPreset: Flow<String> = context.dataStore.data.map { it[AUDIO_PRESET] ?: "ORIGINAL" }
 
     suspend fun playlistSources(): List<SourceEntry> {
         val json = context.dataStore.data.first()[PLAYLIST_SOURCES] ?: return emptyList()
@@ -192,6 +205,11 @@ class AppStore(private val context: Context) {
     suspend fun setPicAnime4k(v: String) = context.dataStore.edit { it[PIC_ANIME4K] = v }
     suspend fun setPicColorPreset(v: String) = context.dataStore.edit { it[PIC_COLOR_PRESET] = v }
     suspend fun setPicMemc(v: Boolean) = context.dataStore.edit { it[PIC_MEMC] = v }
+    suspend fun setAudioSurround(v: String) = context.dataStore.edit { it[AUDIO_SURROUND] = v }
+    suspend fun setAudioConcertHall(v: Boolean) = context.dataStore.edit { it[AUDIO_CONCERT_HALL] = v }
+    suspend fun setAudioVocalBoost(v: Boolean) = context.dataStore.edit { it[AUDIO_VOCAL_BOOST] = v }
+    suspend fun setAudioVolumeLeveling(v: Boolean) = context.dataStore.edit { it[AUDIO_VOLUME_LEVELING] = v }
+    suspend fun setAudioPreset(v: String) = context.dataStore.edit { it[AUDIO_PRESET] = v }
     suspend fun setActivePlaylistId(id: String) = context.dataStore.edit { it[ACTIVE_PLAYLIST_ID] = id }
     suspend fun setActiveEpgId(id: String) = context.dataStore.edit { it[ACTIVE_EPG_ID] = id }
 
@@ -270,6 +288,11 @@ class AppStore(private val context: Context) {
                     "pic_anime4k" -> prefs[PIC_ANIME4K] = v
                     "pic_color_preset" -> prefs[PIC_COLOR_PRESET] = v
                     "pic_memc" -> prefs[PIC_MEMC] = v.toBoolean()
+                    "audio_surround" -> prefs[AUDIO_SURROUND] = v
+                    "audio_concert_hall" -> prefs[AUDIO_CONCERT_HALL] = v.toBoolean()
+                    "audio_vocal_boost" -> prefs[AUDIO_VOCAL_BOOST] = v.toBoolean()
+                    "audio_volume_leveling" -> prefs[AUDIO_VOLUME_LEVELING] = v.toBoolean()
+                    "audio_preset" -> prefs[AUDIO_PRESET] = v
                 }
             }
         }

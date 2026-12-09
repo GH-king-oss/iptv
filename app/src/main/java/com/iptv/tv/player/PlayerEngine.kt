@@ -3,6 +3,7 @@ package com.iptv.tv.player
 import android.content.Context
 import android.view.View
 import com.iptv.tv.data.AspectMode
+import com.iptv.tv.data.AudioSettings
 import com.iptv.tv.data.PictureSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -60,6 +61,8 @@ interface PlayerEngine {
     fun release()
     /** 画质增强设置：默认空实现（Media3 忽略）；mpv 重写应用着色器/均衡器。 */
     fun applyPictureSettings(settings: PictureSettings) {}
+    /** 音效设置：默认空实现（Media3 忽略）；mpv 重写应用音频滤镜链。 */
+    fun applyAudioSettings(settings: AudioSettings) {}
     /** 按住对比：true 显示原片（全部增强临时关闭），false 恢复当前增强设置。 */
     fun setCompareOriginal(showOriginal: Boolean) {}
     /** 画质诊断：读回 mpv 实际状态 + 磁盘着色器文件，供面板显示排查。 */
@@ -262,6 +265,11 @@ class PlayerController(
     /** 画质增强设置转给当前引擎（Media3 忽略，mpv 应用）；切引擎后要重新调一次。 */
     fun applyPictureSettings(settings: PictureSettings) {
         runCatching { engine?.applyPictureSettings(settings) }
+    }
+
+    /** 音效设置转给当前引擎（Media3 忽略，mpv 应用）；切引擎后要重新调一次。 */
+    fun applyAudioSettings(settings: AudioSettings) {
+        runCatching { engine?.applyAudioSettings(settings) }
     }
 
     /** 按住对比：原片 / 增强切换，转给当前引擎。 */

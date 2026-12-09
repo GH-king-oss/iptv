@@ -11,6 +11,7 @@ import coil.Coil
 import coil.request.ImageRequest
 import com.iptv.tv.data.AppStore
 import com.iptv.tv.data.AspectMode
+import com.iptv.tv.data.AudioSettings
 import com.iptv.tv.data.PictureSettings
 import com.iptv.tv.data.Channel
 import com.iptv.tv.data.Engine
@@ -223,6 +224,20 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** 音效设置（mpv 专属）：面板改动即生效，写回 AppStore 自动保存。 */
+    private val _audioSettings = MutableStateFlow(AudioSettings())
+    val audioSettings: StateFlow<AudioSettings> = _audioSettings.asStateFlow()
+    fun setAudioSettings(s: AudioSettings) {
+        _audioSettings.value = s
+        viewModelScope.launch {
+            store.setAudioSurround(s.surroundLevel)
+            store.setAudioConcertHall(s.concertHall)
+            store.setAudioVocalBoost(s.vocalBoost)
+            store.setAudioVolumeLeveling(s.volumeLeveling)
+            store.setAudioPreset(s.preset)
+        }
+    }
+
     /** 信息栏按钮排是否展开：换台时只显示极简信息，按确认/下键才展开按钮排。 */
     private val _controlsVisible = MutableStateFlow(false)
     val controlsVisible: StateFlow<Boolean> = _controlsVisible.asStateFlow()
@@ -235,11 +250,11 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     // 信息栏按钮排的“当前是第几个按钮”：按状态记，不靠 Compose 焦点。
     // 遥控左/右改这个值，OK 按这个值去点对应的按钮；焦点落不上也不会死键。
     // 按钮排顺序与 InfoBar.kt / MainActivity.infoBarActions() 一致：
-    // 节目单、线路、暂停/继续、比例、切引擎、（mpv 才有）画质增强、设置。
-    // Media3 6 个，mpv 7 个。
+    // 节目单、线路、暂停/继续、比例、切引擎、（mpv 才有）音效、（mpv 才有）画质增强、设置。
+    // Media3 6 个，mpv 8 个。
     private val _focusedButton = MutableStateFlow(0)
     val focusedButton: StateFlow<Int> = _focusedButton.asStateFlow()
-    fun infoBarButtonCount(): Int = if (_engine.value == Engine.MPV) 7 else 6
+    fun infoBarButtonCount(): Int = if (_engine.value == Engine.MPV) 8 else 6
     fun resetFocusedButton() { _focusedButton.value = 0 }
     fun moveFocusedButton(delta: Int) {
         val count = infoBarButtonCount().coerceAtLeast(1)
@@ -293,7 +308,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
             runCatching { File(getApplication<Application>().filesDir, "logos").deleteRecursively() }
             runCatching { Coil.imageLoader(getApplication()).diskCache?.clear() }
             withContext(Dispatchers.Main) {
-                _status.value = "台标缓存已清除，下次打开重新加载"
+                showStatus("台标缓存已清除，下次打开重新加载")
             }
         }
     }
@@ -357,7 +372,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
                     // 连着 2 次启动失败：强制回 Media3，别管存的什么引擎。
                     if (forceMedia3OnLaunch) {
                         fallbackEngineToMedia3()
-                        _status.value = "连续启动失败，已切回 Media3"
+                        showStatus("连续启动失败，已切回 Media3")
                         return@collect
                     }
                     // 上次在 mpv 上崩过：强制回 Media3，别让 App 启动就撞墙。
@@ -365,7 +380,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
                     // 标记不清、引擎还是 mpv，启动再撞一次），直接写回、清标记、切引擎。
                     if (saved == Engine.MPV && isMpvCrashMarkerSet()) {
                         fallbackEngineToMedia3()
-                        _status.value = "mpv 异常退出，已切回 Media3"
+                        showStatus("mpv 异常退出，已切回 Media3")
                         return@collect
                     }
                 }
@@ -473,6 +488,22 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             store.picMemc.collect { _pictureSettings.value = _pictureSettings.value.copy(memc = it) }
         }
+        // 音效设置：存盘值读回来（第一次打开全是默认值：全关、预设原声）。
+        viewModelScope.launch {
+            store.audioSurround.collect { _audioSettings.value = _audioSettings.value.copy(surroundLevel = it) }
+        }
+        viewModelScope.launch {
+            store.audioConcertHall.collect { _audioSettings.value = _audioSettings.value.copy(concertHall = it) }
+        }
+        viewModelScope.launch {
+            store.audioVocalBoost.collect { _audioSettings.value = _audioSettings.value.copy(vocalBoost = it) }
+        }
+        viewModelScope.launch {
+            store.audioVolumeLeveling.collect { _audioSettings.value = _audioSettings.value.copy(volumeLeveling = it) }
+        }
+        viewModelScope.launch {
+            store.audioPreset.collect { _audioSettings.value = _audioSettings.value.copy(preset = it) }
+        }
         viewModelScope.launch {
             store.showChannelNumbers.collect { _showChannelNumbers.value = it }
         }
@@ -522,9 +553,23 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         loadPlaylist()
     }
 
-    /** 状态提示：多条失败不互相覆盖，换行拼在一起，弹窗一次看全。 */
+    /** 状态提示：多条失败不互相覆盖，换行拼在一起，弹窗一次看全。
+     *  拼完重计时 3 秒（除非累积文字里有“直播源加载失败”——报错条不自动消失）。 */
     private fun reportStatus(msg: String) {
         _status.value = _status.value?.let { "$it\n$msg" } ?: msg
+        restartStatusTimer()
+    }
+
+    /** 提示条 3 秒自动消失的计时器：每次都取消上一个、重新计时。
+     *  累积文字里有“直播源加载失败”就不计时（报错条带“知道了”按钮，不自动消失）。 */
+    private fun restartStatusTimer() {
+        statusJob?.cancel()
+        val text = _status.value ?: return
+        if (text.contains("直播源加载失败")) return
+        statusJob = viewModelScope.launch {
+            delay(3000)
+            _status.value = null
+        }
     }
 
     // ---------- 频道 ----------
@@ -724,7 +769,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
             // 再读就反了，所以提示要按改之前的状态显示。
             val wasFavorite = channel.id in _favorites.value
             store.toggleFavorite(channel.id)
-            _status.value = if (wasFavorite) "已取消收藏 ${channel.name}" else "已收藏 ${channel.name}"
+            showStatus(if (wasFavorite) "已取消收藏 ${channel.name}" else "已收藏 ${channel.name}")
         }
     }
 
@@ -738,7 +783,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
             val num = _digitBuffer.value.toIntOrNull()
             _digitBuffer.value = ""
             val target = _channels.value.firstOrNull { it.number == num }
-            if (target != null) switchChannel(target) else _status.value = "没有 $num 号频道"
+            if (target != null) switchChannel(target) else showStatus("没有 $num 号频道")
         }
     }
 
@@ -1010,6 +1055,36 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         _pictureRowIndex.value = 0
     }
 
+    /** 音效面板：行下标与行动作由面板注册。
+     *  行：0 环绕（标签 + 关/低/中/高四个小开关）、1 音乐厅氛围、2 人声增强、
+     *  3 音量均衡、4 通用预设（影院/原声/低音/清澈）、5 耳机预设。
+     *  上下换行，左右在行内改值（开关行左右/OK 都切换，选项行左右移选项）。 */
+    private val _audioRows = MutableStateFlow<List<PanelRowAction>>(emptyList())
+    private val _audioRowIndex = MutableStateFlow(0)
+    val audioRowIndex: StateFlow<Int> = _audioRowIndex.asStateFlow()
+
+    fun setAudioRows(rows: List<PanelRowAction>) {
+        _audioRows.value = rows
+        _audioRowIndex.value = _audioRowIndex.value.coerceIn(0, (rows.size - 1).coerceAtLeast(0))
+    }
+
+    fun audioMoveRow(delta: Int) {
+        val rows = _audioRows.value
+        _audioRowIndex.value = (_audioRowIndex.value + delta).coerceIn(0, (rows.size - 1).coerceAtLeast(0))
+    }
+
+    fun audioActivateRow() {
+        _audioRows.value.getOrNull(_audioRowIndex.value)?.onActivate?.invoke()
+    }
+
+    fun audioCycleRow(delta: Int) {
+        _audioRows.value.getOrNull(_audioRowIndex.value)?.onCycle?.invoke(delta)
+    }
+
+    fun resetAudioSelection() {
+        _audioRowIndex.value = 0
+    }
+
     fun back(): Boolean {
         // 返回一级一级走：真正的返回，不是动不动跳主菜单。
         // 全屏干净播放时按返回 = 退出 App（交给 Activity），菜单用 OK / 菜单键开。
@@ -1077,16 +1152,11 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         _status.value = null
     }
 
-    /** 顶部毛玻璃提示条（3 秒自动消失）：比如“再按一次返回退出”。 */
+    /** 顶部毛玻璃提示条（3 秒自动消失）：比如“再按一次返回退出”。
+     *  报错“直播源加载失败”不自动消失（restartStatusTimer 里拦住了）。 */
     fun showStatus(msg: String) {
-        statusJob?.cancel()
         _status.value = msg
-        if (!msg.contains("直播源加载失败")) {
-            statusJob = viewModelScope.launch {
-                delay(3000)
-                _status.value = null
-            }
-        }
+        restartStatusTimer()
     }
 
     // ---------- 节目单 ----------
@@ -1289,7 +1359,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         epgRepo.clearDiskCache()
         _epg.value = emptyMap()
         viewModelScope.launch { store.setEpgLastUpdate(0L) }
-        _status.value = "节目单缓存已清除"
+        showStatus("节目单缓存已清除")
     }
 
     // ---------- 预约 / 回看 ----------
@@ -1302,7 +1372,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
             _reservations.value = list
             store.saveReservations(list)
             ReservationReceiver.schedule(getApplication(), r)
-            _status.value = "已预约《${programme.title}》，到点提醒你"
+            showStatus("已预约《${programme.title}》，到点提醒你")
         }
     }
 
@@ -1313,7 +1383,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
             }
             _reservations.value = list
             store.saveReservations(list)
-            _status.value = "已取消预约"
+            showStatus("已取消预约")
         }
     }
 
@@ -1333,7 +1403,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     fun replay(programme: Programme) {
         val ch = _epgChannel.value ?: _current.value ?: return
         val template = ch.catchupSource ?: run {
-            _status.value = "这个源不支持回看"
+            showStatus("这个源不支持回看")
             return
         }
         val url = template
@@ -1416,7 +1486,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         parsedEpgDates.clear()
         epgRepo.clearDiskCache()
         _epg.value = emptyMap()
-        if (_epgUpdateOnChange.value) refreshXmltv { _status.value = it }
+        if (_epgUpdateOnChange.value) refreshXmltv { showStatus(it) }
     }
 
     fun saveEpgApis(list: List<EpgApiSource>) {

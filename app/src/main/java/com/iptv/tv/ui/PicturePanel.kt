@@ -396,9 +396,10 @@ private fun SegmentedTabs(selectedTab: Int, highlighted: Boolean, onTabChange: (
     }
 }
 
-/** 滑动开关（PremiumSwitch 风格）：圆角轨道 + 白色滑块，带滑动和变色动画。 */
+/** 滑动开关（PremiumSwitch 风格）：圆角轨道 + 白色滑块，带滑动和变色动画。
+ * 音效面板共用这一个开关（internal，不再各写一份）。 */
 @Composable
-private fun PremiumSwitch(checked: Boolean) {
+internal fun PremiumSwitch(checked: Boolean) {
     val trackColor by animateColorAsState(
         if (checked) IptvColors.Cyan else Color.White.copy(alpha = 0.25f),
         animationSpec = tween(150), label = "track",

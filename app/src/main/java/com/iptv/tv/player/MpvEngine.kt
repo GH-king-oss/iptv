@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.AttributeSet
 import android.view.View
 import com.iptv.tv.data.AspectMode
+import com.iptv.tv.data.AudioSettings
 import com.iptv.tv.data.PictureSettings
 // 注意：mpv 的包名以 Kotlin 关键字 is 开头，import 必须加反引号，否则 7:8 报语法错。
 import `is`.xyz.mpv.BaseMPVView
@@ -52,6 +53,8 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
 
     /** 画质增强当前设置（面板改动即生效、AppStore 自动保存）。 */
     private var picSettings: PictureSettings = PictureSettings()
+    /** 音效当前设置（面板改动即生效、AppStore 自动保存）。 */
+    private var audioSettings: AudioSettings = AudioSettings()
     /** 按住对比：true 时临时显示原片（全部增强关闭），松开恢复 picSettings。 */
     private var compareOriginal: Boolean = false
     /** vo 兜底标记：gpu-next 建不起来时退回 vo=gpu，CAS 改用预烘焙文件。 */
@@ -139,6 +142,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             v.mpv.setPropertyString("pause", "no")
             v.mpv.setPropertyString("speed", "1")
             applyPictureSettingsNow()
+            applyAudioSettingsNow()
             schedulePicRefresh()
         }.onFailure { e ->
             onError?.invoke("mpv 调用失败：${e::class.java.simpleName}: ${e.message}")
@@ -238,6 +242,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             v.mpv.setPropertyString("pause", "no")
             v.mpv.setPropertyString("speed", "1")
             applyPictureSettingsNow()
+            applyAudioSettingsNow()
             schedulePicRefresh()
         }.onFailure { e ->
             onError?.invoke("mpv 调用失败：${e::class.java.simpleName}: ${e.message}")
@@ -357,6 +362,21 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     override fun applyPictureSettings(settings: PictureSettings) {
         picSettings = settings
         applyPictureSettingsNow()
+    }
+
+    override fun applyAudioSettings(settings: AudioSettings) {
+        audioSettings = settings
+        applyAudioSettingsNow()
+    }
+
+    /** 把当前音效设置应用到 mpv：按 AudioSettings.buildAfChain 拼好的 af 链写进去。
+     * 全关且预设原声时链是空字符串，af 清空（无滤镜）。
+     * 换台、切引擎新建实例后也要重应用（mpv 新实例不保留旧滤镜，见 load/flushPending）。 */
+    private fun applyAudioSettingsNow() {
+        val mpv = view?.mpv ?: return
+        runCatching {
+            mpv.setPropertyString("af", AudioSettings.buildAfChain(audioSettings))
+        }
     }
 
     override fun setCompareOriginal(showOriginal: Boolean) {

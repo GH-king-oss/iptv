@@ -188,11 +188,13 @@ fun InfoBar(
     focusedButtonIndex: Int,
     aspect: AspectMode,
     showPictureButton: Boolean,
+    showAudioButton: Boolean,
     onProgrammeList: () -> Unit,
     onCycleLine: () -> Unit,
     onTogglePlay: () -> Unit,
     onCycleAspect: () -> Unit,
     onToggleEngine: () -> Unit,
+    onOpenAudio: () -> Unit,
     onOpenPicture: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -302,13 +304,15 @@ fun InfoBar(
                         add(
                             (if (engine == Engine.MEDIA3) "切 mpv" else "切 Media3") to onToggleEngine
                         )
+                        // 音效：只在 mpv 下显示，点开右侧音效面板（画质增强前面）。
+                        if (showAudioButton) add("音效" to onOpenAudio)
                         // 画质增强：只在 mpv 下显示，点开右侧画质面板。
                         if (showPictureButton) add("画质增强" to onOpenPicture)
                         add("设置" to onOpenSettings)
                     }
                     buttons.forEachIndexed { index, (label, onClick) ->
                         val highlighted = focusedButtonIndex == index
-                        if (label == "画质增强") {
+                        if (label == "画质增强" || label == "音效") {
                             PictureControlButton(label, onClick, highlighted)
                         } else {
                             ControlButton(label, onClick, highlighted)

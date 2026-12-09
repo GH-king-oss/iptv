@@ -86,6 +86,8 @@ class MainActivity : ComponentActivity() {
 
     /** 画质增强面板是否打开（Compose 状态放类里，onKeyDown 的返回键也要能关它）。 */
     private var picturePanelOpen by mutableStateOf(false)
+    /** 音效面板是否打开：和画质面板共用右侧半边，开一个就关另一个。 */
+    private var audioPanelOpen by mutableStateOf(false)
     /** 按住对比是否正在看原片。 */
     private var pictureComparing by mutableStateOf(false)
     /** 画质诊断文本：面板打开时从 mpv 读回实际状态，定位着色器没挂上的原因。 */
@@ -146,11 +148,16 @@ class MainActivity : ComponentActivity() {
             val focusedButton by vm.focusedButton.collectAsState()
             val aspect by vm.aspect.collectAsState()
             val pictureSettings by vm.pictureSettings.collectAsState()
+            val audioSettings by vm.audioSettings.collectAsState()
             val maskStrength by vm.maskStrength.collectAsState()
 
             // 画质设置变化或切引擎时应用到当前引擎（Media3 忽略，mpv 应用着色器/均衡器）。
             LaunchedEffect(pictureSettings, engine) {
                 controller.applyPictureSettings(pictureSettings)
+            }
+            // 音效设置变化或切引擎时应用到当前引擎（Media3 忽略，mpv 应用音频滤镜链）。
+            LaunchedEffect(audioSettings, engine) {
+                controller.applyAudioSettings(audioSettings)
             }
             // 按住对比：原片 / 增强切换。
             LaunchedEffect(pictureComparing) {
@@ -271,6 +278,7 @@ class MainActivity : ComponentActivity() {
                                 focusedButtonIndex = focusedButton,
                                 aspect = aspect,
                                 showPictureButton = engine == Engine.MPV,
+                                showAudioButton = engine == Engine.MPV,
                                 onProgrammeList = { current?.let { vm.openProgramme(it) } },
                                 onCycleLine = { vm.cycleLine() },
                                 onTogglePlay = { controller.togglePause() },
@@ -280,7 +288,8 @@ class MainActivity : ComponentActivity() {
                                         if (vm.engine.value == Engine.MEDIA3) Engine.MPV else Engine.MEDIA3
                                     )
                                 },
-                                onOpenPicture = { vm.resetPictureSelection(); picturePanelOpen = true },
+                                onOpenAudio = { vm.resetAudioSelection(); audioPanelOpen = true; picturePanelOpen = false },
+                                onOpenPicture = { vm.resetPictureSelection(); picturePanelOpen = true; audioPanelOpen = false },
                                 onOpenSettings = { vm.goTo(Screen.SETTINGS) },
                             )
                         }
@@ -308,6 +317,21 @@ class MainActivity : ComponentActivity() {
                                     picturePanelOpen = false
                                     pictureComparing = false
                                 },
+                            )
+                        }
+                        // 音效面板：右侧滑入，mpv 专属；和画质面板共用右半边，开一个关另一个。
+                        // 返回键或点外面关闭。
+                        AnimatedVisibility(
+                            visible = audioPanelOpen,
+                            enter = slideInHorizontally(animationSpec = tween(300)) { it } + fadeIn(animationSpec = tween(300)),
+                            exit = slideOutHorizontally(animationSpec = tween(300)) { it } + fadeOut(animationSpec = tween(300)),
+                        ) {
+                            AudioPanel(
+                                vm = vm,
+                                settings = audioSettings,
+                                maskStrength = maskStrength,
+                                onSettingChange = { vm.setAudioSettings(it) },
+                                onClose = { audioPanelOpen = false },
                             )
                         }
                         if (playerState == com.iptv.tv.player.PlayerState.ERROR) {
@@ -373,6 +397,11 @@ class MainActivity : ComponentActivity() {
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 &&
             event.keyCode == KeyEvent.KEYCODE_BACK
         ) {
+            // 音效面板开着时，返回先关面板。
+            if (audioPanelOpen) {
+                audioPanelOpen = false
+                return true
+            }
             // 画质面板开着时，返回先关面板。
             if (picturePanelOpen) {
                 picturePanelOpen = false
@@ -439,6 +468,32 @@ class MainActivity : ComponentActivity() {
         }
         // 只处理 ACTION_DOWN 首按（repeatCount==0），避免长按刷屏。
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+            // 音效面板开着：上下换行、左右改值、OK 执行。
+            if (audioPanelOpen) {
+                when (event.keyCode) {
+                    KeyEvent.KEYCODE_DPAD_UP -> {
+                        vm.audioMoveRow(-1)
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        vm.audioMoveRow(1)
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                        vm.audioCycleRow(-1)
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        vm.audioCycleRow(1)
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                        vm.audioActivateRow()
+                        return true
+                    }
+                }
+                return super.dispatchKeyEvent(event)
+            }
             // 画质面板开着：上下换行、左右改值/切标签、OK 执行。
             if (picturePanelOpen) {
                 when (event.keyCode) {
@@ -674,7 +729,7 @@ class MainActivity : ComponentActivity() {
     }
 
     // 信息栏按钮排的动作，顺序必须与 InfoBar.kt 按钮排一致：
-    // 节目单、线路、暂停/继续、比例、切引擎、（mpv）画质增强、设置。
+    // 节目单、线路、暂停/继续、比例、切引擎、（mpv）音效、（mpv）画质增强、设置。
     // OK 按 focusedButton 的下标点这里对应的动作。
     private fun infoBarActions(): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
@@ -688,7 +743,8 @@ class MainActivity : ComponentActivity() {
             )
         }
         if (vm.engine.value == Engine.MPV) {
-            actions += { vm.resetPictureSelection(); picturePanelOpen = true }
+            actions += { vm.resetAudioSelection(); audioPanelOpen = true; picturePanelOpen = false }
+            actions += { vm.resetPictureSelection(); picturePanelOpen = true; audioPanelOpen = false }
         }
         actions += { vm.goTo(Screen.SETTINGS) }
         return actions
@@ -717,9 +773,12 @@ class MainActivity : ComponentActivity() {
                 true
             }
             KeyEvent.KEYCODE_BACK -> {
-                // 画质面板开着时返回先关面板；否则按返回栈走。
+                // 音效面板开着时返回先关面板；画质面板开着时返回先关面板；否则按返回栈走。
                 // 全屏根界面也要 3 次才退（dispatchKeyEvent 已处理，这里是兜底，同样按 3 次的规矩）。
-                if (picturePanelOpen) {
+                if (audioPanelOpen) {
+                    audioPanelOpen = false
+                    true
+                } else if (picturePanelOpen) {
                     picturePanelOpen = false
                     pictureComparing = false
                     true
