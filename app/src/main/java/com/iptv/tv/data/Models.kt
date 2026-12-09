@@ -315,10 +315,14 @@ data class AudioSettings(
             if (offsetMs == 0) return aecho
             val parts = aecho.split(":")
             if (parts.size < 4) return aecho
-            val shifted = parts[2].split("|").joinToString("|") { d ->
-                (d.toIntOrNull()?.plus(offsetMs) ?: return aecho).toString()
+            // 不用 joinToString 的 lambda（lambda 里 return aecho 会被编译器禁掉），改用循环。
+            val shifted = StringBuilder()
+            for ((i, d) in parts[2].split("|").withIndex()) {
+                val v = d.toIntOrNull() ?: return aecho
+                if (i > 0) shifted.append("|")
+                shifted.append(v + offsetMs)
             }
-            return listOf(parts[0], parts[1], shifted, parts[3]).joinToString(":") +
+            return listOf(parts[0], parts[1], shifted.toString(), parts[3]).joinToString(":") +
                 if (parts.size > 4) ":" + parts.drop(4).joinToString(":") else ""
         }
         fun buildAfChain(s: AudioSettings, outputChannels: Int = 2): String {
