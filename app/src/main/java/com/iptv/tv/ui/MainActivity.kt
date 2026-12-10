@@ -165,10 +165,11 @@ class MainActivity : ComponentActivity() {
             // 手机/电视自适应：UI 按电视 960×540dp 设计，字和间距都大；
             // 手机屏窄（短边 ~360dp）就把覆盖层 UI 整体缩小（电视保持 1 倍，
             // 手机约 0.8 倍），字和按钮变小、占地变少，触屏才好操作。
+            // 2026-12-10：电视上看着放大了，电视也缩到 0.8 倍，和手机一样。
             // 只缩放覆盖层（信息条/菜单/节目单/设置），视频层全屏不动。
             val config = LocalConfiguration.current
             val smallestDp = minOf(config.screenWidthDp, config.screenHeightDp)
-            val uiScale = (smallestDp / 450f).coerceIn(0.55f, 1f)
+            val uiScale = (smallestDp / 450f).coerceIn(0.55f, 0.8f)
             val baseDensity = LocalDensity.current
             val scaledDensity = Density(baseDensity.density * uiScale, baseDensity.fontScale * uiScale)
 
