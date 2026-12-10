@@ -50,7 +50,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.iptv.tv.data.AspectMode
 import com.iptv.tv.data.PictureSettings
-import com.iptv.tv.player.MpvEngine
 import com.iptv.tv.player.PlayerController
 import com.iptv.tv.theme.IptvColors
 import kotlinx.coroutines.Job
@@ -99,7 +98,6 @@ class MainActivity : ComponentActivity() {
         controller = PlayerController(
             applicationContext,
             vm.viewModelScope,
-            engineFactory = { MpvEngine(applicationContext) },
         )
         vm.onPlayRequest = { channel, line ->
             controller.autoReconnect = vm.autoReconnect.value

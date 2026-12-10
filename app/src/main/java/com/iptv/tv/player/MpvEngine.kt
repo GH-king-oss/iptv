@@ -1,13 +1,12 @@
 package com.iptv.tv.player
 
 import android.content.Context
-import android.util.AttributeSet
-import android.view.View
+import android.view.Surface
 import com.iptv.tv.data.AspectMode
 import com.iptv.tv.data.AudioSettings
 import com.iptv.tv.data.PictureSettings
 // 注意：mpv 的包名以 Kotlin 关键字 is 开头，import 必须加反引号，否则 7:8 报语法错。
-import `is`.xyz.mpv.BaseMPVView
+import `is`.xyz.mpv.MPV
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -17,16 +16,17 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * mpv 引擎（可切换）：libmpv 0.1.12（io.github.abdallahmehiz:mpv-android-lib），
- * AAR 已在 Maven Central 核实（67MB，含 4 个 ABI 的 libmpv.so；
- * app 只打包 arm64-v8a / armeabi-v7a / x86_64）。
+ * mpv 引擎（v2.0 只用 mpv，不再切引擎）。
+ * v2.0 Phase 2：引擎跑在 :player 进程的 PlayerService 里，不再用 BaseMPVView。
+ * 画面 SurfaceView 归主进程，Surface 经 AIDL 传过来，这里直接用原生 MPV API
+ * （create/init/attachSurface/detachSurface/destroy）复现 BaseMPVView 0.1.12 的
+ * 初始化与 surface 生命周期（字节码核对过，见 GOAL.md）。
  *
- * API 以 0.1.12 的 classes.jar 实测为准（2026-12-04 解包核对）：
- * - 单例 MPV：create(context)、command(Array<String>)、set/getPropertyString、
- *   attachSurface/detachSurface、destroy()；属性走 MPV.property（getPropertyString 等）。
- * - BaseMPVView：initialize(configDir, cacheDir)、initOptions()、getMpv()。
+ * libmpv 0.1.12（io.github.abdallahmehiz:mpv-android-lib），AAR 已在 Maven Central
+ * 核实（67MB，含 4 个 ABI 的 libmpv.so；app 只打包 arm64-v8a / armeabi-v7a / x86_64）。
+ * MPV 不是单例：每个 MPV() 实例独立，建新实例就是全新播放器。
  * 若以后升级 mpv-android-lib 版本，只改这一个文件；v2.0 只用 mpv 一个播放器，
- * 崩了靠重建实例 + 下次全新加载兜底。
+ * 崩了靠重建实例 / 重启播放器进程兜底。
  *
  * 画质增强（2026-12-06）：vo=gpu-next（glsl-shader-opts 只有 gpu-next 才认），
  * 老电视盒驱动建不起 gpu-next 时自动退回 vo=gpu + 预烘焙 CAS 文件，不用用户动手。
@@ -38,7 +38,8 @@ import kotlinx.coroutines.launch
 class MpvEngine(private val appContext: Context) : PlayerEngine {
     override val name: String = "mpv"
 
-    private var view: MpvView? = null
+    /** 原生 mpv 实例（create() 建，release() 销毁）；Surface 另见 currentSurface。 */
+    private var mpv: MPV? = null
     private var onError: ((String) -> Unit)? = null
     private var aspect: AspectMode = AspectMode.ORIGINAL
     private var eofJob: Job? = null
@@ -48,7 +49,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     private var picRefreshJob: Job? = null
     private var currentSpeed = 1.0
     private var eofReportedFor: String? = null
-    private var currentUrl: String? = null
+    @Volatile private var currentUrl: String? = null
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
     /** 画质增强当前设置（面板改动即生效、AppStore 自动保存）。 */
@@ -72,82 +73,163 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     private var hdrProfileActive: Boolean = false
     private var shadersCopied: Boolean = false
 
-    /** D 斜杠焦点款同款思路：mpv 画面层就是一个 SurfaceView，选项在 initOptions 里定死。 */
-    private inner class MpvView(context: Context, private val fallback: Boolean = false) :
-        BaseMPVView(context, null as AttributeSet?) {
-        override fun initOptions() {
-            // setOptionString 是 MPV 的方法（0.1.12 javap 实测），不在 BaseMPVView 上。
-            // vo=gpu-next：glsl-shader-opts（CAS 锐度可调）只有 gpu-next 才认，
-            // vo=gpu 下调了也没用。老盒子驱动建不起 gpu-next 时走 fallback=vo=gpu。
-            mpv.setOptionString("vo", if (fallback) "gpu" else "gpu-next")
-            mpv.setOptionString("gpu-api", "opengl")
-            mpv.setOptionString("gpu-context", "android")
-            // mpv 日志：着色器编译失败只写日志不报错，靠日志定位“挂上了但没执行”。
-            // 写到 files/mpv/mpv.log，vo 模块详细级；诊断里读尾巴。
-            appContext.filesDir.resolve("mpv").mkdirs()
-            mpv.setOptionString("log-file", appContext.filesDir.resolve("mpv/mpv.log").absolutePath)
-            mpv.setOptionString("msg-level", "vo=v")
-            // 硬解换成 mediacodec-copy：直接 mediacodec 在切台重配解码器时
-            // 容易在部分机型上崩（native 层，Kotlin 抓不住），copy 模式多一次拷
-            // 贝但稳得多，切台不闪退；解不了的自动回落软解。
-            mpv.setOptionString("hwdec", "mediacodec-copy")
-            // 0.41 新的无 JNI AAudio 后端优先，个别设备不支持时自动往后试。
-            mpv.setOptionString("ao", "aaudio,audiotrack,opensles")
-            mpv.setOptionString("cache", "yes")
-            // 直播默认 display-vdrop（不插帧、不改速）；运动补偿是另外的手动开关。
-            mpv.setOptionString("video-sync", "display-vdrop")
-            // 缩放器：弱设备/手机用 spline36（省电不糊），dscale 固定 mitchell，
-            // cscale 固定 spline36；antiring 0.6 压振铃。
-            mpv.setOptionString("scale", "spline36")
-            mpv.setOptionString("dscale", "mitchell")
-            mpv.setOptionString("cscale", "spline36")
-            mpv.setOptionString("scale-antiring", "0.7")
-            mpv.setOptionString("dither-depth", "auto")
-            mpv.setOptionString("temporal-dither", "yes")
-            mpv.setOptionString("video-latency-hacks", "yes")
-            mpv.setOptionString("blend-subtitles", "video")
-            mpv.setOptionString("audio-pitch-correction", "yes") // 变速时声音不变调
-            // 缓冲（2026-12-06 定稿）：cache-secs=10、demuxer-max-bytes=64MiB、
-            // readahead=10 秒、network-timeout=10 秒；demuxer-max-back-bytes
-            // 保持默认——用户要暂停/时移，置 0 会断了回看。
-            mpv.setOptionString("demuxer-max-bytes", "67108864")
-            mpv.setOptionString("cache-secs", "10")
-            mpv.setOptionString("demuxer-readahead-secs", "10")
-            mpv.setOptionString("network-timeout", "10")
-            mpv.setOptionString("keep-open", "no")
-            // 无后缀 HLS（如凤凰卫视 fhzw）：分片地址也没有后缀，ffmpeg 的 HLS 解复用
-            // 默认挑格式，无后缀分片直接拒掉。只关 extension_picky 即可（ffprobe
-            // 实测单用它就能播）；别加 allowed_segment_extensions，那是 ffmpeg 7.0
-            // 才有的新选项，mpv 0.1.12 带的老 ffmpeg 不认，整个设置会失效。
-            mpv.setOptionString("demuxer-lavf-o", "extension_picky=0")
-        }
-
-        // BaseMPVView 的另外两个抽象方法：初始化后选项、属性观察。
-        // 本引擎不需要（播完检测用轮询 getPropertyString），空实现即可。
-        override fun postInitOptions() {}
-        override fun observeProperties() {}
-    }
-
-    private var surfaceReady = false
-    private var pendingUrl: String? = null
+    /** Surface 是否已挂上 mpv（attachSurface 成功后 true，detachSurface 后 false）。 */
+    @Volatile private var surfaceAttached = false
+    /** 主进程 SurfaceView 的 Surface（跨进程传过来）；销毁时清掉，别挂死 Surface。 */
+    private var currentSurface: Surface? = null
+    @Volatile private var pendingUrl: String? = null
     private var waiterJob: Job? = null
 
-    /** surface 没好之前不 loadfile（mpv 没 surface 时 loadfile 会失败）。
-     * 注意：这里故意不用重写 surfaceCreated（BaseMPVView 没把它标 open），
-     * 改用贴上窗口监听 + holder.surface.isValid 判断。 */
+    /**
+     * 建 mpv 实例。复现 BaseMPVView.initialize() 的顺序（0.1.12 字节码核对）：
+     * mpv.create → config/config-dir/gpu-shader-cache-dir/icc-cache-dir →
+     * initOptions（vo/hwdec 等，必须在 init() 之前）→ mpv.init() →
+     * force-window=no → idle=once。
+     * gpu-next 建不起来（老电视盒驱动）就自动退回 vo=gpu + 预烘焙 CAS，
+     * 不用用户动手；两边都建不起来返回 false（不抛异常，服务报给主进程）。
+     */
+    fun create(): Boolean {
+        // 每次建实例清空旧 mpv 日志，诊断读到的就是这次启动的记录。
+        runCatching { appContext.filesDir.resolve("mpv/mpv.log").delete() }
+        val configDir = appContext.filesDir.resolve("mpv").apply { mkdirs() }.absolutePath
+        val cacheDir = appContext.cacheDir.resolve("mpv").apply { mkdirs() }.absolutePath
+        return runCatching {
+            createMpv(configDir, cacheDir, fallback = false)
+            true
+        }.getOrElse {
+            voFallback = true
+            runCatching { mpv?.destroy() }
+            mpv = null
+            runCatching {
+                createMpv(configDir, cacheDir, fallback = true)
+                true
+            }.getOrElse {
+                mpv = null
+                false
+            }
+        }.also { ok ->
+            if (ok) {
+                applyAspect()
+                // Surface 先到了（极少见）：建好立刻挂上。
+                currentSurface?.let { attachSurface(it) }
+            }
+        }
+    }
+
+    private fun createMpv(configDir: String, cacheDir: String, fallback: Boolean) {
+        val m = MPV()
+        m.create(appContext)
+        m.setOptionString("config", "yes")
+        m.setOptionString("config-dir", configDir)
+        m.setOptionString("gpu-shader-cache-dir", cacheDir)
+        m.setOptionString("icc-cache-dir", cacheDir)
+        applyInitOptions(m, fallback)
+        m.init()
+        m.setOptionString("force-window", "no")
+        m.setOptionString("idle", "once")
+        mpv = m
+    }
+
+    /** initOptions（原来 MpvView 里的）：vo/hwdec/缓冲/日志，必须在 mpv.init() 之前写。 */
+    private fun applyInitOptions(mpv: MPV, fallback: Boolean) {
+        // vo=gpu-next：glsl-shader-opts（CAS 锐度可调）只有 gpu-next 才认，
+        // vo=gpu 下调了也没用。老盒子驱动建不起 gpu-next 时走 fallback=vo=gpu。
+        mpv.setOptionString("vo", if (fallback) "gpu" else "gpu-next")
+        mpv.setOptionString("gpu-api", "opengl")
+        mpv.setOptionString("gpu-context", "android")
+        // mpv 日志：着色器编译失败只写日志不报错，靠日志定位“挂上了但没执行”。
+        // 写到 files/mpv/mpv.log，vo 模块详细级；诊断里读尾巴。
+        appContext.filesDir.resolve("mpv").mkdirs()
+        mpv.setOptionString("log-file", appContext.filesDir.resolve("mpv/mpv.log").absolutePath)
+        mpv.setOptionString("msg-level", "vo=v")
+        // 硬解换成 mediacodec-copy：直接 mediacodec 在切台重配解码器时
+        // 容易在部分机型上崩（native 层，Kotlin 抓不住），copy 模式多一次拷
+        // 贝但稳得多，切台不闪退；解不了的自动回落软解。
+        mpv.setOptionString("hwdec", "mediacodec-copy")
+        // 0.41 新的无 JNI AAudio 后端优先，个别设备不支持时自动往后试。
+        mpv.setOptionString("ao", "aaudio,audiotrack,opensles")
+        mpv.setOptionString("cache", "yes")
+        // 直播默认 display-vdrop（不插帧、不改速）；运动补偿是另外的手动开关。
+        mpv.setOptionString("video-sync", "display-vdrop")
+        // 缩放器：弱设备/手机用 spline36（省电不糊），dscale 固定 mitchell，
+        // cscale 固定 spline36；antiring 0.6 压振铃。
+        mpv.setOptionString("scale", "spline36")
+        mpv.setOptionString("dscale", "mitchell")
+        mpv.setOptionString("cscale", "spline36")
+        mpv.setOptionString("scale-antiring", "0.7")
+        mpv.setOptionString("dither-depth", "auto")
+        mpv.setOptionString("temporal-dither", "yes")
+        mpv.setOptionString("video-latency-hacks", "yes")
+        mpv.setOptionString("blend-subtitles", "video")
+        mpv.setOptionString("audio-pitch-correction", "yes") // 变速时声音不变调
+        // 缓冲（2026-12-06 定稿）：cache-secs=10、demuxer-max-bytes=64MiB、
+        // readahead=10 秒、network-timeout=10 秒；demuxer-max-back-bytes
+        // 保持默认——用户要暂停/时移，置 0 会断了回看。
+        mpv.setOptionString("demuxer-max-bytes", "67108864")
+        mpv.setOptionString("cache-secs", "10")
+        mpv.setOptionString("demuxer-readahead-secs", "10")
+        mpv.setOptionString("network-timeout", "10")
+        mpv.setOptionString("keep-open", "no")
+        // 无后缀 HLS（如凤凰卫视 fhzw）：分片地址也没有后缀，ffmpeg 的 HLS 解复用
+        // 默认挑格式，无后缀分片直接拒掉。只关 extension_picky 即可（ffprobe
+        // 实测单用它就能播）；别加 allowed_segment_extensions，那是 ffmpeg 7.0
+        // 才有的新选项，mpv 0.1.12 带的老 ffmpeg 不认，整个设置会失效。
+        mpv.setOptionString("demuxer-lavf-o", "extension_picky=0")
+    }
+
+    /**
+     * Surface 挂上 mpv。复现 BaseMPVView.surfaceCreated()（0.1.12 字节码核对）：
+     * attachSurface → force-window=yes → filePath 恒为 null，走 else 分支
+     * setPropertyString("vo", voInUse)，voInUse 默认 "gpu"。当前 App 的行为
+     * 就是这样（gpu-next 正常工作），原样复制，别改成 gpu-next。
+     * mpv 还没建好就先记着，create() 成功后立刻挂（create 里调）。
+     */
+    override fun attachSurface(surface: Surface) {
+        currentSurface = surface
+        val m = mpv ?: return
+        surfaceAttached = true
+        runCatching {
+            m.attachSurface(surface)
+            m.setOptionString("force-window", "yes")
+            m.setPropertyString("vo", "gpu")
+        }
+        flushPending()
+    }
+
+    /**
+     * Surface 销毁时调用。复现 BaseMPVView.surfaceDestroyed()：
+     * vo=null → force-window=no → detachSurface()。
+     */
+    override fun detachSurface() {
+        surfaceAttached = false
+        currentSurface = null
+        val m = mpv ?: return
+        runCatching {
+            m.setPropertyString("vo", "null")
+            m.setPropertyString("force-window", "no")
+            m.detachSurface()
+        }
+    }
+
+    /** Surface 尺寸变化：复现 BaseMPVView.surfaceChanged()。 */
+    override fun surfaceChanged(width: Int, height: Int) {
+        runCatching { mpv?.setPropertyString("android-surface-size", "${width}x$height") }
+    }
+
+    /** surface 没好之前不 loadfile（mpv 没 surface 时 loadfile 会失败）。 */
     private fun flushPending() {
         val url = pendingUrl ?: return
-        val v = view ?: return
-        if (!surfaceReady) return
-        if (v.holder.surface?.isValid != true) return
+        val m = mpv ?: return
+        if (!surfaceAttached) return
+        if (currentSurface?.isValid != true) return
         pendingUrl = null
         waiterJob?.cancel()
         // command 是 String 变参（0.1.12 javap 实测），直接传多个字符串，别包 arrayOf。
         // 防崩溃：mpv 调用抛异常不闪退，报给控制器走重连/重建。
         runCatching {
-            loadfile(v, url)
-            v.mpv.setPropertyString("pause", "no")
-            v.mpv.setPropertyString("speed", "1")
+            loadfile(url)
+            m.setPropertyString("pause", "no")
+            m.setPropertyString("speed", "1")
             applyPictureSettingsNow()
             applyAudioSettingsNow()
             schedulePicRefresh()
@@ -166,18 +248,19 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
      * mpv 靠后缀和 Content-Type 猜格式，没后缀 + text/plain 就认不出是 HLS。
      * 这类地址基本都是 HLS，直接指定 demuxer=hls；有后缀的走默认探测。
      */
-    private fun loadfile(v: MpvView, url: String) {
+    private fun loadfile(url: String) {
+        val m = mpv ?: return
         // 先 stop：把上一个卡死的拉流强制断开，否则新的 loadfile 可能排在它后面一直等不到执行。
-        runCatching { v.mpv.command("stop") }
+        runCatching { m.command("stop") }
         val path = url.substringBefore("?").substringAfterLast("/")
         val hasKnownSuffix = path.contains(".") &&
             KNOWN_SUFFIXES.any { path.endsWith(it, ignoreCase = true) }
         if (hasKnownSuffix) {
-            v.mpv.command("loadfile", url, "replace")
+            m.command("loadfile", url, "replace")
         } else {
             // 无后缀 HLS：loadfile 时直接带参数，强制 lavf 用 HLS 解复用并关掉
             // 后缀检查。参数跟着这次播放走，不依赖全局 demuxer-lavf-o 有没有生效。
-            v.mpv.command("loadfile", url, "replace", "demuxer-lavf-format=hls,demuxer-lavf-o=extension_picky=0")
+            m.command("loadfile", url, "replace", "demuxer-lavf-format=hls,demuxer-lavf-o=extension_picky=0")
         }
     }
 
@@ -192,62 +275,23 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         }
     }
 
-    override fun createView(context: Context): View {
-        if (view == null) {
-            // 每次建 view 清空旧 mpv 日志，诊断读到的就是这次启动的记录。
-            runCatching { context.filesDir.resolve("mpv/mpv.log").delete() }
-            // gpu-next 建不起来（老电视盒驱动）就自动退回 vo=gpu + 预烘焙 CAS，
-            // 不用用户动手；重试前把失败的 view 丢掉。
-            val created = runCatching {
-                MpvView(context).also {
-                    it.initialize(
-                        context.filesDir.resolve("mpv").apply { mkdirs() }.absolutePath,
-                        context.cacheDir.resolve("mpv").apply { mkdirs() }.absolutePath,
-                    )
-                }
-            }.getOrElse {
-                voFallback = true
-                MpvView(context, fallback = true).also {
-                    it.initialize(
-                        context.filesDir.resolve("mpv").apply { mkdirs() }.absolutePath,
-                        context.cacheDir.resolve("mpv").apply { mkdirs() }.absolutePath,
-                    )
-                }
-            }
-            view = created.also {
-                it.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-                    override fun onViewAttachedToWindow(v: View) {
-                        surfaceReady = true
-                        flushPending()
-                    }
-
-                    override fun onViewDetachedFromWindow(v: View) {
-                        surfaceReady = false
-                    }
-                })
-                applyAspect()
-            }
-        }
-        return view!!
-    }
-
     override fun load(url: String) {
         currentUrl = url
         eofReportedFor = null
         // 手动换台优先：立刻取消上一个台的看门狗，旧的定时器不会再对新台误报。
         stallJob?.cancel()
-        val v = view
-        if (v == null || !surfaceReady || v.holder.surface?.isValid != true) {
-            // View 还没贴上窗口或 surface 还没好：先记下来，等好再播
+        val m = mpv
+        if (m == null || !surfaceAttached || currentSurface?.isValid != true) {
+            // mpv 还没建好或 surface 还没好：先记下来，等好再播
             pendingUrl = url
             waitForSurface()
             return
         }
         // 防崩溃：mpv 调用抛异常不闪退，报给控制器走重连/重建。
         runCatching {
-            loadfile(v, url)
-            v.mpv.setPropertyString("pause", "no")
-            v.mpv.setPropertyString("speed", "1")
+            loadfile(url)
+            m.setPropertyString("pause", "no")
+            m.setPropertyString("speed", "1")
             applyPictureSettingsNow()
             applyAudioSettingsNow()
             schedulePicRefresh()
@@ -262,16 +306,16 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     }
 
     override fun play() {
-        runCatching { view?.mpv?.setPropertyString("pause", "no") }
+        runCatching { mpv?.setPropertyString("pause", "no") }
     }
 
     override fun pause() {
-        runCatching { view?.mpv?.setPropertyString("pause", "yes") }
+        runCatching { mpv?.setPropertyString("pause", "yes") }
     }
 
     override fun seekTo(positionMs: Long) {
         // 回看：时移源上按绝对时间跳（单位秒）
-        runCatching { view?.mpv?.command("seek", (positionMs / 1000.0).toString(), "absolute") }
+        runCatching { mpv?.command("seek", (positionMs / 1000.0).toString(), "absolute") }
     }
 
     override fun setAspect(mode: AspectMode) {
@@ -284,7 +328,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         // 原始：不改比例、不裁切；16:9/4:3：强制指定比例；铺满：原比例 + panscan=1
         // 充满屏幕（裁掉溢出）；拉伸：比例改成屏幕比例，忽略原比例直接拉满。
         runCatching {
-            val mpv = view?.mpv ?: return@runCatching
+            val mpv = mpv ?: return@runCatching
             when (aspect) {
                 AspectMode.ORIGINAL -> {
                     mpv.setPropertyString("video-aspect-override", "-1")
@@ -382,7 +426,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
      * 环绕按输出声道数走：已探出多声道才真上混 5.1；立体声（或还没探出来）先按上混上，
      * 探出来是立体声再改加宽——见 scheduleSurroundProbe。 */
     private fun applyAudioSettingsNow() {
-        val mpv = view?.mpv ?: return
+        val mpv = mpv ?: return
         runCatching {
             val outChannels = when (surroundMultichannel) {
                 true -> 6   // 已探出多声道：真上混
@@ -406,7 +450,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         surroundProbeJob = scope.launch {
             delay(1500)
             if (audioSettings.surroundLevel == "OFF" || surroundMultichannel != null) return@launch
-            val mpv = view?.mpv ?: return@launch
+            val mpv = mpv ?: return@launch
             val outChannels = runCatching {
                 mpv.getPropertyString("audio-out-params/channel-count")?.toIntOrNull()
             }.getOrNull() ?: 0
@@ -428,11 +472,11 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     /** 画质诊断：读回 mpv 实际持有的值 + 磁盘着色器文件，定位“设置写了但没效果”。
      * 着色器写失败时 mpv 只记日志不报错，面板上看不到，只能靠读回来确认。 */
     override fun pictureDiagnostics(): String {
-        val mpv = view?.mpv
+        val mpv = mpv
         val sb = StringBuilder()
         sb.append("引擎=mpv voFallback=$voFallback 对比原片=$compareOriginal\n")
         if (mpv == null) {
-            sb.append("mpv view 为空（未建好）\n")
+            sb.append("mpv 未建好\n")
         } else {
             fun get(key: String) = runCatching { mpv.getPropertyString(key) }.getOrNull() ?: "?"
             sb.append("vo=${get("vo")} 分辨率=${get("video-params/w")}x${get("video-params/h")}\n")
@@ -472,7 +516,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
      * schedulePicRefresh() 3 秒后重算一遍条件部分（隔行/HDR/4K）。
      */
     private fun applyPictureSettingsNow() {
-        val mpv = view?.mpv ?: return
+        val mpv = mpv ?: return
         ensureShadersCopied()
         // mpv 内部可能悄悄退回 vo=gpu（gpu-next 建不起来），app 的 voFallback
         // 只在建 view 失败时才置 true，察觉不到。每次应用设置前读回真实 vo 校准。
@@ -558,7 +602,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
 
     /** 条件配置：隔行自动去隔行，HDR 自动转 SDR；切回 SDR 时把参数复位。 */
     private fun applyConditionalProfiles() {
-        val mpv = view?.mpv ?: return
+        val mpv = mpv ?: return
         runCatching {
             val interlaced = mpv.getPropertyString("video-frame-info/interlaced")
             mpv.setPropertyString("deinterlace", if (interlaced == "yes") "yes" else "no")
@@ -601,7 +645,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     }
 
     override fun streamInfo(): StreamInfo? {
-        val mpv = view?.mpv ?: return null
+        val mpv = mpv ?: return null
         // 读属性失败（mpv 刚销毁等）就当没信息，别崩。
         val w = runCatching { mpv.getPropertyString("video-params/w")?.toIntOrNull() }.getOrNull() ?: 0
         val h = runCatching { mpv.getPropertyString("video-params/h")?.toIntOrNull() }.getOrNull() ?: 0
@@ -638,7 +682,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             repeat(10) {
                 delay(1_000)
                 if (currentUrl != url) return@launch
-                val mpv = view?.mpv ?: return@launch
+                val mpv = mpv ?: return@launch
                 // 用户暂停了就不算卡（time-pos 不走是正常的）。
                 val paused = runCatching { mpv.getPropertyString("pause") }.getOrNull()
                 if (paused != "no") return@launch
@@ -662,7 +706,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
                 val url = currentUrl ?: break
                 if (eofReportedFor == url) continue
                 // 读属性失败（mpv 已销毁等）就跳过这轮，不让协程崩掉。
-                val eof = runCatching { view?.mpv?.getPropertyString("eof-reached") }.getOrNull()
+                val eof = runCatching { mpv?.getPropertyString("eof-reached") }.getOrNull()
                 if (eof == "yes") {
                     eofReportedFor = url
                     onError?.invoke("mpv 播完了或断流了")
@@ -678,7 +722,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             while (true) {
                 delay(500)
                 // 读属性失败就跳过这轮，不让协程崩掉。
-                val mpv = view?.mpv ?: continue
+                val mpv = mpv ?: continue
                 val paused = runCatching { mpv.getPropertyString("pause") }.getOrNull()
                 if (paused != "no") continue
                 val cached = runCatching { mpv.getPropertyString("demuxer-cache-duration") }
@@ -700,12 +744,20 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         stallJob?.cancel()
         waiterJob?.cancel()
         picRefreshJob?.cancel()
-        // 必须用 view 自带的 destroy()：它先把 SurfaceHolder 回调摘掉、再销毁 mpv 实例。
-        // 直接调 view.mpv.destroy() 会闪退：view 还贴在窗口上，之后 surfaceDestroyed
-        // 会再调一次 detachSurface，native 层对着已销毁的句柄操作就崩了。
-        runCatching { view?.mpv?.command("stop") }
-        runCatching { view?.destroy() }
-        view = null
+        surroundProbeJob?.cancel()
+        // 先 stop，再 detach，最后 destroy：直接 destroy 会让之后 surfaceDestroyed
+        // 的 detach 对着已销毁的句柄操作而闪退（Phase 1 里 view.destroy() 就是
+        // 先摘回调、再销毁 mpv 的顺序）。
+        runCatching { mpv?.command("stop") }
+        runCatching {
+            mpv?.setPropertyString("vo", "null")
+            mpv?.setPropertyString("force-window", "no")
+            mpv?.detachSurface()
+        }
+        runCatching { mpv?.destroy() }
+        mpv = null
+        currentSurface = null
+        surfaceAttached = false
         // 引擎丢弃后协程也一并取消，不留后台任务（连换 90 次也不涨）。
         scope.cancel()
     }

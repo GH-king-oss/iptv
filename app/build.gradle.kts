@@ -2,6 +2,8 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+    // v2.0 Phase 2：PictureSettings / AudioSettings / StreamInfo 要跨进程（AIDL），用 @Parcelize。
+    id("org.jetbrains.kotlin.plugin.parcelize")
 }
 
 android {
