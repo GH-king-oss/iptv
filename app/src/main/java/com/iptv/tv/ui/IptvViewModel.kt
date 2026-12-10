@@ -14,7 +14,6 @@ import com.iptv.tv.data.AspectMode
 import com.iptv.tv.data.AudioSettings
 import com.iptv.tv.data.PictureSettings
 import com.iptv.tv.data.Channel
-import com.iptv.tv.data.Engine
 import com.iptv.tv.data.EpgApiSource
 import com.iptv.tv.data.EpgRepository
 import com.iptv.tv.data.Programme
@@ -64,9 +63,9 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * mpv 崩溃兜底标记（SharedPreferences，同步写，崩溃时来不及写 DataStore 也能留住）：
-     * 切到 mpv 就置 true；正常退出（MainActivity.onDestroy 且 isFinishing）才清掉。
-     * 下次启动发现“上次用 mpv 且没正常退出”= 上次在 mpv 上崩了，强制回 Media3，
-     * 不然每次启动都拿 mpv 去撞同一块石头，App 永远启动不了。
+     * v2.0 只用 mpv：启动时立标记，正常退出（MainActivity.onDestroy 且 isFinishing）才清掉。
+     * 下次启动发现标记还在 = 上次在 mpv 上没正常退出，全新加载（不续崩掉的状态），
+     * 不然每次启动都拿同一个坏状态去撞墙，App 永远启动不了。
      */
     private val crashPrefs = app.getSharedPreferences("iptv_crash_guard", Context.MODE_PRIVATE)
     private fun isMpvCrashMarkerSet(): Boolean =
@@ -77,9 +76,9 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * 启动崩溃计数（跟 mpv 标记分开，专防“启动就崩、连 App 都进不来”）：
      * 每次启动先 +1（同步写）；起稳了（播出来，或退到后台正常退出）就清零。
-     * 连着 2 次启动都没起稳就死了，下次进来不管存的是什么引擎、标记什么样，
-     * 直接强制 Media3，保证一定能进 App。mpv 启动崩是拦不住的（native 崩没法 catch），
-     * 只能靠这个次数兜底，不然标记清了、引擎还是 mpv，就死循环了。
+     * 连着 2 次启动都没起稳就死了，下次进来跳过自动续播、不碰上次那个台，
+     * 让用户自己从列表里选，保证一定能进 App。mpv 启动崩是拦不住的（native 崩没法 catch），
+     * 只能靠这个次数兜底，不然标记清了、还是自动播上次那个台，就死循环了。
      */
     private fun getLaunchCrashCount(): Int =
         runCatching { crashPrefs.getInt("launch_crash_count", 0) }.getOrDefault(0)
@@ -92,7 +91,6 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Activity 注入：真的去播（channel, 线路下标）。 */
     var onPlayRequest: ((Channel, Int) -> Unit)? = null
-    var onEngineChange: ((Engine) -> Unit)? = null
     var onAspectChange: ((AspectMode) -> Unit)? = null
 
     private val _channels = MutableStateFlow<List<Channel>>(emptyList())
@@ -150,9 +148,6 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _dueReservation = MutableStateFlow<Reservation?>(null)
     val dueReservation: StateFlow<Reservation?> = _dueReservation.asStateFlow()
-
-    private val _engine = MutableStateFlow(Engine.MEDIA3)
-    val engine: StateFlow<Engine> = _engine.asStateFlow()
 
     private val _aspect = MutableStateFlow(AspectMode.ORIGINAL)
     val aspect: StateFlow<AspectMode> = _aspect.asStateFlow()
@@ -257,22 +252,16 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     // 信息栏按钮排的“当前是第几个按钮”：按状态记，不靠 Compose 焦点。
     // 遥控左/右改这个值，OK 按这个值去点对应的按钮；焦点落不上也不会死键。
     // 按钮排顺序与 InfoBar.kt / MainActivity.infoBarActions() 一致：
-    // 节目单、线路、暂停/继续、比例、切引擎、（mpv 才有）音效、（mpv 才有）画质增强、设置。
-    // Media3 6 个，mpv 8 个。
+    // 节目单、线路、暂停/继续、比例、音效、画质增强、设置（v2.0 只用 mpv，7 个）。
     private val _focusedButton = MutableStateFlow(0)
     val focusedButton: StateFlow<Int> = _focusedButton.asStateFlow()
-    fun infoBarButtonCount(): Int = if (_engine.value == Engine.MPV) 8 else 6
+    fun infoBarButtonCount(): Int = 7
     fun resetFocusedButton() { _focusedButton.value = 0 }
     fun moveFocusedButton(delta: Int) {
         val count = infoBarButtonCount().coerceAtLeast(1)
         _focusedButton.value = (_focusedButton.value + delta).coerceIn(0, count - 1)
         pokeInfoBarTimer()
     }
-    private fun clampFocusedButton() {
-        val count = infoBarButtonCount().coerceAtLeast(1)
-        _focusedButton.value = _focusedButton.value.coerceIn(0, count - 1)
-    }
-
     /** 台标文件名规范化：去后缀（高清/HD/4K/标清/超清）、去空格、去横杠下划线、小写，方便模糊配对。 */
     private fun normLogoName(s: String): String {
         var t = s.lowercase()
@@ -355,19 +344,32 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     private var previousChannel: Channel? = null
     private var xmltvCache: Map<String, List<Programme>> = emptyMap()
 
+    /** 连着 2 次启动失败时跳过自动续播（init 里置位，loadPlaylist 里消费一次）。 */
+    private var skipAutoPlay = false
+
+    /** 重试 + 换线路 + 重建 mpv 全失败后，弹全屏报错 +“重新加载”按钮。 */
+    private val _showReloadError = MutableStateFlow(false)
+    val showReloadError: StateFlow<Boolean> = _showReloadError.asStateFlow()
+
     init {
         // 台标表启动时同步建好（只是列 APK 里 assets/logos 的文件名，很快），界面画出来之前就绪，台标秒显示。
         rebuildAssetLogoMap()
-        // 崩溃标记只在启动第一次读到引擎时检查；之后用户主动切 mpv 是正常操作，
-        // 不能再触发回退——不然一点“切 mpv”就被当成“上次崩了”弹回去，永远切不过去。
-        // 启动崩溃计数：这次启动先 +1（同步写，启动就崩也留得住）；连着 2 次没起稳
-        // 就死了，下次不管存的什么引擎、标记什么样，直接强制 Media3，保证一定能进。
+        // v2.0 只用 mpv：启动崩溃只防“启动就崩、连 App 都进不来”。
+        // 这次启动先 +1（同步写，启动就崩也留得住）；连着 2 次没起稳就死了，
+        // 下次跳过自动续播、不碰上次那个台，让用户自己从列表里选，保证一定能进。
         val launchCrashes = getLaunchCrashCount()
-        val forceMedia3OnLaunch = launchCrashes >= 2
-        if (forceMedia3OnLaunch) {
+        if (launchCrashes >= 2) {
             setLaunchCrashCount(0)
+            setMpvCrashMarker(false)
+            skipAutoPlay = true
+            showStatus("连续启动失败，已重新加载")
         } else {
             setLaunchCrashCount(launchCrashes + 1)
+            // 上次在 mpv 上没正常退出：清标记，全新加载（mpv 实例本来就是新的，不续崩掉的状态）。
+            if (isMpvCrashMarkerSet()) {
+                setMpvCrashMarker(false)
+                showStatus("上次异常退出，已重新加载")
+            }
         }
         // 起稳了就清零：5 秒后还没死，说明启动过去了（黑屏闪退都不到 1 秒）。
         // 正常退到后台、播出来，也都清零（见 onStop 和 onLinePlaying）。
@@ -375,29 +377,8 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
             kotlinx.coroutines.delay(5_000)
             resetLaunchCrashCount()
         }
-        var firstEngineLoad = true
-        viewModelScope.launch {
-            store.engine.collect { saved ->
-                if (firstEngineLoad) {
-                    firstEngineLoad = false
-                    // 连着 2 次启动失败：强制回 Media3，别管存的什么引擎。
-                    if (forceMedia3OnLaunch) {
-                        fallbackEngineToMedia3()
-                        showStatus("连续启动失败，已切回 Media3")
-                        return@collect
-                    }
-                    // 上次在 mpv 上崩过：强制回 Media3，别让 App 启动就撞墙。
-                    // 不走 setEngine（它有切引擎 guard，拦住了回退就悄悄失败，
-                    // 标记不清、引擎还是 mpv，启动再撞一次），直接写回、清标记、切引擎。
-                    if (saved == Engine.MPV && isMpvCrashMarkerSet()) {
-                        fallbackEngineToMedia3()
-                        showStatus("mpv 异常退出，已切回 Media3")
-                        return@collect
-                    }
-                }
-                _engine.value = saved
-            }
-        }
+        // 立标记：这次在用 mpv；正常退出才清掉，崩了就留着，下次启动知道上次异常退出。
+        setMpvCrashMarker(true)
         viewModelScope.launch {
             store.aspect.collect { _aspect.value = it }
         }
@@ -630,8 +611,15 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
                 // 上次频道从 DataStore 读：读失败也不影响列表展示，只是不自动续播。
                 val lastId = runCatching { store.lastChannelId.first() }.getOrNull()
                 val last = list.firstOrNull { it.id == lastId }
-                val first = if (_autoResume.value) last ?: list.firstOrNull() else list.firstOrNull()
-                if (first != null) switchChannel(first, 0, showInfo = false)
+                // 连着 2 次启动失败：跳过自动续播，不碰上次那个台，让用户自己从列表里选。
+                if (skipAutoPlay) {
+                    skipAutoPlay = false
+                    _current.value = last ?: list.firstOrNull()
+                    if (_current.value != null) _currentLine.value = 0
+                } else {
+                    val first = if (_autoResume.value) last ?: list.firstOrNull() else list.firstOrNull()
+                    if (first != null) switchChannel(first, 0, showInfo = false)
+                }
             } catch (e: Exception) {
                 // 完整异常链（类名 + 消息 + 原因）：Toast 会截断，见 MainActivity 的错误弹窗。
                 reportStatus("直播源加载失败：${e::class.java.name}: ${e.message} | cause: ${e.cause}")
@@ -674,15 +662,9 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
 
     // 换台默认弹信息栏：启动那次是 showInfo=false（全屏干净），换台要显示台名/节目
     // （2026-12-07 用户纠正：#218 改成默认 false 是错的，换台也要显示信息栏）。
-    fun switchChannel(channel: Channel, line: Int = 0, showInfo: Boolean = true, autoReturnEngine: Boolean = true) {
-        // 手动换台时切回 mpv：之前 mpv 播不了回退到 Media3 了，换个台就试回 mpv；
-        // mpv 连着 3 次播不出来就不自动切了，留在 Media3，等用户手动点“切 mpv”。
-        // 出错自动换线路（tryNextLineOnError）不走这里，免得错误处理里又切引擎。
-        // 正在切引擎就不重复切，免得 guard 拦住还把“回退过”的标记清掉了。
-        if (autoReturnEngine && _engine.value == Engine.MEDIA3 && fellBackFromMpv && mpvFailStreak < 3 && !engineSwitching) {
-            fellBackFromMpv = false
-            setEngine(Engine.MPV, manual = false)
-        }
+    fun switchChannel(channel: Channel, line: Int = 0, showInfo: Boolean = true) {
+        // 手动换台：全屏报错（如果正在显示）也收掉，播新台。
+        _showReloadError.value = false
         val prev = _current.value
         if (prev != null && prev.id != channel.id) previousChannel = prev
         _current.value = channel
@@ -728,29 +710,13 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * 播不了自动试下一条线路：从当前线路的下一条开始，试完一圈还没成返回 false。
-     * 由 MainActivity 在播放器进入 ERROR 时调；同一引擎上所有线路都试过才返回 false，
-     * 之后再由 MainActivity 决定换引擎（Media3→mpv）还是停在报错。
+     * 由 MainActivity 在播放器进入 ERROR 时调；同一台上所有线路都试过才返回 false，
+     * 之后再由 MainActivity 决定重建 mpv 还是停在报错。
      */
     private var errorLineStart = -1
-    /** 本轮出错里已经因为播不了换过一次引擎了（Media3↔mpv 只换一次，免得来回跳）。 */
-    private var errorEngineSwitchDone = false
-    /** mpv 连着播不出来的次数：回退到 Media3 一次就 +1，播出来或手动切回 mpv 就清零。
-     *  到 3 次就不再自动切回 mpv（留在 Media3），直到用户手动点“切 mpv”，再按这个逻辑重算。 */
-    private var mpvFailStreak = 0
-    /** 现在是 Media3，是因为 mpv 播不了回退过来的。手动换台时要不要切回 mpv 就看它。 */
-    private var fellBackFromMpv = false
-    /** 切引擎 guard（2026-12-08）：正在切引擎时再点切引擎不执行，免得状态和控制器对不上。
-     * 出画面（onLinePlaying）或报错（tryNextLineOnError）时清掉；15 秒超时也清掉，
-     * 防止出画面信号一直没来就卡住切不了。 */
-    private var engineSwitching = false
-    private var engineSwitchJob: Job? = null
-    private fun clearEngineSwitching() {
-        engineSwitchJob?.cancel()
-        engineSwitchJob = null
-        engineSwitching = false
-    }
+    /** 本轮出错里已经重建过一次 mpv 了（只重建一次，免得来回重建）。 */
+    private var errorRebuildDone = false
     fun tryNextLineOnError(): Boolean {
-        clearEngineSwitching()
         val ch = _current.value ?: return false
         if (ch.urls.size <= 1) return false
         if (errorLineStart == -1) errorLineStart = _currentLine.value
@@ -759,41 +725,44 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
             errorLineStart = -1
             return false
         }
-        switchChannel(ch, next, autoReturnEngine = false)
+        switchChannel(ch, next)
         return true
+    }
+
+    /**
+     * 出错时重建 mpv 兜底：所有线路都试过还播不了，丢掉当前 mpv 实例、用新的重播当前台。
+     * 本轮出错只重建一次，重建过就返回 false，停在错误提示，不来回重建。
+     * 重建时 doPlay 里状态还是 ERROR，会自动先 resetMpvEngine 再播。
+     */
+    fun tryRebuildOnError(): Boolean {
+        if (errorRebuildDone) return false
+        errorRebuildDone = true
+        val ch = _current.value ?: return false
+        switchChannel(ch, _currentLine.value)
+        return true
+    }
+
+    /** 重试 + 换线路 + 重建 mpv 全失败：弹全屏报错，等用户点“重新加载”。 */
+    fun showReloadError() {
+        _showReloadError.value = true
+    }
+
+    /** 全屏报错里的“重新加载”：全新加载当前台（重建 mpv 实例、从头试线路）。 */
+    fun reloadCurrentChannel() {
+        _showReloadError.value = false
+        errorLineStart = -1
+        errorRebuildDone = false
+        val ch = _current.value ?: return
+        switchChannel(ch, _currentLine.value)
     }
 
     /** 有一条线路播出来了，清空“试线路”的起点，下次出错重新从当前线路开始试。 */
     fun onLinePlaying() {
         errorLineStart = -1
-        errorEngineSwitchDone = false
-        clearEngineSwitching()
+        errorRebuildDone = false
+        _showReloadError.value = false
         // 播出来了：启动算起稳了，启动崩溃计数清零。
         resetLaunchCrashCount()
-        // mpv 播出来了：连败清零，也不是“从 mpv 回退过来”的状态了。
-        if (_engine.value == Engine.MPV) {
-            mpvFailStreak = 0
-            fellBackFromMpv = false
-        }
-    }
-
-    /**
-     * 出错时换引擎兜底：Media3 播不了换 mpv，mpv 播不了换回 Media3。
-     * 本轮出错只换一次，换过就返回 false，停在错误提示，不来回切换。
-     */
-    fun tryFallbackEngineOnError(): Boolean {
-        if (errorEngineSwitchDone) return false
-        errorEngineSwitchDone = true
-        val target = if (_engine.value == Engine.MEDIA3) Engine.MPV else Engine.MEDIA3
-        // mpv 播不了回退到 Media3：记下来（手动换台要切回 mpv 就看它），连败 +1。
-        if (_engine.value == Engine.MPV) {
-            fellBackFromMpv = true
-            mpvFailStreak++
-        } else {
-            fellBackFromMpv = false
-        }
-        setEngine(target, manual = false)
-        return true
     }
 
     fun toggleFavorite(channel: Channel) {
@@ -1458,46 +1427,6 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // ---------- 设置 ----------
-
-    /** 启动回退专用：上次 mpv 没正常退出，强制回 Media3。
-     *  不走 setEngine 的切引擎 guard（guard 是防看电视时连点切引擎的，
-     *  启动回退不能被它拦住），也不置 engineSwitching，免得启动后 15 秒内切不了引擎。 */
-    private fun fallbackEngineToMedia3() {
-        viewModelScope.launch { store.setEngine(Engine.MEDIA3) }
-        setMpvCrashMarker(false)
-        errorLineStart = -1
-        _engine.value = Engine.MEDIA3
-        clampFocusedButton()
-        onEngineChange?.invoke(Engine.MEDIA3)
-    }
-
-    fun setEngine(engine: Engine, manual: Boolean = true) {
-        // 切引擎 guard：正在切就先拦住，提示等一下，状态不改，免得和控制器对不上。
-        if (engineSwitching) {
-            showStatus("正在切换，请稍等")
-            return
-        }
-        // 手动切引擎：不管切到哪边，“从 mpv 回退过来”的标记都清掉——人自己选的，
-        // 下次换台别再自动切回 mpv。手动切回 mpv 时连败也清零，再按 3 次逻辑重算。
-        if (manual) {
-            fellBackFromMpv = false
-            if (engine == Engine.MPV) mpvFailStreak = 0
-        }
-        engineSwitching = true
-        engineSwitchJob?.cancel()
-        engineSwitchJob = viewModelScope.launch {
-            delay(15_000)
-            engineSwitching = false
-        }
-        viewModelScope.launch { store.setEngine(engine) }
-        // 切到 mpv 就立标记；切回 Media3 就清掉。崩了没机会清，下次启动就知道回退。
-        setMpvCrashMarker(engine == Engine.MPV)
-        // 换引擎后在新引擎上从头试线路。
-        errorLineStart = -1
-        _engine.value = engine
-        clampFocusedButton()
-        onEngineChange?.invoke(engine)
-    }
 
     fun setAspect(aspect: AspectMode) {
         viewModelScope.launch { store.setAspect(aspect) }

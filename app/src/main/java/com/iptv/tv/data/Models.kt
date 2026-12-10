@@ -50,8 +50,6 @@ data class EpgApiSource(
     val urlTemplate: String,      // 含 {name} 与 {date}（yyyy-MM-dd）
 )
 
-enum class Engine { MEDIA3, MPV }
-
 enum class AspectMode(val label: String) {
     ORIGINAL("原始"),
     FILL_16_9("16:9"),
@@ -61,7 +59,7 @@ enum class AspectMode(val label: String) {
 }
 
 /**
- * 画面增强设置（画质增强面板，mpv 专属；Media3 忽略）。
+ * 画面增强设置（画质增强面板，mpv 专属）。
  * 值全部用字符串存 DataStore，改动即生效、自动保存。
  * 超分类别 LIGHT=真人、MEDIUM=动漫、EXTREME=怀旧（2026-12-08 #222 改名）；
  * 超分实际是 RAVU Lite + KrigBilateral（FSRCNNX 链已停用）。
@@ -142,7 +140,7 @@ data class EqFilter(val type: String, val freq: Int, val gain: Double, val q: Do
 data class HeadphonePreset(val preampDb: Double, val filters: List<EqFilter>)
 
 /**
- * 音效设置（音效面板，mpv 专属；Media3 忽略）。
+ * 音效设置（音效面板，mpv 专属）。
  * 值全部用字符串/布尔存 DataStore，改动即生效、自动保存。
  * 环绕档位 OFF=关、LOW=临境、MEDIUM=磅礴、HIGH=穹顶；音乐厅档位 OFF=关、LOW=小型室内、
  * MEDIUM=中型剧场、HIGH=大型大厅；二者互斥（面板里保证不同时开）。

@@ -25,8 +25,8 @@ import kotlinx.coroutines.launch
  * - 单例 MPV：create(context)、command(Array<String>)、set/getPropertyString、
  *   attachSurface/detachSurface、destroy()；属性走 MPV.property（getPropertyString 等）。
  * - BaseMPVView：initialize(configDir, cacheDir)、initOptions()、getMpv()。
- * 若以后升级 mpv-android-lib 版本，只改这一个文件；Media3 仍是默认引擎，
- * mpv 出问题不影响 App 正常播。
+ * 若以后升级 mpv-android-lib 版本，只改这一个文件；v2.0 只用 mpv 一个播放器，
+ * 崩了靠重建实例 + 下次全新加载兜底。
  *
  * 画质增强（2026-12-06）：vo=gpu-next（glsl-shader-opts 只有 gpu-next 才认），
  * 老电视盒驱动建不起 gpu-next 时自动退回 vo=gpu + 预烘焙 CAS 文件，不用用户动手。
@@ -59,7 +59,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
      * 第一次开环绕时先按能上混假定（pan 5.1），1.5 秒后读 audio-out-params/channel-count：
      * >2 真出多声道，保持上混；=2 是立体声设备（上混会被混回立体声、白费），改成立体声加宽。
      * 读不到（还没在播）就不改，下次重应用时再探。按实例缓存，换台不重探；
-     * 新建实例（切引擎/重置）重新探，换输出设备能被拾到。 */
+     * 新建实例（重置）重新探，换输出设备能被拾到。 */
     private var surroundMultichannel: Boolean? = null
     private var surroundProbeJob: Job? = null
     /** 按住对比：true 时临时显示原片（全部增强关闭），松开恢复 picSettings。 */
@@ -143,7 +143,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         pendingUrl = null
         waiterJob?.cancel()
         // command 是 String 变参（0.1.12 javap 实测），直接传多个字符串，别包 arrayOf。
-        // 防崩溃：mpv 调用抛异常不闪退，报给控制器走重连/切引擎。
+        // 防崩溃：mpv 调用抛异常不闪退，报给控制器走重连/重建。
         runCatching {
             loadfile(v, url)
             v.mpv.setPropertyString("pause", "no")
@@ -243,7 +243,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             waitForSurface()
             return
         }
-        // 防崩溃：mpv 调用抛异常不闪退，报给控制器走重连/切引擎。
+        // 防崩溃：mpv 调用抛异常不闪退，报给控制器走重连/重建。
         runCatching {
             loadfile(v, url)
             v.mpv.setPropertyString("pause", "no")
@@ -378,7 +378,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
 
     /** 把当前音效设置应用到 mpv：按 AudioSettings.buildAfChain 拼好的 af 链写进去。
      * 全关且预设原声时链是空字符串，af 清空（无滤镜）。
-     * 换台、切引擎新建实例后也要重应用（mpv 新实例不保留旧滤镜，见 load/flushPending）。
+     * 换台、重置新建实例后也要重应用（mpv 新实例不保留旧滤镜，见 load/flushPending）。
      * 环绕按输出声道数走：已探出多声道才真上混 5.1；立体声（或还没探出来）先按上混上，
      * 探出来是立体声再改加宽——见 scheduleSurroundProbe。 */
     private fun applyAudioSettingsNow() {
