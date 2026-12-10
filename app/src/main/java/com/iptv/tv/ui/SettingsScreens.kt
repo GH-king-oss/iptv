@@ -12,6 +12,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -44,6 +45,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -68,6 +70,7 @@ import com.iptv.tv.theme.sheerPanel
 import com.iptv.tv.util.fmtClock
 import com.iptv.tv.util.fmtDateLabel
 import java.io.File
+import kotlin.math.roundToInt
 import java.io.FileOutputStream
 import java.util.UUID
 
@@ -217,13 +220,13 @@ private fun CycleRow(name: String, desc: String, value: String, highlighted: Boo
 }
 
 @Composable
-private fun SliderRow(name: String, desc: String, valueText: String, fraction: Float, highlighted: Boolean = false, onCycle: () -> Unit = {}) {
+private fun SliderRow(name: String, desc: String, valueText: String, fraction: Float, highlighted: Boolean = false, onFractionChange: (Float) -> Unit = {}) {
     // 滑动条行（2026-12-10）：遥控器左右调值，数值实时变、改完即生效；当前值显示在滑动条下面。
-    // 只画轨道和滑块，不接 Compose 焦点，按键走 Activity 的下标 onCycle；手机点按 = 往前一档。
+    // 只画轨道和滑块，不接 Compose 焦点，按键走 Activity 的下标 onCycle。
+    // 手机点按轨道 = 跳到点的那个位置（点左边就往左调，点右边就往右调），不再是只能往右跳一档。
     Column(
         Modifier
             .fillMaxWidth()
-            .clickable { onCycle() }
             .dSlashFocus(highlighted)
             .padding(vertical = 12.dp, horizontal = 8.dp),
     ) {
@@ -231,7 +234,14 @@ private fun SliderRow(name: String, desc: String, valueText: String, fraction: F
         Text(text = desc, color = IptvColors.Muted, fontSize = 16.sp)
         Spacer(Modifier.height(10.dp))
         val f = fraction.coerceIn(0f, 1f)
-        BoxWithConstraints(Modifier.fillMaxWidth().height(24.dp)) {
+        BoxWithConstraints(
+            Modifier.fillMaxWidth().height(24.dp)
+                .pointerInput(Unit) {
+                    detectTapGestures { offset ->
+                        onFractionChange((offset.x / size.width).coerceIn(0f, 1f))
+                    }
+                }
+        ) {
             val w = maxWidth
             // 轨道
             Box(
@@ -506,6 +516,19 @@ private fun PlaybackSettingsPanel(vm: IptvViewModel) {
         return "0.${f}倍"
     }
     fun multText(s10: Int): String = "${s10 / 10}.${s10 % 10}×"
+    // 手机点按轨道 = 跳到点的那个位置（点左边往左调，点右边往右调），按档位取整。
+    fun setFocusHighlightByFraction(f: Float) {
+        val v = ((f * 30f) / 2).roundToInt() * 2
+        vm.setFocusHighlightAlpha(v.coerceIn(0, 30))
+    }
+    fun setUnfocusedHighlightByFraction(f: Float) {
+        val v = (f * 25f + 5).roundToInt()
+        vm.setUnfocusedHighlightScale(v.coerceIn(5, 30))
+    }
+    fun setUiScaleByFraction(f: Float) {
+        val v = ((f * 50f + 50) / 5).roundToInt() * 5
+        vm.setUiScalePercent(v.coerceIn(50, 100))
+    }
     val aspectOrder = listOf(
         AspectMode.ORIGINAL, AspectMode.FILL_16_9, AspectMode.RATIO_4_3, AspectMode.FILL, AspectMode.STRETCH,
     )
@@ -574,19 +597,19 @@ private fun PlaybackSettingsPanel(vm: IptvViewModel) {
                 SliderRow(
                     "聚焦高亮", "主菜单选中的那行，电视上看着浅就往上加",
                     "当前 $focusHighlightAlpha%", focusHighlightAlpha / 30f, hl(7),
-                ) { cycleFocusHighlight(1) }
+                ) { setFocusHighlightByFraction(it) }
             }
             item {
                 SliderRow(
                     "非聚焦高亮", "主菜单没选中的行：当前分组、正在播的台",
                     "当前 ${multText(unfocusedHighlightScale)}", (unfocusedHighlightScale - 5) / 25f, hl(8),
-                ) { cycleUnfocusedHighlight(1) }
+                ) { setUnfocusedHighlightByFraction(it) }
             }
             item {
                 SliderRow(
                     "界面大小", "界面整体大小，默认 0.85 倍，左右微调",
                     "当前 ${uiScaleText(uiScalePercent)}", (uiScalePercent - 50) / 50f, hl(9),
-                ) { cycleUiScale(1) }
+                ) { setUiScaleByFraction(it) }
             }
             item {
                 CycleRow("画面比例", "老节目 4:3 的可以拉满屏；铺满裁掉黑边，拉伸直接拉满", aspect.label, hl(10)) {
