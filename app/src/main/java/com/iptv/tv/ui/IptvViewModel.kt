@@ -208,8 +208,8 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     val unfocusedHighlightScale: StateFlow<Int> = _unfocusedHighlightScale.asStateFlow()
     fun setUnfocusedHighlightScale(v: Int) = viewModelScope.launch { store.setUnfocusedHighlightScale(v) }
 
-    /** 界面大小（百分比）：50–100，默认 85（0.85 倍）。 */
-    private val _uiScalePercent = MutableStateFlow(85)
+    /** 界面大小（百分比）：50–100，默认 75（0.75 倍）。 */
+    private val _uiScalePercent = MutableStateFlow(75)
     val uiScalePercent: StateFlow<Int> = _uiScalePercent.asStateFlow()
     fun setUiScalePercent(v: Int) = viewModelScope.launch { store.setUiScalePercent(v) }
 

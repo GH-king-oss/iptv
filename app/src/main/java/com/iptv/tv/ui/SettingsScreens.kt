@@ -505,11 +505,11 @@ private fun PlaybackSettingsPanel(vm: IptvViewModel) {
     fun cycleUnfocusedHighlight(delta: Int) {
         vm.setUnfocusedHighlightScale((unfocusedHighlightScale + delta).coerceIn(5, 30))
     }
-    // 界面大小滑动条（2026-12-10）：50–100（0.5–1.0 倍，5% 一档，默认 85 = 0.85 倍）。
+    // 界面大小滑动条（2026-12-10）：50–100（0.5–1.0 倍，5% 一档，默认 75 = 0.75 倍）。
     fun cycleUiScale(delta: Int) {
         vm.setUiScalePercent((uiScalePercent + delta * 5).coerceIn(50, 100))
     }
-    // 滑动条下面显示的当前值：界面大小 "0.85倍"，非聚焦倍率 "1.0×"。
+    // 滑动条下面显示的当前值：界面大小 "0.75倍"，非聚焦倍率 "1.0×"。
     fun uiScaleText(p: Int): String {
         if (p == 100) return "1.0倍"
         val f = (p % 100).toString().padStart(2, '0').trimEnd('0')
@@ -607,7 +607,7 @@ private fun PlaybackSettingsPanel(vm: IptvViewModel) {
             }
             item {
                 SliderRow(
-                    "界面大小", "界面整体大小，默认 0.85 倍，左右微调",
+                    "界面大小", "界面整体大小，默认 0.75 倍，左右微调",
                     "当前 ${uiScaleText(uiScalePercent)}", (uiScalePercent - 50) / 50f, hl(9),
                 ) { setUiScaleByFraction(it) }
             }

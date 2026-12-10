@@ -49,7 +49,7 @@ class AppStore(private val context: Context) {
         // 非聚焦倍率 ×10：5–30（0.5×–3.0×，默认 10 = 1.0×，即现在的值）。
         private val FOCUS_HIGHLIGHT_ALPHA = intPreferencesKey("focus_highlight_alpha")
         private val UNFOCUSED_HIGHLIGHT_SCALE = intPreferencesKey("unfocused_highlight_scale")
-        // 界面大小（2026-12-10）：百分比，50–100，默认 85（0.85 倍）。
+        // 界面大小（2026-12-10）：百分比，50–100，默认 75（0.75 倍）。
         private val UI_SCALE_PERCENT = intPreferencesKey("ui_scale_percent")
         private val LOGO_SOURCE = stringPreferencesKey("logo_source")
         // 画质增强（mpv 专属）：改动即生效、自动保存。
@@ -128,8 +128,8 @@ class AppStore(private val context: Context) {
     // 主菜单高亮滑动条：聚焦 alpha 0–30（默认 8），非聚焦倍率 ×10：5–30（默认 10 = 1.0×）。
     val focusHighlightAlpha: Flow<Int> = context.dataStore.data.map { it[FOCUS_HIGHLIGHT_ALPHA] ?: 8 }
     val unfocusedHighlightScale: Flow<Int> = context.dataStore.data.map { it[UNFOCUSED_HIGHLIGHT_SCALE] ?: 10 }
-    // 界面大小（百分比）：50–100，默认 85（0.85 倍）。
-    val uiScalePercent: Flow<Int> = context.dataStore.data.map { it[UI_SCALE_PERCENT] ?: 85 }
+    // 界面大小（百分比）：50–100，默认 75（0.75 倍）。
+    val uiScalePercent: Flow<Int> = context.dataStore.data.map { it[UI_SCALE_PERCENT] ?: 75 }
     // 台标来源：folder = APK 里 assets/logos 文件夹（默认），source = 直播源自带 tvg-logo。
     val logoSource: Flow<String> = context.dataStore.data.map { it[LOGO_SOURCE] ?: "folder" }
 
