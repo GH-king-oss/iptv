@@ -185,6 +185,9 @@ class MainActivity : ComponentActivity() {
                                 vm.showReloadError()
                             }
                         }
+                        // 卡住时下面出提示：信息条一直显示（不自动收），红字就是报错原因，
+                        // 用户自己手动切台（2026-12-10 用户定）。
+                        vm.showInfoBar(autoHide = false)
                     }
                     else -> {}
                 }

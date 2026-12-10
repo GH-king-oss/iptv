@@ -1122,14 +1122,22 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private var infoJob: Job? = null
-    fun showInfoBar() {
+    /**
+     * 信息条：默认 6 秒自动收起。卡住报错时调 autoHide=false，不自动收，
+     * 下面红字报错一直显示到用户手动换台（2026-12-10 用户定）。
+     */
+    fun showInfoBar(autoHide: Boolean = true) {
         _infoBarVisible.value = true
         _controlsVisible.value = false
         infoJob?.cancel()
-        infoJob = viewModelScope.launch {
-            delay(6_000)
-            _infoBarVisible.value = false
-            _controlsVisible.value = false
+        if (autoHide) {
+            infoJob = viewModelScope.launch {
+                delay(6_000)
+                _infoBarVisible.value = false
+                _controlsVisible.value = false
+            }
+        } else {
+            infoJob = null
         }
     }
 

@@ -449,7 +449,9 @@ class PlayerController(
             _state.value = PlayerState.ERROR
             return
         }
-        if (reconnectTries >= 5) {
+        // 2026-12-10 用户定：只重试 1 次（原来 5 次），重试还不行就报 ERROR、
+        // 下面出提示，让用户自己手动切台，不用等自动重试。
+        if (reconnectTries >= 1) {
             _state.value = PlayerState.ERROR
             return
         }
