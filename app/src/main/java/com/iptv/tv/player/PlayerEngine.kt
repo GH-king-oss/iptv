@@ -32,7 +32,7 @@ data class StreamInfo(
             else -> "标清"
         }
 
-        fun audioFor(channelCount: Int): String? = when (channelCount: Int) {
+        fun audioFor(channelCount: Int): String? = when (channelCount) {
             0 -> null
             1 -> "单声道"
             2 -> "立体声"
