@@ -3,6 +3,8 @@ package com.iptv.tv.player;
 import android.view.Surface;
 import com.iptv.tv.data.AudioSettings;
 import com.iptv.tv.data.PictureSettings;
+import com.iptv.tv.player.IPlayerCallback;
+import com.iptv.tv.player.StreamInfo;
 
 /**
  * 播放器进程（:player）对外接口：主进程通过它控制 mpv。
