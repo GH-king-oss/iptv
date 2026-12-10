@@ -445,30 +445,9 @@ class PlayerController(
         // 看门狗报“换台超时”= mpv 解复用器卡死，新台的 loadfile 会被挡住：记下来，
         // 下次手动换台时先重置 mpv（丢掉卡住的实例）再播。
         if (msg.contains("换台超时")) mpvStuck = true
-        if (!autoReconnect || currentUrl == null) {
-            _state.value = PlayerState.ERROR
-            return
-        }
-        // 2026-12-10 用户定：只重试 1 次（原来 5 次），重试还不行就报 ERROR、
-        // 下面出提示，让用户自己手动切台，不用等自动重试。
-        if (reconnectTries >= 1) {
-            _state.value = PlayerState.ERROR
-            return
-        }
-        reconnectTries++
-        val waitMs = when (reconnectTries) {
-            1 -> 1_000L
-            2 -> 2_000L
-            else -> 5_000L
-        }
-        _state.value = PlayerState.BUFFERING
-        reconnectJob = scope.launch {
-            delay(waitMs)
-            currentUrl?.let { url ->
-                safeService { load(url) }
-                safeService { play() }
-            }
-        }
+        // 2026-12-10 用户定：取消自动重试（原来 5 次），出错直接报 ERROR、
+        // 下面出提示，让用户自己手动切台，不用等自动重试，节约时间。
+        _state.value = PlayerState.ERROR
     }
 
     private fun startInfoTicker() {

@@ -180,10 +180,10 @@ class MainActivity : ComponentActivity() {
                 when (playerState) {
                     com.iptv.tv.player.PlayerState.PLAYING -> vm.onLinePlaying()
                     com.iptv.tv.player.PlayerState.ERROR -> {
-                        if (!vm.tryNextLineOnError()) {
-                            if (!vm.tryRebuildOnError()) {
-                                vm.showReloadError()
-                            }
+                        // 2026-12-10 用户定：不要自动换线路，出错直接停，等用户自己手动切台，节约时间。
+                        // 重建 mpv（卡住的实例丢掉重建）还留着，只重建一次；再不行就弹“重新加载”。
+                        if (!vm.tryRebuildOnError()) {
+                            vm.showReloadError()
                         }
                         // 卡住时下面出提示：信息条一直显示（不自动收），红字就是报错原因，
                         // 用户自己手动切台（2026-12-10 用户定）。
