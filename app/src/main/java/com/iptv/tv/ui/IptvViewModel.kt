@@ -198,18 +198,18 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     val maskStrength: StateFlow<Int> = _maskStrength.asStateFlow()
     fun setMaskStrength(v: Int) = viewModelScope.launch { store.setMaskStrength(v) }
 
-    /** 主菜单聚焦高亮档位（0=标准 8%+8%，1、2 阶梯加高）。 */
-    private val _focusHighlightLevel = MutableStateFlow(0)
-    val focusHighlightLevel: StateFlow<Int> = _focusHighlightLevel.asStateFlow()
-    fun setFocusHighlightLevel(v: Int) = viewModelScope.launch { store.setFocusHighlightLevel(v) }
+    /** 主菜单聚焦高亮滑动条（0–30，默认 8，即现在的值）：聚焦行底色 + 高亮都用这个 alpha。 */
+    private val _focusHighlightAlpha = MutableStateFlow(8)
+    val focusHighlightAlpha: StateFlow<Int> = _focusHighlightAlpha.asStateFlow()
+    fun setFocusHighlightAlpha(v: Int) = viewModelScope.launch { store.setFocusHighlightAlpha(v) }
 
-    /** 主菜单没聚焦高亮档位（0=标准，1、2 阶梯加高）。 */
-    private val _unfocusedHighlightLevel = MutableStateFlow(0)
-    val unfocusedHighlightLevel: StateFlow<Int> = _unfocusedHighlightLevel.asStateFlow()
-    fun setUnfocusedHighlightLevel(v: Int) = viewModelScope.launch { store.setUnfocusedHighlightLevel(v) }
+    /** 主菜单没聚焦高亮滑动条（×10：5–30，即 0.5×–3.0×，默认 10 = 1.0×，即现在的值）。 */
+    private val _unfocusedHighlightScale = MutableStateFlow(10)
+    val unfocusedHighlightScale: StateFlow<Int> = _unfocusedHighlightScale.asStateFlow()
+    fun setUnfocusedHighlightScale(v: Int) = viewModelScope.launch { store.setUnfocusedHighlightScale(v) }
 
-    /** 界面大小（百分比）：50–100，默认 80（0.8 倍）。 */
-    private val _uiScalePercent = MutableStateFlow(80)
+    /** 界面大小（百分比）：50–100，默认 85（0.85 倍）。 */
+    private val _uiScalePercent = MutableStateFlow(85)
     val uiScalePercent: StateFlow<Int> = _uiScalePercent.asStateFlow()
     fun setUiScalePercent(v: Int) = viewModelScope.launch { store.setUiScalePercent(v) }
 
@@ -447,10 +447,10 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
             store.maskStrength.collect { _maskStrength.value = it }
         }
         viewModelScope.launch {
-            store.focusHighlightLevel.collect { _focusHighlightLevel.value = it }
+            store.focusHighlightAlpha.collect { _focusHighlightAlpha.value = it }
         }
         viewModelScope.launch {
-            store.unfocusedHighlightLevel.collect { _unfocusedHighlightLevel.value = it }
+            store.unfocusedHighlightScale.collect { _unfocusedHighlightScale.value = it }
         }
         viewModelScope.launch {
             store.uiScalePercent.collect { _uiScalePercent.value = it }

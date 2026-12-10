@@ -14,6 +14,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -212,6 +213,46 @@ private fun CycleRow(name: String, desc: String, value: String, highlighted: Boo
             Text(text = desc, color = IptvColors.Muted, fontSize = 16.sp)
         }
         Text(text = "$value  ›", color = Color.White, fontSize = 19.sp)
+    }
+}
+
+@Composable
+private fun SliderRow(name: String, desc: String, valueText: String, fraction: Float, highlighted: Boolean = false, onCycle: () -> Unit = {}) {
+    // 滑动条行（2026-12-10）：遥控器左右调值，数值实时变、改完即生效；当前值显示在滑动条下面。
+    // 只画轨道和滑块，不接 Compose 焦点，按键走 Activity 的下标 onCycle；手机点按 = 往前一档。
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clickable { onCycle() }
+            .dSlashFocus(highlighted)
+            .padding(vertical = 12.dp, horizontal = 8.dp),
+    ) {
+        Text(text = name, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+        Text(text = desc, color = IptvColors.Muted, fontSize = 16.sp)
+        Spacer(Modifier.height(10.dp))
+        val f = fraction.coerceIn(0f, 1f)
+        BoxWithConstraints(Modifier.fillMaxWidth().height(24.dp)) {
+            val w = maxWidth
+            // 轨道
+            Box(
+                Modifier.fillMaxWidth().height(8.dp).align(Alignment.CenterStart)
+                    .background(Color.White.copy(alpha = 0.18f), RoundedCornerShape(4.dp))
+            )
+            // 已填部分
+            Box(
+                Modifier.fillMaxWidth(f).height(8.dp).align(Alignment.CenterStart)
+                    .background(IptvColors.Cyan, RoundedCornerShape(4.dp))
+            )
+            // 滑块：圆心落在 f 处，夹在轨道两端内。
+            Box(
+                Modifier.size(20.dp)
+                    .align(Alignment.CenterStart)
+                    .offset(x = (w * f - 10.dp).coerceIn(0.dp, (w - 20.dp).coerceAtLeast(0.dp)))
+                    .background(Color.White, CircleShape)
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(text = valueText, color = IptvColors.Cyan, fontSize = 18.sp, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -430,8 +471,8 @@ private fun PlaybackSettingsPanel(vm: IptvViewModel) {
     val showChannelNumbers by vm.showChannelNumbers.collectAsState()
     val showLogo by vm.showLogo.collectAsState()
     val maskStrength by vm.maskStrength.collectAsState()
-    val focusHighlightLevel by vm.focusHighlightLevel.collectAsState()
-    val unfocusedHighlightLevel by vm.unfocusedHighlightLevel.collectAsState()
+    val focusHighlightAlpha by vm.focusHighlightAlpha.collectAsState()
+    val unfocusedHighlightScale by vm.unfocusedHighlightScale.collectAsState()
     val uiScalePercent by vm.uiScalePercent.collectAsState()
     val aspect by vm.aspect.collectAsState()
     val engine by vm.engine.collectAsState()
@@ -445,23 +486,26 @@ private fun PlaybackSettingsPanel(vm: IptvViewModel) {
     fun cycleMask(delta: Int) {
         vm.setMaskStrength(maskOptions[(maskIdx + delta + maskOptions.size) % maskOptions.size])
     }
-    // 高亮档位（2026-12-10）：0=标准（现在的值），1、2 阶梯加高；电视 LCD 上看着浅就往上加。
-    val highlightLevels = listOf("标准", "亮", "更亮")
+    // 高亮滑动条（2026-12-10）：聚焦 alpha 0–30（2% 一档，默认 8，即现在的值），
+    // 非聚焦倍率 ×10：5–30（0.5×–3.0×，0.1× 一档，默认 10 = 1.0×，即现在的值）。
+    // 滑动条不循环，到头就停住，不像档位那样绕回。
     fun cycleFocusHighlight(delta: Int) {
-        val idx = focusHighlightLevel.coerceIn(0, 2)
-        vm.setFocusHighlightLevel((idx + delta + 3) % 3)
+        vm.setFocusHighlightAlpha((focusHighlightAlpha + delta * 2).coerceIn(0, 30))
     }
     fun cycleUnfocusedHighlight(delta: Int) {
-        val idx = unfocusedHighlightLevel.coerceIn(0, 2)
-        vm.setUnfocusedHighlightLevel((idx + delta + 3) % 3)
+        vm.setUnfocusedHighlightScale((unfocusedHighlightScale + delta).coerceIn(5, 30))
     }
-    // 界面大小（2026-12-10）：0.5–1.0 倍，默认 0.8 倍。
-    val uiScaleOptions = listOf(50, 60, 70, 80, 90, 100)
-    val uiScaleLabels = listOf("0.5倍", "0.6倍", "0.7倍", "0.8倍", "0.9倍", "1.0倍")
-    val uiScaleIdx = uiScaleOptions.indexOf(uiScalePercent).takeIf { it >= 0 } ?: 3
+    // 界面大小滑动条（2026-12-10）：50–100（0.5–1.0 倍，5% 一档，默认 85 = 0.85 倍）。
     fun cycleUiScale(delta: Int) {
-        vm.setUiScalePercent(uiScaleOptions[(uiScaleIdx + delta + uiScaleOptions.size) % uiScaleOptions.size])
+        vm.setUiScalePercent((uiScalePercent + delta * 5).coerceIn(50, 100))
     }
+    // 滑动条下面显示的当前值：界面大小 "0.85倍"，非聚焦倍率 "1.0×"。
+    fun uiScaleText(p: Int): String {
+        if (p == 100) return "1.0倍"
+        val f = (p % 100).toString().padStart(2, '0').trimEnd('0')
+        return "0.${f}倍"
+    }
+    fun multText(s10: Int): String = "${s10 / 10}.${s10 % 10}×"
     val aspectOrder = listOf(
         AspectMode.ORIGINAL, AspectMode.FILL_16_9, AspectMode.RATIO_4_3, AspectMode.FILL, AspectMode.STRETCH,
     )
@@ -527,19 +571,22 @@ private fun PlaybackSettingsPanel(vm: IptvViewModel) {
                 }
             }
             item {
-                CycleRow("聚焦高亮", "主菜单选中的那行，电视上看着浅就往上加", highlightLevels[focusHighlightLevel.coerceIn(0, 2)], hl(7)) {
-                    cycleFocusHighlight(1)
-                }
+                SliderRow(
+                    "聚焦高亮", "主菜单选中的那行，电视上看着浅就往上加",
+                    "当前 $focusHighlightAlpha%", focusHighlightAlpha / 30f, hl(7),
+                ) { cycleFocusHighlight(1) }
             }
             item {
-                CycleRow("非聚焦高亮", "主菜单没选中的行：当前分组、正在播的台", highlightLevels[unfocusedHighlightLevel.coerceIn(0, 2)], hl(8)) {
-                    cycleUnfocusedHighlight(1)
-                }
+                SliderRow(
+                    "非聚焦高亮", "主菜单没选中的行：当前分组、正在播的台",
+                    "当前 ${multText(unfocusedHighlightScale)}", (unfocusedHighlightScale - 5) / 25f, hl(8),
+                ) { cycleUnfocusedHighlight(1) }
             }
             item {
-                CycleRow("界面大小", "界面整体大小，默认 0.8 倍", uiScaleLabels[uiScaleIdx], hl(9)) {
-                    cycleUiScale(1)
-                }
+                SliderRow(
+                    "界面大小", "界面整体大小，默认 0.85 倍，左右微调",
+                    "当前 ${uiScaleText(uiScalePercent)}", (uiScalePercent - 50) / 50f, hl(9),
+                ) { cycleUiScale(1) }
             }
             item {
                 CycleRow("画面比例", "老节目 4:3 的可以拉满屏；铺满裁掉黑边，拉伸直接拉满", aspect.label, hl(10)) {

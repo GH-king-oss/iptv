@@ -66,8 +66,8 @@ fun HomeScreen(vm: IptvViewModel) {
     val showChannelNumbers by vm.showChannelNumbers.collectAsState()
     val showLogo by vm.showLogo.collectAsState()
     val maskStrength by vm.maskStrength.collectAsState()
-    val focusHighlightLevel by vm.focusHighlightLevel.collectAsState()
-    val unfocusedHighlightLevel by vm.unfocusedHighlightLevel.collectAsState()
+    val focusHighlightAlpha by vm.focusHighlightAlpha.collectAsState()
+    val unfocusedHighlightScale by vm.unfocusedHighlightScale.collectAsState()
 
     val channels = remember(selectedGroup, allChannels, favorites) {
         vm.channelsInGroup(selectedGroup)
@@ -154,8 +154,8 @@ fun HomeScreen(vm: IptvViewModel) {
                                 count = if (group == "我的收藏") favorites.size
                                 else vm.channelsInGroup(group).size,
                                 showChannelNumbers = showChannelNumbers,
-                                focusLevel = focusHighlightLevel,
-                                unfocusedLevel = unfocusedHighlightLevel,
+                                focusAlpha = focusHighlightAlpha,
+                                unfocusedScale = unfocusedHighlightScale,
                                 onSelect = { vm.selectGroup(group) },
                             )
                         }
@@ -187,8 +187,8 @@ fun HomeScreen(vm: IptvViewModel) {
                                     // 状态下标高亮：焦点在频道列、且下标指到这一行才画 D 斜杠框。
                                     highlighted = menuColumn == IptvViewModel.MenuColumn.CHANNEL && index == menuChannelIndex,
                                     showLogo = showLogo,
-                                    focusLevel = focusHighlightLevel,
-                                    unfocusedLevel = unfocusedHighlightLevel,
+                                    focusAlpha = focusHighlightAlpha,
+                                    unfocusedScale = unfocusedHighlightScale,
                                     nowTitle = epgMap[channel.id]
                                         ?.firstOrNull { nowMillis in it.startMillis until it.endMillis }
                                         ?.title,
@@ -234,12 +234,12 @@ private fun HintText(text: String) {
     Text(text = text, color = IptvColors.Dim, fontSize = 15.sp)
 }
 
-// 主菜单高亮档位 → 透明度（0=标准，1、2 阶梯加高）。聚焦行底色+高亮同步加，
-// 没聚焦行当前分组 / 其他分组 / 正在播的台也同步加。
-private fun focusAlpha(level: Int): Float = when (level) { 1 -> 0.12f; 2 -> 0.16f; else -> 0.08f }
-private fun curGroupAlpha(level: Int): Float = when (level) { 1 -> 0.30f; 2 -> 0.40f; else -> 0.20f }
-private fun otherGroupAlpha(level: Int): Float = when (level) { 1 -> 0.10f; 2 -> 0.14f; else -> 0.07f }
-private fun curChannelAlpha(level: Int): Float = when (level) { 1 -> 0.24f; 2 -> 0.32f; else -> 0.16f }
+// 主菜单高亮滑动条 → 透明度（2026-12-10）。聚焦 alpha 就是滑动条的值（0–30%），
+// 底色 + 高亮同步用它；没聚焦行按倍率（×10：5–30，即 0.5×–3.0×）乘基准值。
+private fun focusAlpha(alpha: Int): Float = (alpha / 100f).coerceIn(0f, 0.30f)
+private fun curGroupAlpha(scale10: Int): Float = (0.20f * (scale10 / 10f)).coerceIn(0f, 1f)
+private fun otherGroupAlpha(scale10: Int): Float = (0.07f * (scale10 / 10f)).coerceIn(0f, 1f)
+private fun curChannelAlpha(scale10: Int): Float = (0.16f * (scale10 / 10f)).coerceIn(0f, 1f)
 
 @Composable
 private fun CategoryRow(
@@ -248,8 +248,8 @@ private fun CategoryRow(
     highlighted: Boolean,
     count: Int,
     showChannelNumbers: Boolean,
-    focusLevel: Int,
-    unfocusedLevel: Int,
+    focusAlpha: Int,
+    unfocusedScale: Int,
     onSelect: () -> Unit,
 ) {
     // 状态下标高亮（2026-12-08）：不再靠 Compose 焦点，D 斜杠框按下标画；
@@ -258,13 +258,13 @@ private fun CategoryRow(
         Modifier
             .fillMaxWidth()
             .clickable { onSelect() }
-            .dSlashFocus(highlighted, focusAlpha(focusLevel))
+            .dSlashFocus(highlighted, focusAlpha(focusAlpha))
             .background(
-                // 选中（焦点）时底色 + 高亮同步按档位加，默认白 8%+8% 总约 15%，和电视台一样，协调；
-                // 不选中时照常：当前分组、别的分组按没聚焦档位。
-                if (highlighted) Color.White.copy(alpha = focusAlpha(focusLevel))
-                else if (selected) Color.White.copy(alpha = curGroupAlpha(unfocusedLevel))
-                else Color.White.copy(alpha = otherGroupAlpha(unfocusedLevel)),
+                // 选中（焦点）时底色 + 高亮同步按滑动条加，默认白 8%+8% 总约 15%，和电视台一样，协调；
+                // 不选中时照常：当前分组、别的分组按没聚焦倍率。
+                if (highlighted) Color.White.copy(alpha = focusAlpha(focusAlpha))
+                else if (selected) Color.White.copy(alpha = curGroupAlpha(unfocusedScale))
+                else Color.White.copy(alpha = otherGroupAlpha(unfocusedScale)),
                 RoundedCornerShape(14.dp),
             )
             .padding(horizontal = 18.dp, vertical = 14.dp),
@@ -293,8 +293,8 @@ private fun ChannelRow(
     isFavorite: Boolean,
     highlighted: Boolean,
     showLogo: Boolean,
-    focusLevel: Int,
-    unfocusedLevel: Int,
+    focusAlpha: Int,
+    unfocusedScale: Int,
     nowTitle: String?,
     progress: Float,
     onSelect: () -> Unit,
@@ -325,12 +325,12 @@ private fun ChannelRow(
                 onLongClick = { onToggleFavorite() },
                 onClick = { onSelect() },
             )
-            .dSlashFocus(highlighted, focusAlpha(focusLevel))
+            .dSlashFocus(highlighted, focusAlpha(focusAlpha))
             .background(
-                // 选中（焦点）时底色 + 高亮同步按档位加，默认白 8%+8% 总约 15%，和分组一样，协调；
-                // 不选中时照常：正在播的台按没聚焦档位，别的台透明。
-                if (highlighted) Color.White.copy(alpha = focusAlpha(focusLevel))
-                else if (isCurrent) Color.White.copy(alpha = curChannelAlpha(unfocusedLevel)) else Color.Transparent,
+                // 选中（焦点）时底色 + 高亮同步按滑动条加，默认白 8%+8% 总约 15%，和分组一样，协调；
+                // 不选中时照常：正在播的台按没聚焦倍率，别的台透明。
+                if (highlighted) Color.White.copy(alpha = focusAlpha(focusAlpha))
+                else if (isCurrent) Color.White.copy(alpha = curChannelAlpha(unfocusedScale)) else Color.Transparent,
                 RoundedCornerShape(14.dp),
             )
             .padding(horizontal = 14.dp, vertical = 10.dp),

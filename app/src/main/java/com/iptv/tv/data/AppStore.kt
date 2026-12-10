@@ -45,10 +45,11 @@ class AppStore(private val context: Context) {
         private val SHOW_CHANNEL_NUMBERS = booleanPreferencesKey("show_channel_numbers")
         private val SHOW_LOGO = booleanPreferencesKey("show_logo")
         private val MASK_STRENGTH = intPreferencesKey("mask_strength")
-        // 主菜单高亮档位（2026-12-10）：0=标准（现在的值），1、2 阶梯加高。
-        private val FOCUS_HIGHLIGHT_LEVEL = intPreferencesKey("focus_highlight_level")
-        private val UNFOCUSED_HIGHLIGHT_LEVEL = intPreferencesKey("unfocused_highlight_level")
-        // 界面大小（2026-12-10）：百分比，50–100，默认 80（0.8 倍）。
+        // 主菜单高亮滑动条（2026-12-10）：聚焦 alpha 0–30（默认 8，即现在的值），
+        // 非聚焦倍率 ×10：5–30（0.5×–3.0×，默认 10 = 1.0×，即现在的值）。
+        private val FOCUS_HIGHLIGHT_ALPHA = intPreferencesKey("focus_highlight_alpha")
+        private val UNFOCUSED_HIGHLIGHT_SCALE = intPreferencesKey("unfocused_highlight_scale")
+        // 界面大小（2026-12-10）：百分比，50–100，默认 85（0.85 倍）。
         private val UI_SCALE_PERCENT = intPreferencesKey("ui_scale_percent")
         private val LOGO_SOURCE = stringPreferencesKey("logo_source")
         // 画质增强（mpv 专属）：改动即生效、自动保存。
@@ -124,11 +125,11 @@ class AppStore(private val context: Context) {
     val showLogo: Flow<Boolean> = context.dataStore.data.map { it[SHOW_LOGO] ?: true }
     // 主菜单背景遮罩强度（百分比）：默认 70（亮客厅），夜间 45–55。
     val maskStrength: Flow<Int> = context.dataStore.data.map { it[MASK_STRENGTH] ?: 70 }
-    // 主菜单高亮档位（0=标准，1、2 阶梯加高）：聚焦行底色+高亮、没聚焦行底色。
-    val focusHighlightLevel: Flow<Int> = context.dataStore.data.map { it[FOCUS_HIGHLIGHT_LEVEL] ?: 0 }
-    val unfocusedHighlightLevel: Flow<Int> = context.dataStore.data.map { it[UNFOCUSED_HIGHLIGHT_LEVEL] ?: 0 }
-    // 界面大小（百分比）：50–100，默认 80（0.8 倍）。
-    val uiScalePercent: Flow<Int> = context.dataStore.data.map { it[UI_SCALE_PERCENT] ?: 80 }
+    // 主菜单高亮滑动条：聚焦 alpha 0–30（默认 8），非聚焦倍率 ×10：5–30（默认 10 = 1.0×）。
+    val focusHighlightAlpha: Flow<Int> = context.dataStore.data.map { it[FOCUS_HIGHLIGHT_ALPHA] ?: 8 }
+    val unfocusedHighlightScale: Flow<Int> = context.dataStore.data.map { it[UNFOCUSED_HIGHLIGHT_SCALE] ?: 10 }
+    // 界面大小（百分比）：50–100，默认 85（0.85 倍）。
+    val uiScalePercent: Flow<Int> = context.dataStore.data.map { it[UI_SCALE_PERCENT] ?: 85 }
     // 台标来源：folder = APK 里 assets/logos 文件夹（默认），source = 直播源自带 tvg-logo。
     val logoSource: Flow<String> = context.dataStore.data.map { it[LOGO_SOURCE] ?: "folder" }
 
@@ -212,8 +213,8 @@ class AppStore(private val context: Context) {
     suspend fun setShowChannelNumbers(v: Boolean) = context.dataStore.edit { it[SHOW_CHANNEL_NUMBERS] = v }
     suspend fun setShowLogo(v: Boolean) = context.dataStore.edit { it[SHOW_LOGO] = v }
     suspend fun setMaskStrength(v: Int) = context.dataStore.edit { it[MASK_STRENGTH] = v }
-    suspend fun setFocusHighlightLevel(v: Int) = context.dataStore.edit { it[FOCUS_HIGHLIGHT_LEVEL] = v }
-    suspend fun setUnfocusedHighlightLevel(v: Int) = context.dataStore.edit { it[UNFOCUSED_HIGHLIGHT_LEVEL] = v }
+    suspend fun setFocusHighlightAlpha(v: Int) = context.dataStore.edit { it[FOCUS_HIGHLIGHT_ALPHA] = v }
+    suspend fun setUnfocusedHighlightScale(v: Int) = context.dataStore.edit { it[UNFOCUSED_HIGHLIGHT_SCALE] = v }
     suspend fun setUiScalePercent(v: Int) = context.dataStore.edit { it[UI_SCALE_PERCENT] = v }
     suspend fun setLogoSource(v: String) = context.dataStore.edit { it[LOGO_SOURCE] = v }
     suspend fun setPicAiUpscale(v: Boolean) = context.dataStore.edit { it[PIC_AI_UPSCALE] = v }
