@@ -29,6 +29,7 @@ class AppStore(private val context: Context) {
         private val EPG_SOURCES = stringPreferencesKey("epg_sources_json")
         private val EPG_API_SOURCES = stringPreferencesKey("epg_api_sources_json")
         private val EPG_ID_MAP = stringPreferencesKey("epg_id_map_json")
+        private val ENGINE = stringPreferencesKey("engine")
         private val ASPECT = stringPreferencesKey("aspect")
         private val AUTO_RESUME = booleanPreferencesKey("auto_resume_last")
         private val DIGIT_SWITCH = booleanPreferencesKey("digit_switch")
@@ -96,6 +97,10 @@ class AppStore(private val context: Context) {
 
     val favorites: Flow<Set<String>> =
         context.dataStore.data.map { it[FAVORITES] ?: emptySet() }
+
+    val engine: Flow<Engine> = context.dataStore.data.map {
+        runCatching { Engine.valueOf(it[ENGINE] ?: "MEDIA3") }.getOrDefault(Engine.MEDIA3)
+    }
 
     val aspect: Flow<AspectMode> = context.dataStore.data.map {
         // 旧版存的 "AUTO" 在新版枚举里已删掉：valueOf 抛异常就回落到原始。
@@ -184,6 +189,7 @@ class AppStore(private val context: Context) {
     }
 
     suspend fun setLastChannel(id: String) = context.dataStore.edit { it[LAST_CHANNEL] = id }
+    suspend fun setEngine(e: Engine) = context.dataStore.edit { it[ENGINE] = e.name }
     suspend fun setAspect(a: AspectMode) = context.dataStore.edit { it[ASPECT] = a.name }
     suspend fun setAutoResume(v: Boolean) = context.dataStore.edit { it[AUTO_RESUME] = v }
     suspend fun setDigitSwitch(v: Boolean) = context.dataStore.edit { it[DIGIT_SWITCH] = v }
@@ -297,6 +303,7 @@ class AppStore(private val context: Context) {
                 val v = o.getString(key)
                 when (key) {
                     "last_channel_id" -> prefs[LAST_CHANNEL] = v
+                    "engine" -> prefs[ENGINE] = v
                     "aspect" -> prefs[ASPECT] = v
                     "auto_resume_last" -> prefs[AUTO_RESUME] = v.toBoolean()
                     "digit_switch" -> prefs[DIGIT_SWITCH] = v.toBoolean()

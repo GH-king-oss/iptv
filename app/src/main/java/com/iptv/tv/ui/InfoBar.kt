@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import com.iptv.tv.data.Engine
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -177,6 +178,7 @@ fun InfoBar(
     logo: String?,
     info: StreamInfo?,
     lastError: String?,
+    engine: Engine,
     currentLine: Int,
     nowMillis: Long,
     epg: List<Programme>,
@@ -185,10 +187,13 @@ fun InfoBar(
     controlsVisible: Boolean,
     focusedButtonIndex: Int,
     aspect: AspectMode,
+    showPictureButton: Boolean,
+    showAudioButton: Boolean,
     onProgrammeList: () -> Unit,
     onCycleLine: () -> Unit,
     onTogglePlay: () -> Unit,
     onCycleAspect: () -> Unit,
+    onToggleEngine: () -> Unit,
     onOpenAudio: () -> Unit,
     onOpenPicture: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -257,6 +262,8 @@ fun InfoBar(
                         info?.fps?.let { Chip("${it.toInt()} FPS") }
                         info?.audio?.let { Chip(it) }
                         info?.bitrateKbps?.let { Chip("${it / 1000.0} Mbps") }
+                        // 当前引擎：一眼看出在用 mpv 还是 Media3（画质增强只在 mpv 下有）。
+                        Chip(if (engine == Engine.MPV) "mpv" else "Media3")
                     }
                     if (next != null) {
                         Spacer(Modifier.height(8.dp))
@@ -294,10 +301,13 @@ fun InfoBar(
                         add("暂停 / 继续" to onTogglePlay)
                         // 比例按钮显示当前模式：原始 → 16:9 → 4:3 → 铺满 → 拉伸 → 原始。
                         add(aspect.label to onCycleAspect)
-                        // 音效：点开右侧音效面板（画质增强前面）。
-                        add("音效" to onOpenAudio)
-                        // 画质增强：点开右侧画质面板。
-                        add("画质增强" to onOpenPicture)
+                        add(
+                            (if (engine == Engine.MEDIA3) "切 mpv" else "切 Media3") to onToggleEngine
+                        )
+                        // 音效：只在 mpv 下显示，点开右侧音效面板（画质增强前面）。
+                        if (showAudioButton) add("音效" to onOpenAudio)
+                        // 画质增强：只在 mpv 下显示，点开右侧画质面板。
+                        if (showPictureButton) add("画质增强" to onOpenPicture)
                         add("设置" to onOpenSettings)
                     }
                     buttons.forEachIndexed { index, (label, onClick) ->
@@ -314,9 +324,9 @@ fun InfoBar(
     }
 }
 
-/** 重试 + 换线路 + 重建 mpv 全失败后才出现：全屏报错，等用户点“重新加载”全新加载。 */
+/** 播不出来时的提示（断网重连 5 次失败后才出现）。 */
 @Composable
-fun ErrorHint(onReload: () -> Unit, onOpenSources: () -> Unit) {
+fun ErrorHint(onRetry: () -> Unit, onOpenSources: () -> Unit) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(
             Modifier
@@ -326,10 +336,10 @@ fun ErrorHint(onReload: () -> Unit, onOpenSources: () -> Unit) {
         ) {
             Text(text = "这个台暂时播不出来", color = Color.White, fontSize = 24.sp)
             Spacer(Modifier.height(8.dp))
-            Text(text = "可以重新加载，或换条线路、检查直播源", color = IptvColors.Muted, fontSize = 17.sp)
+            Text(text = "可以重试，或换条线路、检查直播源", color = IptvColors.Muted, fontSize = 17.sp)
             Spacer(Modifier.height(20.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                ControlButton("重新加载", onReload)
+                ControlButton("重试", onRetry)
                 ControlButton("源管理", onOpenSources)
             }
         }

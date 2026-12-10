@@ -2,21 +2,20 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
-    // v2.0 Phase 2：PictureSettings / AudioSettings / StreamInfo 要跨进程（AIDL），用 @Parcelize。
-    id("org.jetbrains.kotlin.plugin.parcelize")
 }
 
 android {
     namespace = "com.iptv.tv"
-    // v2.0 只用 mpv 一个播放器（Media3 已删）。
+    // Media3 1.11.1 要求 compileSdk 36（checkDebugAarMetadata 会拦 35），
+    // targetSdk 保持 34 不变——编译版本和运行行为是两回事。
     compileSdk = 36
 
     defaultConfig {
         applicationId = "com.iptv.tv"
-        minSdk = 23 // Android TV 盒子/电视均满足
+        minSdk = 23 // Media3 1.9+ 要求 minSdk 23；Android TV 盒子/电视均满足
         targetSdk = 34
-        versionCode = 2
-        versionName = "2.0"
+        versionCode = 1
+        versionName = "1.0"
 
         // 电视以 arm64 为主，兼顾 32 位盒子与 x86_64 模拟器
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
@@ -40,10 +39,6 @@ android {
         // SettingsScreens 用 BuildConfig.VERSION_NAME 显示版本号；
         // AGP 8 默认不生成 BuildConfig，必须显式打开。
         buildConfig = true
-        // v2.0 Phase 2：AIDL 接口（src/main/aidl）要编成 Binder 类，
-        // 不开这行 AGP 不跑 compileDebugAidl，IPlayerService/IPlayerCallback
-        // 就找不到（#271 就是这么失败的）。
-        aidl = true
     }
 
     compileOptions {
@@ -77,7 +72,17 @@ dependencies {
     implementation("androidx.tv:tv-foundation:1.0.0")
     implementation("androidx.tv:tv-material:1.0.0")
 
-    // 播放器：只用 mpv——mpv-android-lib 0.1.12，Maven Central 有 AAR，
+    // 播放器：Media3（默认）——2026-11-25 稳定版 1.11.1
+    implementation("androidx.media3:media3-exoplayer:1.11.1")
+    implementation("androidx.media3:media3-common:1.11.1")
+    implementation("androidx.media3:media3-ui:1.11.1")
+    implementation("androidx.media3:media3-datasource-okhttp:1.11.1")
+    // 直播源基本是 .m3u8（HLS）：DefaultMediaSourceFactory 靠反射找 HlsMediaSource$Factory，
+    // 缺了这个模块一播就 ClassNotFoundException；DASH 同理，一并加上。
+    implementation("androidx.media3:media3-exoplayer-hls:1.11.1")
+    implementation("androidx.media3:media3-exoplayer-dash:1.11.1")
+
+    // 播放器：mpv（可切换）——mpv-android-lib 0.1.12，Maven Central 有 AAR，
     // libmpv.so 已验证在合并后的 APK 里；API 见 player/MpvEngine.kt（唯一适配点）
     implementation("io.github.abdallahmehiz:mpv-android-lib:0.1.12")
 

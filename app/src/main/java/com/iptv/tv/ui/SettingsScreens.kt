@@ -59,6 +59,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.iptv.tv.BuildConfig
 import com.iptv.tv.data.AspectMode
+import com.iptv.tv.data.Engine
 import com.iptv.tv.data.SourceEntry
 import com.iptv.tv.data.SourceKind
 import com.iptv.tv.theme.IptvColors
@@ -332,7 +333,7 @@ fun SettingsScreen(vm: IptvViewModel) {
                             Text(text = "关于本机", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.height(16.dp))
                             AboutLine("App 版本", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
-                            AboutLine("播放器", "mpv 0.1.12")
+                            AboutLine("播放器", "Media3 1.11.1（默认）/ mpv 0.1.12")
                             AboutLine("设备", "${Build.MANUFACTURER} ${Build.MODEL}")
                             AboutLine("系统", "Android ${Build.VERSION.RELEASE}（API ${Build.VERSION.SDK_INT}）")
                             Spacer(Modifier.height(20.dp))
@@ -432,7 +433,8 @@ private fun PlaybackSettingsPanel(vm: IptvViewModel) {
     val showLogo by vm.showLogo.collectAsState()
     val maskStrength by vm.maskStrength.collectAsState()
     val aspect by vm.aspect.collectAsState()
-    // 状态下标导航（2026-12-08）：8 行动作注册到 ViewModel，Activity 按下标调；
+    val engine by vm.engine.collectAsState()
+    // 状态下标导航（2026-12-08）：9 行动作注册到 ViewModel，Activity 按下标调；
     // 高亮按下标画，不再靠 Compose 焦点。
     val rowIndex by vm.settingsRowIndex.collectAsState()
     val panelFocused by vm.settingsPanelFocus.collectAsState()
@@ -448,6 +450,9 @@ private fun PlaybackSettingsPanel(vm: IptvViewModel) {
     val aspectIdx = aspectOrder.indexOf(aspect).takeIf { it >= 0 } ?: 0
     fun cycleAspect(delta: Int) {
         vm.setAspect(aspectOrder[(aspectIdx + delta + aspectOrder.size) % aspectOrder.size])
+    }
+    fun toggleEngine() {
+        vm.setEngine(if (engine == Engine.MEDIA3) Engine.MPV else Engine.MEDIA3)
     }
     SideEffect {
         vm.setSettingsRows(
@@ -466,6 +471,7 @@ private fun PlaybackSettingsPanel(vm: IptvViewModel) {
                     onActivate = { cycleAspect(1) },
                     onCycle = { cycleAspect(it) },
                 ),
+                IptvViewModel.PanelRowAction(onActivate = { toggleEngine() }),
             )
         )
     }
@@ -484,6 +490,9 @@ private fun PlaybackSettingsPanel(vm: IptvViewModel) {
         }
         CycleRow("画面比例", "老节目 4:3 的可以拉满屏；铺满裁掉黑边，拉伸直接拉满", aspect.label, hl(7)) {
             cycleAspect(1)
+        }
+        CycleRow("播放器", "Media3 默认，可切 mpv，都是最新版内核", if (engine == Engine.MEDIA3) "Media3" else "mpv", hl(8)) {
+            toggleEngine()
         }
     }
 }

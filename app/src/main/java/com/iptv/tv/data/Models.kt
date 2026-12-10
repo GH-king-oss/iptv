@@ -1,8 +1,5 @@
 package com.iptv.tv.data
 
-import android.os.Parcelable
-import kotlinx.parcelize.Parcelize
-
 /** 频道：一个频道可有多个线路（手动切换，不自动换——用户已定不要自动换线路）。 */
 data class Channel(
     val id: String,               // 频道唯一 id：优先 tvg-id，否则按“分组+名字”生成
@@ -53,6 +50,8 @@ data class EpgApiSource(
     val urlTemplate: String,      // 含 {name} 与 {date}（yyyy-MM-dd）
 )
 
+enum class Engine { MEDIA3, MPV }
+
 enum class AspectMode(val label: String) {
     ORIGINAL("原始"),
     FILL_16_9("16:9"),
@@ -62,14 +61,12 @@ enum class AspectMode(val label: String) {
 }
 
 /**
- * 画面增强设置（画质增强面板，mpv 专属）。
+ * 画面增强设置（画质增强面板，mpv 专属；Media3 忽略）。
  * 值全部用字符串存 DataStore，改动即生效、自动保存。
  * 超分类别 LIGHT=真人、MEDIUM=动漫、EXTREME=怀旧（2026-12-08 #222 改名）；
  * 超分实际是 RAVU Lite + KrigBilateral（FSRCNNX 链已停用）。
  * 去色带/降噪 OFF/WEAK/MEDIUM/STRONG；Anime4K OFF/A/B/C；色彩预设见 COLOR_PRESETS。
- * Parcelable：v2.0 Phase 2 跨进程（AIDL）传给 :player 进程的 mpv。
  */
-@Parcelize
 data class PictureSettings(
     val aiUpscale: Boolean = false,
     val upscaleLevel: String = "LIGHT",
@@ -82,7 +79,7 @@ data class PictureSettings(
     val anime4k: String = "OFF",
     val colorPreset: String = "ORIGINAL",
     val memc: Boolean = false,
-) : Parcelable {
+) {
     companion object {
         /** mpv 均衡器：亮度/对比度/饱和度/伽马。 */
         val COLOR_PRESETS: Map<String, List<Int>> = mapOf(
@@ -145,7 +142,7 @@ data class EqFilter(val type: String, val freq: Int, val gain: Double, val q: Do
 data class HeadphonePreset(val preampDb: Double, val filters: List<EqFilter>)
 
 /**
- * 音效设置（音效面板，mpv 专属）。
+ * 音效设置（音效面板，mpv 专属；Media3 忽略）。
  * 值全部用字符串/布尔存 DataStore，改动即生效、自动保存。
  * 环绕档位 OFF=关、LOW=临境、MEDIUM=磅礴、HIGH=穹顶；音乐厅档位 OFF=关、LOW=小型室内、
  * MEDIUM=中型剧场、HIGH=大型大厅；二者互斥（面板里保证不同时开）。
@@ -156,9 +153,7 @@ data class HeadphonePreset(val preampDb: Double, val filters: List<EqFilter>)
  * 人声增强 OFF=关、LOW=清晰、MEDIUM=透彻、HIGH=极致：3000Hz 单峰，+2.5/+4.0/+5.5dB。
  * 预设 ORIGINAL=原声（平直）、CINEMA=影院、BASS=低音、CLEAR=清澈；
  * AKG/Sony/AirPods 是 AutoEq 十段实测曲线（见 HEADPHONE_PRESETS）。
- * Parcelable：v2.0 Phase 2 跨进程（AIDL）传给 :player 进程的 mpv。
  */
-@Parcelize
 data class AudioSettings(
     val surroundLevel: String = "OFF",
     val concertHallLevel: String = "OFF",
@@ -167,7 +162,7 @@ data class AudioSettings(
     val vocalBoost: String = "OFF",
     val volumeLeveling: Boolean = false,
     val preset: String = "ORIGINAL",
-) : Parcelable {
+) {
     companion object {
         /** 环绕档位（面板四个小开关的顺序；只改名，参数不动）。 */
         val SURROUND_LEVELS: List<Pair<String, String>> = listOf(

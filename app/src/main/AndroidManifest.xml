@@ -44,13 +44,5 @@
         <receiver
             android:name=".data.ReservationReceiver"
             android:exported="false" />
-
-        <!-- v2.0 Phase 2：播放器跑在独立 :player 进程里，mpv native 崩溃只杀这个进程，
-             主进程不受影响，Controller 检测到 Binder 死亡后自动重新绑定、重播当前台。
-             exported=false：只给本 App 的主进程绑，别的 App 绑不上。 -->
-        <service
-            android:name=".player.PlayerService"
-            android:exported="false"
-            android:process=":player" />
     </application>
 </manifest>

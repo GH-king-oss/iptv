@@ -49,7 +49,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.iptv.tv.data.AspectMode
+import com.iptv.tv.data.Engine
 import com.iptv.tv.data.PictureSettings
+import com.iptv.tv.player.Media3Engine
+import com.iptv.tv.player.MpvEngine
 import com.iptv.tv.player.PlayerController
 import com.iptv.tv.theme.IptvColors
 import kotlinx.coroutines.Job
@@ -98,10 +101,24 @@ class MainActivity : ComponentActivity() {
         controller = PlayerController(
             applicationContext,
             vm.viewModelScope,
+            engineFactory = { kind ->
+                when (kind) {
+                    PlayerController.EngineKind.MEDIA3 -> Media3Engine(applicationContext)
+                    PlayerController.EngineKind.MPV -> MpvEngine(applicationContext)
+                }
+            },
         )
         vm.onPlayRequest = { channel, line ->
             controller.autoReconnect = vm.autoReconnect.value
             controller.play(channel.urls.getOrNull(line) ?: channel.urls.first())
+        }
+        vm.onEngineChange = { engine ->
+            val accepted = controller.switchEngine(
+                if (engine == Engine.MEDIA3) PlayerController.EngineKind.MEDIA3
+                else PlayerController.EngineKind.MPV
+            )
+            // 控制器也拦了一道（正在切）：提示等一下，ViewModel 的状态由它自己的 guard 兜着。
+            if (!accepted) vm.showStatus("正在切换，请稍等")
         }
         vm.onAspectChange = { aspect -> controller.setAspect(aspect) }
         controller.setAspect(vm.aspect.value)
@@ -112,11 +129,11 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
+            val engine by vm.engine.collectAsState()
             val viewEpoch by controller.viewEpoch.collectAsState()
             val screen by vm.screen.collectAsState()
             val status by vm.status.collectAsState()
             val statusShownAt by vm.statusShownAt.collectAsState()
-            val showReloadError by vm.showReloadError.collectAsState()
             val due by vm.dueReservation.collectAsState()
             val infoVisible by vm.infoBarVisible.collectAsState()
             val current by vm.current.collectAsState()
@@ -135,12 +152,12 @@ class MainActivity : ComponentActivity() {
             val audioSettings by vm.audioSettings.collectAsState()
             val maskStrength by vm.maskStrength.collectAsState()
 
-            // 画质设置变化时应用到 mpv（着色器/均衡器）。
-            LaunchedEffect(pictureSettings) {
+            // 画质设置变化或切引擎时应用到当前引擎（Media3 忽略，mpv 应用着色器/均衡器）。
+            LaunchedEffect(pictureSettings, engine) {
                 controller.applyPictureSettings(pictureSettings)
             }
-            // 音效设置变化时应用到 mpv（音频滤镜链）。
-            LaunchedEffect(audioSettings) {
+            // 音效设置变化或切引擎时应用到当前引擎（Media3 忽略，mpv 应用音频滤镜链）。
+            LaunchedEffect(audioSettings, engine) {
                 controller.applyAudioSettings(audioSettings)
             }
             // 按住对比：原片 / 增强切换。
@@ -165,7 +182,6 @@ class MainActivity : ComponentActivity() {
             // 手机/电视自适应：UI 按电视 960×540dp 设计，字和间距都大；
             // 手机屏窄（短边 ~360dp）就把覆盖层 UI 整体缩小（电视保持 1 倍，
             // 手机约 0.8 倍），字和按钮变小、占地变少，触屏才好操作。
-            // 2026-12-10：电视上看着放大了，电视也缩到 0.8 倍，和手机一样。
             // 只缩放覆盖层（信息条/菜单/节目单/设置），视频层全屏不动。
             val config = LocalConfiguration.current
             val smallestDp = minOf(config.screenWidthDp, config.screenHeightDp)
@@ -174,17 +190,15 @@ class MainActivity : ComponentActivity() {
             val scaledDensity = Density(baseDensity.density * uiScale, baseDensity.fontScale * uiScale)
 
             // 播出来了：清空“试线路”的起点。
-            // 播不了：先自动试下一条线路（同台）；所有线路都试过，
-            // 再重建 mpv 试一圈（本轮只重建一次）；还不行就弹全屏报错，等用户点“重新加载”。
+            // 播不了：先自动试下一条线路（同引擎）；所有线路都试过，
+            // 再换引擎试一圈（Media3↔mpv 本轮只换一次）；两个引擎都试过就停在错误提示，不来回切换。
             LaunchedEffect(playerState) {
                 when (playerState) {
                     com.iptv.tv.player.PlayerState.PLAYING -> vm.onLinePlaying()
                     com.iptv.tv.player.PlayerState.ERROR -> {
                         // 2026-12-10 用户定：不要自动换线路，出错直接停，等用户自己手动切台，节约时间。
-                        // 重建 mpv（卡住的实例丢掉重建）还留着，只重建一次；再不行就弹“重新加载”。
-                        if (!vm.tryRebuildOnError()) {
-                            vm.showReloadError()
-                        }
+                        // 切引擎兜底（双播放器）先不动。
+                        vm.tryFallbackEngineOnError()
                         // 卡住时下面出提示：信息条一直显示（不自动收），红字就是报错原因，
                         // 用户自己手动切台（2026-12-10 用户定）。
                         vm.showInfoBar(autoHide = false)
@@ -237,8 +251,9 @@ class MainActivity : ComponentActivity() {
                         }
                     },
             ) {
-                // 视频层：mpv 重置时 viewEpoch +1，重建 AndroidView 换新画面（全屏，不缩放）。
-                key(viewEpoch) {
+                // 视频层：引擎切换时整个 AndroidView 重建（全屏，不缩放）；
+                // mpv 卡死重置时 viewEpoch +1，同样重建换新画面。
+                key(engine, viewEpoch) {
                     AndroidView(
                         factory = { controller.currentView(it) },
                         modifier = Modifier.fillMaxSize(),
@@ -257,6 +272,7 @@ class MainActivity : ComponentActivity() {
                                 logo = current?.let { vm.logoFor(it) },
                                 info = info,
                                 lastError = lastError,
+                                engine = engine,
                                 currentLine = currentLine,
                                 nowMillis = nowMillis,
                                 epg = epgMap[current?.id].orEmpty(),
@@ -265,10 +281,17 @@ class MainActivity : ComponentActivity() {
                                 controlsVisible = controlsVisible,
                                 focusedButtonIndex = focusedButton,
                                 aspect = aspect,
+                                showPictureButton = engine == Engine.MPV,
+                                showAudioButton = engine == Engine.MPV,
                                 onProgrammeList = { current?.let { vm.openProgramme(it) } },
                                 onCycleLine = { vm.cycleLine() },
                                 onTogglePlay = { controller.togglePause() },
                                 onCycleAspect = { cycleAspect() },
+                                onToggleEngine = {
+                                    vm.setEngine(
+                                        if (vm.engine.value == Engine.MEDIA3) Engine.MPV else Engine.MEDIA3
+                                    )
+                                },
                                 onOpenAudio = { vm.resetAudioSelection(); audioPanelOpen = true; picturePanelOpen = false },
                                 onOpenPicture = { vm.resetPictureSelection(); picturePanelOpen = true; audioPanelOpen = false },
                                 onOpenSettings = { vm.goTo(Screen.SETTINGS) },
@@ -315,10 +338,9 @@ class MainActivity : ComponentActivity() {
                                 onClose = { audioPanelOpen = false },
                             )
                         }
-                        // 重试 + 换线路 + 重建 mpv 全失败：全屏报错，等用户点“重新加载”。
-                        if (showReloadError) {
+                        if (playerState == com.iptv.tv.player.PlayerState.ERROR) {
                             ErrorHint(
-                                onReload = { vm.reloadCurrentChannel() },
+                                onRetry = { current?.let { vm.switchChannel(it, currentLine) } },
                                 onOpenSources = { vm.goTo(Screen.SOURCES) },
                             )
                         }
@@ -711,7 +733,7 @@ class MainActivity : ComponentActivity() {
     }
 
     // 信息栏按钮排的动作，顺序必须与 InfoBar.kt 按钮排一致：
-    // 节目单、线路、暂停/继续、比例、音效、画质增强、设置。
+    // 节目单、线路、暂停/继续、比例、切引擎、（mpv）音效、（mpv）画质增强、设置。
     // OK 按 focusedButton 的下标点这里对应的动作。
     private fun infoBarActions(): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
@@ -719,8 +741,15 @@ class MainActivity : ComponentActivity() {
         actions += { vm.cycleLine() }
         actions += { controller.togglePause() }
         actions += { cycleAspect() }
-        actions += { vm.resetAudioSelection(); audioPanelOpen = true; picturePanelOpen = false }
-        actions += { vm.resetPictureSelection(); picturePanelOpen = true; audioPanelOpen = false }
+        actions += {
+            vm.setEngine(
+                if (vm.engine.value == Engine.MEDIA3) Engine.MPV else Engine.MEDIA3
+            )
+        }
+        if (vm.engine.value == Engine.MPV) {
+            actions += { vm.resetAudioSelection(); audioPanelOpen = true; picturePanelOpen = false }
+            actions += { vm.resetPictureSelection(); picturePanelOpen = true; audioPanelOpen = false }
+        }
         actions += { vm.goTo(Screen.SETTINGS) }
         return actions
     }
@@ -842,8 +871,8 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         // 退到后台也清 mpv 崩溃标记：Home、切别的 App、锁屏、返回退出都算正常退出，
         // 人已经离开播放界面了，之后进程被系统杀掉不是 mpv 崩了，下次进来不该说“异常退出”。
-        // 真在前台播的时候崩，onStop 没机会跑，标记还在，下次启动全新加载。
-        // 启动崩溃计数也清零：正常退出来不算启动失败，别攒着次数误触跳过自动续播。
+        // 真在前台播的时候崩，onStop 没机会跑，标记还在，下次照样回退到 Media3。
+        // 启动崩溃计数也清零：正常退出来不算启动失败，别攒着次数误触强制 Media3。
         vm.onCleanExit()
         vm.resetLaunchCrashCount()
         super.onStop()
@@ -851,7 +880,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         // 正常退出才清 mpv 崩溃标记（isFinishing 区分“真退出”和“转屏重建”）。
-        // 崩了不会走这里，标记留着，下次启动就知道上次异常退出、全新加载。
+        // 崩了不会走这里，标记留着，下次启动就知道回退到 Media3。
         if (isFinishing) vm.onCleanExit()
         controller.release()
         super.onDestroy()
