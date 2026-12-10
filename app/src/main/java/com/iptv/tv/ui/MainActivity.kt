@@ -470,6 +470,15 @@ class MainActivity : ComponentActivity() {
             menuOkDownAt = 0L
             return super.dispatchKeyEvent(event)
         }
+        // 主菜单里长按上下连续翻（2026-12-10 用户定）：系统 repeat 事件（repeatCount>0）也处理，
+        // 按住上一直往上翻、按住下一直往下翻，松开就停。只放上下键，OK/左右/返回还是只认首按，防误触。
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount > 0 &&
+            vm.screen.value == Screen.MENU &&
+            (event.keyCode == KeyEvent.KEYCODE_DPAD_UP || event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN)
+        ) {
+            vm.menuMove(if (event.keyCode == KeyEvent.KEYCODE_DPAD_UP) -1 else 1)
+            return true
+        }
         // 只处理 ACTION_DOWN 首按（repeatCount==0），避免长按刷屏。
         if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
             // 音效面板开着：上下换行、左右改值、OK 执行。
