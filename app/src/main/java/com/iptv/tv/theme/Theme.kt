@@ -64,11 +64,12 @@ fun Modifier.sheerPanel(cornerDp: Int = 18): Modifier = this
  * 焦点高亮（2026-12-08）：不画平行四边形框，只画干净的圆角矩形底色；
  * 亮度恢复以前的淡度（白 8%，跟以前 dSlashFocus 的填充一样淡），不刺眼。
  * 只改视觉，不动按键逻辑：遥控仍按下标走。
+ * alpha 可调（2026-12-10）：主菜单聚焦高亮档位，默认 8%，档位高了更亮。
  */
-fun Modifier.dSlashFocus(enabled: Boolean): Modifier = this.drawBehind {
+fun Modifier.dSlashFocus(enabled: Boolean, alpha: Float = 0.08f): Modifier = this.drawBehind {
     if (!enabled) return@drawBehind
     drawRoundRect(
-        color = Color.White.copy(alpha = 0.08f),
+        color = Color.White.copy(alpha = alpha),
         size = size,
         cornerRadius = CornerRadius(14.dp.toPx()),
     )

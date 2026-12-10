@@ -12,8 +12,6 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -432,6 +430,9 @@ private fun PlaybackSettingsPanel(vm: IptvViewModel) {
     val showChannelNumbers by vm.showChannelNumbers.collectAsState()
     val showLogo by vm.showLogo.collectAsState()
     val maskStrength by vm.maskStrength.collectAsState()
+    val focusHighlightLevel by vm.focusHighlightLevel.collectAsState()
+    val unfocusedHighlightLevel by vm.unfocusedHighlightLevel.collectAsState()
+    val uiScalePercent by vm.uiScalePercent.collectAsState()
     val aspect by vm.aspect.collectAsState()
     val engine by vm.engine.collectAsState()
     // 状态下标导航（2026-12-08）：9 行动作注册到 ViewModel，Activity 按下标调；
@@ -439,10 +440,27 @@ private fun PlaybackSettingsPanel(vm: IptvViewModel) {
     val rowIndex by vm.settingsRowIndex.collectAsState()
     val panelFocused by vm.settingsPanelFocus.collectAsState()
     fun hl(i: Int) = panelFocused && rowIndex == i
-    val maskOptions = listOf(45, 55, 70, 85)
+    val maskOptions = listOf(45, 55, 70, 85, 100)
     val maskIdx = maskOptions.indexOf(maskStrength).takeIf { it >= 0 } ?: 2
     fun cycleMask(delta: Int) {
         vm.setMaskStrength(maskOptions[(maskIdx + delta + maskOptions.size) % maskOptions.size])
+    }
+    // 高亮档位（2026-12-10）：0=标准（现在的值），1、2 阶梯加高；电视 LCD 上看着浅就往上加。
+    val highlightLevels = listOf("标准", "亮", "更亮")
+    fun cycleFocusHighlight(delta: Int) {
+        val idx = focusHighlightLevel.coerceIn(0, 2)
+        vm.setFocusHighlightLevel((idx + delta + 3) % 3)
+    }
+    fun cycleUnfocusedHighlight(delta: Int) {
+        val idx = unfocusedHighlightLevel.coerceIn(0, 2)
+        vm.setUnfocusedHighlightLevel((idx + delta + 3) % 3)
+    }
+    // 界面大小（2026-12-10）：0.5–1.0 倍，默认 0.8 倍。
+    val uiScaleOptions = listOf(50, 60, 70, 80, 90, 100)
+    val uiScaleLabels = listOf("0.5倍", "0.6倍", "0.7倍", "0.8倍", "0.9倍", "1.0倍")
+    val uiScaleIdx = uiScaleOptions.indexOf(uiScalePercent).takeIf { it >= 0 } ?: 3
+    fun cycleUiScale(delta: Int) {
+        vm.setUiScalePercent(uiScaleOptions[(uiScaleIdx + delta + uiScaleOptions.size) % uiScaleOptions.size])
     }
     val aspectOrder = listOf(
         AspectMode.ORIGINAL, AspectMode.FILL_16_9, AspectMode.RATIO_4_3, AspectMode.FILL, AspectMode.STRETCH,
@@ -468,6 +486,18 @@ private fun PlaybackSettingsPanel(vm: IptvViewModel) {
                     onCycle = { cycleMask(it) },
                 ),
                 IptvViewModel.PanelRowAction(
+                    onActivate = { cycleFocusHighlight(1) },
+                    onCycle = { cycleFocusHighlight(it) },
+                ),
+                IptvViewModel.PanelRowAction(
+                    onActivate = { cycleUnfocusedHighlight(1) },
+                    onCycle = { cycleUnfocusedHighlight(it) },
+                ),
+                IptvViewModel.PanelRowAction(
+                    onActivate = { cycleUiScale(1) },
+                    onCycle = { cycleUiScale(it) },
+                ),
+                IptvViewModel.PanelRowAction(
                     onActivate = { cycleAspect(1) },
                     onCycle = { cycleAspect(it) },
                 ),
@@ -475,24 +505,52 @@ private fun PlaybackSettingsPanel(vm: IptvViewModel) {
             )
         )
     }
-    // 横屏高度不够时下面几项会被切掉，加滚动，滑下去就能点到。
-    Column(Modifier.verticalScroll(rememberScrollState())) {
+    // 设置列表跟随焦点滚动（2026-12-10）：原来 Column + verticalScroll 只能靠手指拖，
+    // 电视遥控按上下只改序号、不带动滚动，下面几行看不见；改成 LazyColumn，焦点到哪行就滚到哪行。
+    val listState = rememberLazyListState()
+    LaunchedEffect(rowIndex) {
+        listState.scrollToItem(rowIndex)
+    }
+    Column(Modifier.fillMaxSize()) {
         Text(text = "播放设置", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
-        ToggleRow("打开播上次频道", "不用每次重新找台", autoResume, hl(0)) { vm.setAutoResume(!autoResume) }
-        ToggleRow("数字键换台", "按遥控器数字直接跳频道", digitSwitch, hl(1)) { vm.setDigitSwitch(!digitSwitch) }
-        ToggleRow("断网自动重连", "网络闪断后自己恢复", autoReconnect, hl(2)) { vm.setAutoReconnect(!autoReconnect) }
-        ToggleRow("返回键回上个频道", "两个台来回看", backToPrev, hl(3)) { vm.setBackToPrev(!backToPrev) }
-        ToggleRow("显示频道号", "关掉后，频道列表的序号、信息栏大号、主菜单分组里的频道数都隐藏", showChannelNumbers, hl(4)) { vm.setShowChannelNumbers(!showChannelNumbers) }
-        ToggleRow("显示台标", "关掉后，信息栏和频道列表都不显示台标图，只留频道名", showLogo, hl(5)) { vm.setShowLogo(!showLogo) }
-        CycleRow("遮罩强度", "主菜单背景遮罩，客厅亮环境用 70%，夜间用 45%–55%", "$maskStrength%", hl(6)) {
-            cycleMask(1)
-        }
-        CycleRow("画面比例", "老节目 4:3 的可以拉满屏；铺满裁掉黑边，拉伸直接拉满", aspect.label, hl(7)) {
-            cycleAspect(1)
-        }
-        CycleRow("播放器", "Media3 默认，可切 mpv，都是最新版内核", if (engine == Engine.MEDIA3) "Media3" else "mpv", hl(8)) {
-            toggleEngine()
+        LazyColumn(state = listState, modifier = Modifier.weight(1f)) {
+            item { ToggleRow("打开播上次频道", "不用每次重新找台", autoResume, hl(0)) { vm.setAutoResume(!autoResume) } }
+            item { ToggleRow("数字键换台", "按遥控器数字直接跳频道", digitSwitch, hl(1)) { vm.setDigitSwitch(!digitSwitch) } }
+            item { ToggleRow("断网自动重连", "网络闪断后自己恢复", autoReconnect, hl(2)) { vm.setAutoReconnect(!autoReconnect) } }
+            item { ToggleRow("返回键回上个频道", "两个台来回看", backToPrev, hl(3)) { vm.setBackToPrev(!backToPrev) } }
+            item { ToggleRow("显示频道号", "关掉后，频道列表的序号、信息栏大号、主菜单分组里的频道数都隐藏", showChannelNumbers, hl(4)) { vm.setShowChannelNumbers(!showChannelNumbers) } }
+            item { ToggleRow("显示台标", "关掉后，信息栏和频道列表都不显示台标图，只留频道名", showLogo, hl(5)) { vm.setShowLogo(!showLogo) } }
+            item {
+                CycleRow("遮罩强度", "主菜单背景遮罩，客厅亮环境用 70%，夜间用 45%–55%", "$maskStrength%", hl(6)) {
+                    cycleMask(1)
+                }
+            }
+            item {
+                CycleRow("聚焦高亮", "主菜单选中的那行，电视上看着浅就往上加", highlightLevels[focusHighlightLevel.coerceIn(0, 2)], hl(7)) {
+                    cycleFocusHighlight(1)
+                }
+            }
+            item {
+                CycleRow("非聚焦高亮", "主菜单没选中的行：当前分组、正在播的台", highlightLevels[unfocusedHighlightLevel.coerceIn(0, 2)], hl(8)) {
+                    cycleUnfocusedHighlight(1)
+                }
+            }
+            item {
+                CycleRow("界面大小", "界面整体大小，默认 0.8 倍", uiScaleLabels[uiScaleIdx], hl(9)) {
+                    cycleUiScale(1)
+                }
+            }
+            item {
+                CycleRow("画面比例", "老节目 4:3 的可以拉满屏；铺满裁掉黑边，拉伸直接拉满", aspect.label, hl(10)) {
+                    cycleAspect(1)
+                }
+            }
+            item {
+                CycleRow("播放器", "Media3 默认，可切 mpv，都是最新版内核", if (engine == Engine.MEDIA3) "Media3" else "mpv", hl(11)) {
+                    toggleEngine()
+                }
+            }
         }
     }
 }

@@ -45,6 +45,11 @@ class AppStore(private val context: Context) {
         private val SHOW_CHANNEL_NUMBERS = booleanPreferencesKey("show_channel_numbers")
         private val SHOW_LOGO = booleanPreferencesKey("show_logo")
         private val MASK_STRENGTH = intPreferencesKey("mask_strength")
+        // 主菜单高亮档位（2026-12-10）：0=标准（现在的值），1、2 阶梯加高。
+        private val FOCUS_HIGHLIGHT_LEVEL = intPreferencesKey("focus_highlight_level")
+        private val UNFOCUSED_HIGHLIGHT_LEVEL = intPreferencesKey("unfocused_highlight_level")
+        // 界面大小（2026-12-10）：百分比，50–100，默认 80（0.8 倍）。
+        private val UI_SCALE_PERCENT = intPreferencesKey("ui_scale_percent")
         private val LOGO_SOURCE = stringPreferencesKey("logo_source")
         // 画质增强（mpv 专属）：改动即生效、自动保存。
         private val PIC_AI_UPSCALE = booleanPreferencesKey("pic_ai_upscale")
@@ -119,6 +124,11 @@ class AppStore(private val context: Context) {
     val showLogo: Flow<Boolean> = context.dataStore.data.map { it[SHOW_LOGO] ?: true }
     // 主菜单背景遮罩强度（百分比）：默认 70（亮客厅），夜间 45–55。
     val maskStrength: Flow<Int> = context.dataStore.data.map { it[MASK_STRENGTH] ?: 70 }
+    // 主菜单高亮档位（0=标准，1、2 阶梯加高）：聚焦行底色+高亮、没聚焦行底色。
+    val focusHighlightLevel: Flow<Int> = context.dataStore.data.map { it[FOCUS_HIGHLIGHT_LEVEL] ?: 0 }
+    val unfocusedHighlightLevel: Flow<Int> = context.dataStore.data.map { it[UNFOCUSED_HIGHLIGHT_LEVEL] ?: 0 }
+    // 界面大小（百分比）：50–100，默认 80（0.8 倍）。
+    val uiScalePercent: Flow<Int> = context.dataStore.data.map { it[UI_SCALE_PERCENT] ?: 80 }
     // 台标来源：folder = APK 里 assets/logos 文件夹（默认），source = 直播源自带 tvg-logo。
     val logoSource: Flow<String> = context.dataStore.data.map { it[LOGO_SOURCE] ?: "folder" }
 
@@ -202,6 +212,9 @@ class AppStore(private val context: Context) {
     suspend fun setShowChannelNumbers(v: Boolean) = context.dataStore.edit { it[SHOW_CHANNEL_NUMBERS] = v }
     suspend fun setShowLogo(v: Boolean) = context.dataStore.edit { it[SHOW_LOGO] = v }
     suspend fun setMaskStrength(v: Int) = context.dataStore.edit { it[MASK_STRENGTH] = v }
+    suspend fun setFocusHighlightLevel(v: Int) = context.dataStore.edit { it[FOCUS_HIGHLIGHT_LEVEL] = v }
+    suspend fun setUnfocusedHighlightLevel(v: Int) = context.dataStore.edit { it[UNFOCUSED_HIGHLIGHT_LEVEL] = v }
+    suspend fun setUiScalePercent(v: Int) = context.dataStore.edit { it[UI_SCALE_PERCENT] = v }
     suspend fun setLogoSource(v: String) = context.dataStore.edit { it[LOGO_SOURCE] = v }
     suspend fun setPicAiUpscale(v: Boolean) = context.dataStore.edit { it[PIC_AI_UPSCALE] = v }
     suspend fun setPicUpscaleLevel(v: String) = context.dataStore.edit { it[PIC_UPSCALE_LEVEL] = v }

@@ -41,7 +41,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
@@ -151,6 +150,7 @@ class MainActivity : ComponentActivity() {
             val pictureSettings by vm.pictureSettings.collectAsState()
             val audioSettings by vm.audioSettings.collectAsState()
             val maskStrength by vm.maskStrength.collectAsState()
+            val uiScalePercent by vm.uiScalePercent.collectAsState()
 
             // 画质设置变化或切引擎时应用到当前引擎（Media3 忽略，mpv 应用着色器/均衡器）。
             LaunchedEffect(pictureSettings, engine) {
@@ -179,13 +179,9 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // 手机/电视自适应：UI 按电视 960×540dp 设计，字和间距都大；
-            // 手机屏窄（短边 ~360dp）就把覆盖层 UI 整体缩小（电视保持 1 倍，
-            // 手机约 0.8 倍），字和按钮变小、占地变少，触屏才好操作。
+            // 界面大小（2026-12-10）：设置里调，0.5–1.0 倍，默认 0.8 倍；改完立刻生效。
             // 只缩放覆盖层（信息条/菜单/节目单/设置），视频层全屏不动。
-            val config = LocalConfiguration.current
-            val smallestDp = minOf(config.screenWidthDp, config.screenHeightDp)
-            val uiScale = (smallestDp / 450f).coerceIn(0.55f, 0.8f)
+            val uiScale = (uiScalePercent / 100f).coerceIn(0.5f, 1f)
             val baseDensity = LocalDensity.current
             val scaledDensity = Density(baseDensity.density * uiScale, baseDensity.fontScale * uiScale)
 
