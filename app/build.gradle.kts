@@ -40,6 +40,10 @@ android {
         // SettingsScreens 用 BuildConfig.VERSION_NAME 显示版本号；
         // AGP 8 默认不生成 BuildConfig，必须显式打开。
         buildConfig = true
+        // v2.0 Phase 2：AIDL 接口（src/main/aidl）要编成 Binder 类，
+        // 不开这行 AGP 不跑 compileDebugAidl，IPlayerService/IPlayerCallback
+        // 就找不到（#271 就是这么失败的）。
+        aidl = true
     }
 
     compileOptions {
