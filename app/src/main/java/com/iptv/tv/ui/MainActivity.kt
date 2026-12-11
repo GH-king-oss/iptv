@@ -116,9 +116,13 @@ class MainActivity : ComponentActivity() {
                 if (engine == Engine.MEDIA3) PlayerController.EngineKind.MEDIA3
                 else PlayerController.EngineKind.MPV
             )
-            // 控制器也拦了一道（正在切）：提示等一下，ViewModel 的状态由它自己的 guard 兜着。
+            // 控制器也拦了一道（正在切）：提示等一下。正常走不到这里，
+            // ViewModel 切之前已经问过 controller.isSwitching，正在切就不会调过来。
             if (!accepted) vm.showStatus("正在切换，请稍等")
         }
+        // ViewModel 切引擎前问一句控制器是不是正在切（正在切就这次不执行，状态不改）。
+        // 切完立刻放开，没有 15 秒定时锁，随意切换。
+        vm.isEngineSwitching = { controller.isSwitching }
         // 默认 mpv 兜底回调（2026-12-12）：首帧 8 秒超时或 mpv 创建失败时，
         // ViewModel 弹“mpv 启动失败，已切回 Media3”并切回 Media3。
         controller.onMpvStartupTimeout = { vm.onMpvStartupFailed() }

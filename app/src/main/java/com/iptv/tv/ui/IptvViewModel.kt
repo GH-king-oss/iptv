@@ -93,6 +93,10 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     /** Activity 注入：真的去播（channel, 线路下标）。 */
     var onPlayRequest: ((Channel, Int) -> Unit)? = null
     var onEngineChange: ((Engine) -> Unit)? = null
+    /** Activity 注入：控制器是否正在切引擎（MainActivity 接 controller.isSwitching）。
+     * setEngine 切之前问一句，正在切就这次不执行，状态不改；切完立刻放开，
+     * 没有原来 15 秒定时锁。 */
+    var isEngineSwitching: (() -> Boolean)? = null
     var onAspectChange: ((AspectMode) -> Unit)? = null
 
     private val _channels = MutableStateFlow<List<Channel>>(emptyList())
@@ -706,7 +710,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         // mpv 连着 3 次播不出来就不自动切了，留在 Media3，等用户手动点“切 mpv”。
         // 出错自动换线路（tryNextLineOnError）不走这里，免得错误处理里又切引擎。
         // 正在切引擎就不重复切，免得 guard 拦住还把“回退过”的标记清掉了。
-        if (autoReturnEngine && _engine.value == Engine.MEDIA3 && fellBackFromMpv && mpvFailStreak < 3 && !engineSwitching) {
+        if (autoReturnEngine && _engine.value == Engine.MEDIA3 && fellBackFromMpv && mpvFailStreak < 3 && isEngineSwitching?.invoke() != true) {
             fellBackFromMpv = false
             setEngine(Engine.MPV, manual = false)
         }
@@ -766,18 +770,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     private var mpvFailStreak = 0
     /** 现在是 Media3，是因为 mpv 播不了回退过来的。手动换台时要不要切回 mpv 就看它。 */
     private var fellBackFromMpv = false
-    /** 切引擎 guard（2026-12-08）：正在切引擎时再点切引擎不执行，免得状态和控制器对不上。
-     * 出画面（onLinePlaying）或报错（tryNextLineOnError）时清掉；15 秒超时也清掉，
-     * 防止出画面信号一直没来就卡住切不了。 */
-    private var engineSwitching = false
-    private var engineSwitchJob: Job? = null
-    private fun clearEngineSwitching() {
-        engineSwitchJob?.cancel()
-        engineSwitchJob = null
-        engineSwitching = false
-    }
     fun tryNextLineOnError(): Boolean {
-        clearEngineSwitching()
         val ch = _current.value ?: return false
         if (ch.urls.size <= 1) return false
         if (errorLineStart == -1) errorLineStart = _currentLine.value
@@ -794,7 +787,6 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     fun onLinePlaying() {
         errorLineStart = -1
         errorEngineSwitchDone = false
-        clearEngineSwitching()
         // 播出来了：启动算起稳了，启动崩溃计数清零。
         resetLaunchCrashCount()
         // mpv 播出来了：连败清零，也不是“从 mpv 回退过来”的状态了。
@@ -1523,8 +1515,8 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     // ---------- 设置 ----------
 
     /** 启动回退专用：上次 mpv 没正常退出，强制回 Media3。
-     *  不走 setEngine 的切引擎 guard（guard 是防看电视时连点切引擎的，
-     *  启动回退不能被它拦住），也不置 engineSwitching，免得启动后 15 秒内切不了引擎。 */
+     *  不走 setEngine（直接改状态 + 通知控制器，启动回退不能被切引擎中的状态拦住）。
+     *  启动时控制器不在切引擎，switchEngine 会直接接受。 */
     private fun fallbackEngineToMedia3() {
         viewModelScope.launch { store.setEngine(Engine.MEDIA3) }
         setMpvCrashMarker(false)
@@ -1535,22 +1527,19 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setEngine(engine: Engine, manual: Boolean = true) {
-        // 切引擎 guard：正在切就先拦住，提示等一下，状态不改，免得和控制器对不上。
-        if (engineSwitching) {
-            showStatus("正在切换，请稍等")
-            return
-        }
+        // 已经是这个引擎：不用切，直接返回（免得控制器以“同引擎”拒绝，
+        // MainActivity 那边还弹“正在切换，请稍等”）。
+        if (engine == _engine.value) return
+        // 控制器正在切引擎：这次先不执行，状态不改，等这次切完再点。
+        // 只拦切的那一两秒（出画面/报错就放开），没有原来 15 秒定时锁，
+        // 切完立刻能再切。回退（manual=false）走到这里时控制器 guard
+        // 已经由 onEngineError / 首帧看门狗先放开了，不会被拦住。
+        if (isEngineSwitching?.invoke() == true) return
         // 手动切引擎：不管切到哪边，“从 mpv 回退过来”的标记都清掉——人自己选的，
         // 下次换台别再自动切回 mpv。手动切回 mpv 时连败也清零，再按 3 次逻辑重算。
         if (manual) {
             fellBackFromMpv = false
             if (engine == Engine.MPV) mpvFailStreak = 0
-        }
-        engineSwitching = true
-        engineSwitchJob?.cancel()
-        engineSwitchJob = viewModelScope.launch {
-            delay(15_000)
-            engineSwitching = false
         }
         viewModelScope.launch { store.setEngine(engine) }
         // 切到 mpv 就立标记；切回 Media3 就清掉。崩了没机会清，下次启动就知道回退。

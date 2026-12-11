@@ -133,6 +133,9 @@ class PlayerController(
      * 换台不拦但先记下来，等这次切好再加载最后选的那个台。切好 = 出画面（PLAYING）
      * 或彻底报错（ERROR），15 秒超时也放开，防止卡死一直拦着。 */
     private var engineSwitching = false
+    /** 供 ViewModel 查询：控制器是否正在切引擎。切完（出画面/报错）立刻放开，不等 15 秒；
+     * 15 秒 switchTimeoutJob 只是安全网。 */
+    val isSwitching: Boolean get() = engineSwitching
     private var pendingUrl: String? = null
     private var switchTimeoutJob: Job? = null
     /** view 世代：mpv 重置时 +1，界面靠 key(engine, viewEpoch) 重建 AndroidView 换新画面。 */
@@ -195,6 +198,7 @@ class PlayerController(
         // 引擎建不起来（mpv native 初始化失败）：触发启动失败回退，先给一个空 View
         // 顶住，别让 Compose 工厂抛错闪退；回退切到 Media3 后 key 变化会重建 AndroidView。
         if (!ensureEngine()) {
+            clearSwitchGuardForStartupFailure()
             onMpvStartupTimeout?.invoke()
             return cachedView ?: View(context)
         }
@@ -232,6 +236,15 @@ class PlayerController(
         currentUrl = null
         if (url != null) doPlay(url)
         return true
+    }
+
+    /** 启动失败：这次切引擎已经失败（不是“正在切”），先放开 guard，
+     *  不然回退切 Media3 会被 switchEngine 拦住，黑屏回不来。
+     *  注意不用 finishEngineSwitch（它会播 pendingUrl，坏引擎上播没意义）。 */
+    private fun clearSwitchGuardForStartupFailure() {
+        switchTimeoutJob?.cancel()
+        switchTimeoutJob = null
+        engineSwitching = false
     }
 
     /** 切引擎完成：清掉 guard；切的过程中用户换过台，就加载最后选的那个台。 */
@@ -281,6 +294,7 @@ class PlayerController(
         }
         // 引擎建不起来（mpv native 初始化失败）：走启动失败回退，不继续 load。
         if (!ensureEngine()) {
+            clearSwitchGuardForStartupFailure()
             onMpvStartupTimeout?.invoke()
             return
         }
@@ -306,6 +320,9 @@ class PlayerController(
             if (currentUrl == url && currentKind == EngineKind.MPV &&
                 _state.value == PlayerState.LOADING
             ) {
+                // 首帧超时 = 这次切引擎已经失败，先放开 guard 再回调回退，
+                // 不然 setEngine 切 Media3 会被 switchEngine 拦住。
+                clearSwitchGuardForStartupFailure()
                 onMpvStartupTimeout?.invoke()
             }
         }
