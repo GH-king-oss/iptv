@@ -726,9 +726,12 @@ private fun ChannelManagePanel(vm: IptvViewModel) {
     if (favChannels.isEmpty()) {
         Text(text = "还没有收藏的频道", color = IptvColors.Dim, fontSize = 18.sp)
     } else {
-        // 列表必须给高度约束（weight）：直接放在 Column 里不给高度，
+        // 列表必须给高度约束：直接放在 Column 里不给高度，
         // 有收藏时量测会抛 IllegalStateException 直接闪退。
-        LazyColumn(state = listState, modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // 这里不用 weight（1f）——本面板没有自己的 Column 包裹，
+        // weight 是 ColumnScope 的方法，在这里解析不到；用 fillMaxHeight
+        // 拿父 Column 剩下的有限高度，效果一样。
+        LazyColumn(state = listState, modifier = Modifier.fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(favChannels.size, key = { favChannels[it].id }) { index ->
                 val ch = favChannels[index]
                 Row(
