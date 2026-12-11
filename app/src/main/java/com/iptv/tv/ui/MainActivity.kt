@@ -127,9 +127,11 @@ class MainActivity : ComponentActivity() {
         // ViewModel 弹“mpv 启动失败，已切回 Media3”并切回 Media3。
         controller.onMpvStartupTimeout = { vm.onMpvStartupFailed() }
         // 画质后置回调：播放稳定、开始挂完整滤镜链前弹“画质提升中”；
+        // 挂链成功弹“画质升级成功”（把“提升中”换掉，3 秒消失）；
         // 挂链失败、已退回普通 mpv 时弹失败提示。字符串在 ViewModel 里定。
         controller.onFiltersReady = { vm.onFiltersReady() }
         controller.onFilterFailed = { vm.onFilterFailed() }
+        controller.onFiltersApplied = { vm.onFiltersApplied() }
         vm.onAspectChange = { aspect -> controller.setAspect(aspect) }
         controller.setAspect(vm.aspect.value)
 
@@ -426,6 +428,11 @@ class MainActivity : ComponentActivity() {
                 pictureComparing = false
                 return true
             }
+            // 设置里的弹窗（导入备份 / 添加地址）开着时，返回先关弹窗。
+            if (vm.settingsDialogOpen.value) {
+                vm.setSettingsDialogOpen(false)
+                return true
+            }
             // 设置右面板里按返回：先回左分类列，再按一次才回主菜单（一级一级走）。
             if (vm.screen.value == Screen.SETTINGS && vm.settingsPanelFocus.value) {
                 vm.settingsBackToCategories()
@@ -543,6 +550,16 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 return super.dispatchKeyEvent(event)
+            }
+            // 设置里的弹窗（导入备份 / 添加地址）开着时，方向键和 OK 不透传到
+            // 底下的行（只留返回关弹窗，见上面）；弹窗里的文字框电视遥控输不进，
+            // 手机上点按照常可用。
+            if (vm.settingsDialogOpen.value) {
+                when (event.keyCode) {
+                    KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
+                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
+                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> return true
+                }
             }
             when (vm.screen.value) {
                 Screen.MENU -> {

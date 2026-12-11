@@ -843,6 +843,13 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         showStatus("画质增强加载失败，已改正常模式播放")
     }
 
+    /** 画质后置：完整滤镜链已挂上。控制器回调到这里，弹“画质升级成功”，
+     * 把“画质提升中”换掉，3 秒自动消失（showStatus 重计时 + 界面 1 秒时钟兜底）。 */
+    fun onFiltersApplied() {
+        if (_engine.value != Engine.MPV) return
+        showStatus("画质升级成功")
+    }
+
     fun toggleFavorite(channel: Channel) {
         viewModelScope.launch {
             // 先记下改之前的状态：_favorites 跟着 DataStore 走，改完马上就变成新状态，
@@ -1055,6 +1062,14 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     /** 设置右面板是否拿到焦点：false = 左分类列，true = 右面板。 */
     private val _settingsPanelFocus = MutableStateFlow(false)
     val settingsPanelFocus: StateFlow<Boolean> = _settingsPanelFocus.asStateFlow()
+    /** 设置里的弹窗（导入备份 / 添加地址）是否打开：放 ViewModel 里，
+     *  Activity 才能在 dispatch 里拦住透传到底下行的方向键/OK。 */
+    private val _settingsDialogOpen = MutableStateFlow(false)
+    val settingsDialogOpen: StateFlow<Boolean> = _settingsDialogOpen.asStateFlow()
+
+    fun setSettingsDialogOpen(open: Boolean) {
+        _settingsDialogOpen.value = open
+    }
 
     fun setSettingsRows(rows: List<PanelRowAction>) {
         _settingsRows.value = rows
@@ -1071,7 +1086,17 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     fun settingsMoveRow(delta: Int) {
         val rows = _settingsRows.value
         if (rows.isEmpty()) return
-        _settingsRowIndex.value = (_settingsRowIndex.value + delta).coerceIn(0, rows.size - 1)
+        val next = _settingsRowIndex.value + delta
+        if (next < 0 || next >= rows.size) {
+            // 到头了：回左分类列，别卡在右面板里（1 行面板按上下永远到头，
+            // 原来会 clamp 住不动，高亮看起来像冻住了）。
+            // 只在右面板有焦点时才回（源管理/EPG 设置页没有左栏，panelFocus 是 false）。
+            if (_settingsPanelFocus.value) {
+                settingsBackToCategories()
+            }
+            return
+        }
+        _settingsRowIndex.value = next
     }
 
     fun settingsActivateRow() {
@@ -1454,7 +1479,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         epgRepo.clearDiskCache()
         _epg.value = emptyMap()
         viewModelScope.launch { store.setEpgLastUpdate(0L) }
-        showStatus("节目单缓存已清除")
+        showStatus("缓存已清除")
     }
 
     // ---------- 预约 / 回看 ----------

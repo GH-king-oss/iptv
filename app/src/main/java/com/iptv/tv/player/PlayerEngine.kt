@@ -75,6 +75,8 @@ interface PlayerEngine {
     fun setOnFiltersReady(cb: (() -> Unit)?) {}
     /** 画质后置回调（2026-12-12）：挂滤镜链失败、已退回普通 mpv 时用，Media3 默认空实现。 */
     fun setOnFilterFailed(cb: (() -> Unit)?) {}
+    /** 画质后置回调（2026-12-12）：完整滤镜链已挂上时用，Media3 默认空实现。 */
+    fun setOnFiltersApplied(cb: (() -> Unit)?) {}
 }
 
 /**
@@ -108,6 +110,9 @@ class PlayerController(
     /** 画质后置回调：挂滤镜链失败、已退回普通 mpv 时调，MainActivity 接到
      *  ViewModel 的 onFilterFailed（弹“画质增强加载失败，已改正常模式播放”）。 */
     var onFilterFailed: (() -> Unit)? = null
+    /** 画质后置回调：完整滤镜链已挂上时调，MainActivity 接到 ViewModel 的
+     *  onFiltersApplied（弹“画质升级成功”，把“画质提升中”换掉）。 */
+    var onFiltersApplied: (() -> Unit)? = null
     /** 首帧看门狗（2026-12-12）：mpv 开始加载后 FIRST_FRAME_TIMEOUT_MS 内
      *  还没出画面（没进 PLAYING）就当启动失败，回调 onMpvStartupTimeout。
      *  只对 mpv 起作用，Media3 不走这条（Media3 的失败走原有 ERROR 路径）。 */
@@ -178,6 +183,7 @@ class PlayerController(
                     it.setOnMpvStartupTimeout { onMpvStartupTimeout?.invoke() }
                     it.setOnFiltersReady { onFiltersReady?.invoke() }
                     it.setOnFilterFailed { onFilterFailed?.invoke() }
+                    it.setOnFiltersApplied { onFiltersApplied?.invoke() }
                 }
             }.getOrElse {
                 onEngineError("播放器创建失败：${it::class.java.simpleName}: ${it.message}")

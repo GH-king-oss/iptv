@@ -309,7 +309,17 @@ class AppStore(private val context: Context) {
     suspend fun exportBackup(): String {
         val prefs = context.dataStore.data.first()
         val o = JSONObject()
-        prefs.asMap().forEach { (k, v) -> o.put(k.name, v.toString()) }
+        prefs.asMap().forEach { (k, v) ->
+            // 收藏是 Set<String>：写成真正的 JSON 数组，别用 toString() 的
+            // "[id1, id2]" 形式，那个导入时解析不了。
+            if (k.name == "favorites" && v is Set<*>) {
+                val arr = JSONArray()
+                v.forEach { arr.put(it.toString()) }
+                o.put(k.name, arr)
+            } else {
+                o.put(k.name, v.toString())
+            }
+        }
         return o.toString(2)
     }
 
@@ -334,6 +344,34 @@ class AppStore(private val context: Context) {
                     "epg_api_sources_json" -> prefs[EPG_API_SOURCES] = v
                     "epg_id_map_json" -> prefs[EPG_ID_MAP] = v
                     "reservations_json" -> prefs[RESERVATIONS] = v
+                    // 之前漏的：收藏、显示开关、遮罩、滑动条、台标来源、上次更新、
+                    // 去色带参数、迁移标记——不补的话导入后这些悄悄变回默认值。
+                    "favorites" -> {
+                        val set = runCatching {
+                            val arr = JSONArray(v)
+                            List(arr.length()) { arr.getString(it) }.toSet()
+                        }.getOrElse {
+                            // 旧备份格式：Kotlin Set.toString() "[id1, id2]"。
+                            v.trim().removePrefix("[").removeSuffix("]").split(",")
+                                .map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+                        }
+                        prefs[FAVORITES] = set
+                    }
+                    "active_playlist_id" -> prefs[ACTIVE_PLAYLIST_ID] = v
+                    "active_epg_id" -> prefs[ACTIVE_EPG_ID] = v
+                    "show_channel_numbers" -> prefs[SHOW_CHANNEL_NUMBERS] = v.toBoolean()
+                    "show_logo" -> prefs[SHOW_LOGO] = v.toBoolean()
+                    "mask_strength" -> prefs[MASK_STRENGTH] = v.toIntOrNull() ?: 70
+                    "focus_highlight_alpha" -> prefs[FOCUS_HIGHLIGHT_ALPHA] = v.toIntOrNull() ?: 8
+                    "unfocused_highlight_scale" -> prefs[UNFOCUSED_HIGHLIGHT_SCALE] = v.toIntOrNull() ?: 10
+                    "ui_scale_percent" -> prefs[UI_SCALE_PERCENT] = v.toIntOrNull() ?: 75
+                    "logo_source" -> prefs[LOGO_SOURCE] = v
+                    "epg_last_update" -> prefs[EPG_LAST_UPDATE] = v.toLongOrNull() ?: 0L
+                    "pic_deband_params" -> prefs[PIC_DEBAND_PARAMS] = v
+                    "pic_sharpness_migrated" -> prefs[PIC_SHARPNESS_MIGRATED] = v.toBoolean()
+                    "pic_ai_default_migrated" -> prefs[PIC_AI_DEFAULT_MIGRATED] = v.toBoolean()
+                    "audio_concert_hall_migrated" -> prefs[AUDIO_CONCERT_HALL_MIGRATED] = v.toBoolean()
+                    "audio_vocal_migrated" -> prefs[AUDIO_VOCAL_MIGRATED] = v.toBoolean()
                     "pic_ai_upscale" -> prefs[PIC_AI_UPSCALE] = v.toBoolean()
                     "pic_upscale_level" -> prefs[PIC_UPSCALE_LEVEL] = v
                     "pic_deband" -> prefs[PIC_DEBAND] = v

@@ -356,7 +356,10 @@ fun SettingsScreen(vm: IptvViewModel) {
                         "播放设置" -> PlaybackSettingsPanel(vm)
                         "台标管理" -> ChannelManagePanel(vm)
                         "清除缓存" -> {
-                            val size = remember { cacheSize(context.cacheDir) }
+                            // “当前占用”算缓存目录 + 节目单文件（all.xml.gz + cache.json），
+                            // 清完要重算，不然界面上的数字一直不变。
+                            val epgDir = File(context.filesDir, "epg")
+                            var size by remember { mutableStateOf(cacheSize(context.cacheDir) + cacheSize(epgDir)) }
                             Text(text = "清除缓存", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.height(16.dp))
                             Text(text = "当前占用 ${formatSize(size)}", color = IptvColors.Muted, fontSize = 18.sp)
@@ -366,45 +369,61 @@ fun SettingsScreen(vm: IptvViewModel) {
                             SideEffect {
                                 vm.setSettingsRows(
                                     listOf(
-                                        IptvViewModel.PanelRowAction(onActivate = {
-                                            context.cacheDir?.deleteRecursively()
-                                            vm.clearEpgCache()
-                                        })
+                                        IptvViewModel.PanelRowAction(
+                                            onActivate = {
+                                                context.cacheDir?.deleteRecursively()
+                                                vm.clearEpgCache()
+                                                size = cacheSize(context.cacheDir) + cacheSize(epgDir)
+                                            },
+                                            // 一键清理是操作行：左右不重复触发，只有 OK 才执行。
+                                            onCycle = {},
+                                        )
                                     )
                                 )
                             }
                             RowButton("一键清理", highlighted = panelFocused && rowIndex == 0) {
                                 context.cacheDir?.deleteRecursively()
                                 vm.clearEpgCache()
+                                size = cacheSize(context.cacheDir) + cacheSize(epgDir)
                             }
                         }
                         "关于本机" -> {
                             Text(text = "关于本机", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.height(16.dp))
                             AboutLine("App 版本", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
-                            AboutLine("播放器", "Media3 1.11.1（默认）/ mpv 0.1.12")
+                            AboutLine("播放器", "mpv 0.1.12（默认）/ Media3 1.11.1")
                             AboutLine("设备", "${Build.MANUFACTURER} ${Build.MODEL}")
                             AboutLine("系统", "Android ${Build.VERSION.RELEASE}（API ${Build.VERSION.SDK_INT}）")
                             Spacer(Modifier.height(20.dp))
                             Text(text = "设置备份", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.height(8.dp))
                             val scope = androidx.compose.runtime.rememberCoroutineScope()
-                            var showImport by remember { mutableStateOf(false) }
+                            // 导入弹窗开关放 ViewModel（settingsDialogOpen），Activity 才能在
+                            // dispatch 里拦住透传到底下行的方向键/OK。
+                            val showImport by vm.settingsDialogOpen.collectAsState()
                             val rowIndex by vm.settingsRowIndex.collectAsState()
                             SideEffect {
                                 vm.setSettingsRows(
                                     listOf(
-                                        IptvViewModel.PanelRowAction(onActivate = {
-                                            scope.launch {
-                                                val json = vm.exportBackup()
-                                                val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                                                    type = "text/plain"
-                                                    putExtra(android.content.Intent.EXTRA_TEXT, json)
+                                        IptvViewModel.PanelRowAction(
+                                            onActivate = {
+                                                scope.launch {
+                                                    val json = vm.exportBackup()
+                                                    val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                                        type = "text/plain"
+                                                        putExtra(android.content.Intent.EXTRA_TEXT, json)
+                                                    }
+                                                    context.startActivity(android.content.Intent.createChooser(send, "导出设置备份"))
                                                 }
-                                                context.startActivity(android.content.Intent.createChooser(send, "导出设置备份"))
-                                            }
-                                        }),
-                                        IptvViewModel.PanelRowAction(onActivate = { showImport = true }),
+                                            },
+                                            // 导出是操作行：左右不重复触发，只有 OK 才执行。
+                                            onCycle = {},
+                                        ),
+                                        IptvViewModel.PanelRowAction(
+                                            onActivate = { vm.setSettingsDialogOpen(true) },
+                                            // 导入是操作行：左右不重复打开弹窗，只有 OK 才执行。
+                                            onCycle = {},
+                                        ),
                                         IptvViewModel.PanelRowAction(
                                             // 退出 App 是危险操作：左右不触发，只有 OK 才执行。
                                             onActivate = { (context as? Activity)?.finish() },
@@ -424,17 +443,19 @@ fun SettingsScreen(vm: IptvViewModel) {
                                         context.startActivity(android.content.Intent.createChooser(send, "导出设置备份"))
                                     }
                                 }
-                                RowButton("导入设置备份", highlighted = panelFocused && rowIndex == 1) { showImport = true }
+                                RowButton("导入设置备份", highlighted = panelFocused && rowIndex == 1) { vm.setSettingsDialogOpen(true) }
                             }
                             if (showImport) {
                                 ImportBackupDialog(
                                     onImport = { json ->
                                         scope.launch {
-                                            runCatching { vm.importBackup(json) }
-                                            showImport = false
+                                            // 导入失败不要静默关弹窗：弹一句错误提示，弹窗留着让用户改了再试。
+                                            val ok = runCatching { vm.importBackup(json) }.isSuccess
+                                            if (ok) vm.setSettingsDialogOpen(false)
+                                            else vm.showStatus("导入失败，备份格式不正确")
                                         }
                                     },
-                                    onCancel = { showImport = false },
+                                    onCancel = { vm.setSettingsDialogOpen(false) },
                                 )
                             }
                             Spacer(Modifier.height(20.dp))
@@ -595,13 +616,13 @@ private fun PlaybackSettingsPanel(vm: IptvViewModel) {
             }
             item {
                 SliderRow(
-                    "聚焦高亮", "主菜单选中的那行，电视上看着浅就往上加",
+                    "聚焦高亮", "主菜单选中的那行，电视上看着浅就往上加，默认 8%",
                     "当前 $focusHighlightAlpha%", focusHighlightAlpha / 30f, hl(7),
                 ) { setFocusHighlightByFraction(it) }
             }
             item {
                 SliderRow(
-                    "非聚焦高亮", "主菜单没选中的行：当前分组、正在播的台",
+                    "非聚焦高亮", "主菜单没选中的行：当前分组、正在播的台，默认 1.0×",
                     "当前 ${multText(unfocusedHighlightScale)}", (unfocusedHighlightScale - 5) / 25f, hl(8),
                 ) { setUnfocusedHighlightByFraction(it) }
             }
@@ -617,7 +638,7 @@ private fun PlaybackSettingsPanel(vm: IptvViewModel) {
                 }
             }
             item {
-                CycleRow("播放器", "Media3 默认，可切 mpv，都是最新版内核", if (engine == Engine.MEDIA3) "Media3" else "mpv", hl(11)) {
+                CycleRow("播放器", "默认 mpv，可切 Media3，都是最新版内核", if (engine == Engine.MEDIA3) "Media3" else "mpv", hl(11)) {
                     toggleEngine()
                 }
             }
@@ -639,6 +660,14 @@ private fun ChannelManagePanel(vm: IptvViewModel) {
     fun cycleLogoSource(delta: Int) {
         vm.setLogoSource(if (logoSource == "source") "folder" else "source")
     }
+    // 收藏列表跟随焦点滚动（和播放设置面板一样），行多了高亮不会滚出可视区。
+    // 行下标：0 台标来源、1 清除台标缓存、2 起是收藏频道。
+    val listState = rememberLazyListState()
+    LaunchedEffect(rowIndex) {
+        if (rowIndex >= 2 && favChannels.isNotEmpty()) {
+            listState.scrollToItem((rowIndex - 2).coerceIn(0, favChannels.size - 1))
+        }
+    }
     SideEffect {
         val rows = mutableListOf<IptvViewModel.PanelRowAction>()
         rows.add(
@@ -647,9 +676,21 @@ private fun ChannelManagePanel(vm: IptvViewModel) {
                 onCycle = { cycleLogoSource(it) },
             )
         )
-        rows.add(IptvViewModel.PanelRowAction(onActivate = { vm.clearLogoCache() }))
+        rows.add(
+            IptvViewModel.PanelRowAction(
+                onActivate = { vm.clearLogoCache() },
+                // 清缓存是操作行：左右不重复触发，只有 OK 才执行。
+                onCycle = {},
+            )
+        )
         favChannels.forEach { ch ->
-            rows.add(IptvViewModel.PanelRowAction(onActivate = { vm.toggleFavorite(ch) }))
+            rows.add(
+                IptvViewModel.PanelRowAction(
+                    onActivate = { vm.toggleFavorite(ch) },
+                    // 取消收藏是破坏性操作：左右不触发，只有 OK 才执行。
+                    onCycle = {},
+                )
+            )
         }
         vm.setSettingsRows(rows)
     }
@@ -685,7 +726,9 @@ private fun ChannelManagePanel(vm: IptvViewModel) {
     if (favChannels.isEmpty()) {
         Text(text = "还没有收藏的频道", color = IptvColors.Dim, fontSize = 18.sp)
     } else {
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // 列表必须给高度约束（weight）：直接放在 Column 里不给高度，
+        // 有收藏时量测会抛 IllegalStateException 直接闪退。
+        LazyColumn(state = listState, modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(favChannels.size, key = { favChannels[it].id }) { index ->
                 val ch = favChannels[index]
                 Row(
@@ -706,12 +749,15 @@ fun SourcesScreen(vm: IptvViewModel) {
     var tab by remember { mutableStateOf(0) } // 0 直播源，1 EPG 源
     val playlistSources by vm.playlistSources.collectAsState()
     val epgSources by vm.epgSources.collectAsState()
-    var showAdd by remember { mutableStateOf(false) }
+    // 添加地址弹窗开关放 ViewModel（settingsDialogOpen），Activity 才能在
+    // dispatch 里拦住透传到底下行的方向键/OK。
+    val showAdd by vm.settingsDialogOpen.collectAsState()
     val nowMillis by vm.nowMillis.collectAsState()
     // 直播源本地文件选择器：点开系统文件，一步一步挑 TXT/M3U，选好拷到 App 自己目录当源。
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var pickMsg by remember { mutableStateOf<String?>(null) }
+    var isRefreshingEpg by remember { mutableStateOf(false) }
     val playlistPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
@@ -750,15 +796,32 @@ fun SourcesScreen(vm: IptvViewModel) {
             vm.saveEpgSources(reordered)
         }
     }
+    // “更新全部”：直播源页重载直播源；EPG 源页刷新节目单（原来两页都只调
+    // loadPlaylist，EPG 页点了节目单一点没动）。刷新结果走 pickMsg 显示，
+    // 不走 showStatus（成功文案含“节目单已更新”，状态条会静默清掉不显示）。
+    fun updateAll() {
+        if (tab == 0) {
+            vm.loadPlaylist()
+            return
+        }
+        if (isRefreshingEpg) return
+        isRefreshingEpg = true
+        pickMsg = "正在更新节目单…"
+        vm.refreshXmltv { msg ->
+            pickMsg = msg
+            isRefreshingEpg = false
+        }
+    }
     SideEffect {
         val rows = mutableListOf<IptvViewModel.PanelRowAction>()
-        rows.add(IptvViewModel.PanelRowAction(onActivate = { tab = 0 }))
-        rows.add(IptvViewModel.PanelRowAction(onActivate = { tab = 1 }))
+        // 上排按钮都是操作行：左右不重复触发，只有 OK 才执行。
+        rows.add(IptvViewModel.PanelRowAction(onActivate = { tab = 0 }, onCycle = {}))
+        rows.add(IptvViewModel.PanelRowAction(onActivate = { tab = 1 }, onCycle = {}))
         if (tab == 0) {
-            rows.add(IptvViewModel.PanelRowAction(onActivate = { playlistPicker.launch(arrayOf("*/*")) }))
+            rows.add(IptvViewModel.PanelRowAction(onActivate = { playlistPicker.launch(arrayOf("*/*")) }, onCycle = {}))
         }
-        rows.add(IptvViewModel.PanelRowAction(onActivate = { showAdd = true }))
-        rows.add(IptvViewModel.PanelRowAction(onActivate = { vm.loadPlaylist() }))
+        rows.add(IptvViewModel.PanelRowAction(onActivate = { vm.setSettingsDialogOpen(true) }, onCycle = {}))
+        rows.add(IptvViewModel.PanelRowAction(onActivate = { updateAll() }, onCycle = {}))
         list.forEach { src ->
             rows.add(
                 IptvViewModel.PanelRowAction(
@@ -800,8 +863,8 @@ fun SourcesScreen(vm: IptvViewModel) {
                 RowButton(if (tab == 1) "● EPG 源" else "EPG 源", highlighted = hl(1)) { tab = 1 }
                 Spacer(Modifier.weight(1f))
                 if (tab == 0) RowButton("选择本地文件", highlighted = hl(2)) { playlistPicker.launch(arrayOf("*/*")) }
-                RowButton("＋  添加地址", highlighted = hl(if (tab == 0) 3 else 2)) { showAdd = true }
-                RowButton("更新全部", highlighted = hl(if (tab == 0) 4 else 3)) { vm.loadPlaylist() }
+                RowButton("＋  添加地址", highlighted = hl(if (tab == 0) 3 else 2)) { vm.setSettingsDialogOpen(true) }
+                RowButton("更新全部", highlighted = hl(if (tab == 0) 4 else 3)) { updateAll() }
             }
             pickMsg?.let {
                 Text(
@@ -843,8 +906,11 @@ fun SourcesScreen(vm: IptvViewModel) {
                             highlighted = hl(topCount + index),
                             onActivate = { activateSource(src) },
                             onDelete = {
-                                if (tab == 0) vm.savePlaylistSources(list.filter { it.id != src.id })
-                                else vm.saveEpgSources(list.filter { it.id != src.id })
+                                if (tab == 0) {
+                                    vm.savePlaylistSources(list.filter { it.id != src.id })
+                                    // 删掉正在用的源也要立刻重载，不然列表还停在已删的源上。
+                                    vm.loadPlaylist()
+                                } else vm.saveEpgSources(list.filter { it.id != src.id })
                             },
                         )
                     }
@@ -872,9 +938,9 @@ fun SourcesScreen(vm: IptvViewModel) {
                     } else {
                         vm.saveEpgSources(listOf(entry) + epgSources)
                     }
-                    showAdd = false
+                    vm.setSettingsDialogOpen(false)
                 },
-                onCancel = { showAdd = false },
+                onCancel = { vm.setSettingsDialogOpen(false) },
             )
         }
     }
@@ -1023,15 +1089,30 @@ fun EpgSettingsScreen(vm: IptvViewModel) {
                 onCycle = { cycleRetention(it) },
             )
         )
-        rows.add(IptvViewModel.PanelRowAction(onActivate = { manualRefresh() }))
-        rows.add(IptvViewModel.PanelRowAction(onActivate = { vm.clearEpgCache() }))
+        rows.add(
+            IptvViewModel.PanelRowAction(
+                onActivate = { manualRefresh() },
+                // 手动更新是操作行：左右不重复触发，只有 OK 才执行。
+                onCycle = {},
+            )
+        )
+        rows.add(
+            IptvViewModel.PanelRowAction(
+                onActivate = { vm.clearEpgCache() },
+                // 清除节目单是操作行：左右不重复触发，只有 OK 才执行。
+                onCycle = {},
+            )
+        )
         vm.setSettingsRows(rows)
     }
     val listState = rememberLazyListState()
     LaunchedEffect(rowIndex) {
-        // 源列表在上面，行下标超过源数就滚到对应位置。
+        // 源列表在上面，行下标超过源数就滚到对应位置；底下开关/按钮是最后
+        // 一项（下标 = 源数 + 1），行下标到那儿也要滚过去，不然高亮在屏外。
         if (rowIndex < epgSources.size && epgSources.isNotEmpty()) {
             listState.scrollToItem(rowIndex.coerceIn(0, epgSources.size - 1))
+        } else if (rowIndex >= epgSources.size) {
+            listState.scrollToItem((epgSources.size + 1).coerceAtLeast(0))
         }
     }
 
