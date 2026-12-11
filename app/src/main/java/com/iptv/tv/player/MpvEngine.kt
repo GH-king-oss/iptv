@@ -530,7 +530,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
      * 画质后置稳定看门狗（2026-12-12）：首帧出后等播放稳定，再一次性挂完整滤镜链。
      * 稳定判定（只用能稳定读到的信号）：
      *  1. 首帧已出：video-params/w > 0；
-     *  2. 首帧后连续 3 秒（STABILITY_WINDOW_MS）；
+     *  2. 首帧后连续 5 秒（STABILITY_WINDOW_MS）；
      *  3. 音频在走：窗口前后 time-pos 增大了；
      *  4. 丢帧少：vo-drop-frame-count 在窗口内增长不超过 10 帧；读不到这个属性
      *     时跳过这一项（老设备 / vo=gpu 下可能没有），不因为读不到就不挂滤镜。
@@ -860,8 +860,8 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         private const val SHADER_VERSION = "8"
         /** 稳定看门狗：等首帧最长 8 秒（和控制器首帧看门狗同步）。 */
         private const val FIRST_FRAME_WAIT_MS = 8_000L
-        /** 稳定看门狗：首帧后连续出帧的稳定窗口，3 秒。 */
-        private const val STABILITY_WINDOW_MS = 3_000L
+        /** 稳定看门狗：首帧后连续出帧的稳定窗口，5 秒。 */
+        private const val STABILITY_WINDOW_MS = 5_000L
         /** 稳定看门狗：稳定窗口内允许的丢帧数上限（vo-drop-frame-count 增长）。 */
         private const val MAX_DROPS_IN_WINDOW = 10L
         private val KNOWN_SUFFIXES = listOf(
