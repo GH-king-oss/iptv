@@ -94,7 +94,7 @@ fun PicturePanel(
     }
     val closest = PictureSettings.closestSharpnessOption(settings.sharpness)
     val sharpOptions = PictureSettings.SHARPNESS_OPTIONS.map { opt ->
-        val display = if (opt == closest && settings.sharpness != opt) settings.sharpness else opt
+        val display = if (opt == "0") "关" else if (opt == closest && settings.sharpness != opt) settings.sharpness else opt
         opt to display
     }
     fun cycleOption(options: List<Pair<String, String>>, current: String, delta: Int, onSelect: (String) -> Unit) {

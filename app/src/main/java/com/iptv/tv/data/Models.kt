@@ -73,7 +73,7 @@ data class PictureSettings(
     val deband: String = "OFF",
     /** 去色带实际生效的 4 个参数，格式 "it/th/range/grain"（2026-12-08 #222：超分组各自带一套，手动点弱/中/强用 DEBAND_PARAMS；面板按 threshold 匹配显示）。 */
     val debandParams: String = "4/48/16/16",
-    val sharpness: String = "0.5",
+    val sharpness: String = "0",
     val denoise: String = "MEDIUM",
     val sigmoid: Boolean = false,
     val anime4k: String = "OFF",
@@ -109,7 +109,7 @@ data class PictureSettings(
             "EXTREME" to (listOf(4, 58, 16, 12) to "0.75"), // 怀旧
         )
         /** 锐度选项：面板显示的就是 mpv 真实 unsharp 数值，不再暗地换算（2026-12-08 #222）。 */
-        val SHARPNESS_OPTIONS: List<String> = listOf("0.5", "0.8", "1.2", "1.5")
+        val SHARPNESS_OPTIONS: List<String> = listOf("0", "0.5", "0.8", "1.2", "1.5")
 
         /** 把 "it/th/range/grain" 解析成 4 个数，解析失败返回 null。 */
         fun parseDebandParams(s: String): List<Int>? {

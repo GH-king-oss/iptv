@@ -504,12 +504,17 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         }
         // 锐度：内置 unsharp 滤镜。按住对比（原片）时不加，才是真原片。
         // 2026-12-08 #222：面板直接存 mpv 真实值，不再暗地换算；存的是多少就用多少。
+        // 2026-12-12：锐度 0（关）不挂 unsharp，省 GPU。
         runCatching {
             if (compareOriginal) {
                 mpv.setPropertyString("vf", "")
             } else {
-                val amount = s.sharpness.toFloatOrNull()?.toString() ?: "0.8"
-                mpv.setPropertyString("vf", "unsharp=5:5:$amount:5:5:0")
+                val amount = s.sharpness.toFloatOrNull()
+                if (amount == null || amount == 0f) {
+                    mpv.setPropertyString("vf", "")
+                } else {
+                    mpv.setPropertyString("vf", "unsharp=5:5:$amount:5:5:0")
+                }
             }
         }
 
