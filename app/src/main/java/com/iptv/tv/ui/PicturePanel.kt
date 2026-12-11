@@ -21,9 +21,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -237,7 +239,17 @@ fun PicturePanel(
             // 标签栏：连在一起的分段控制器，左右切标签。焦点在标签栏（行下标 -1）时高亮。
             SegmentedTabs(tab, highlighted = rowIndex == -1) { vm.setPictureTab(it) }
             Spacer(Modifier.height(8.dp))
-            LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+            // 跟随焦点滚动（设置页 e95622d 同款）：遥控上下换行时列表滚到指到的行。
+            // 行号 -1 是标签栏焦点，不滚；按当前 tab 的行数夹一下，防切标签瞬间越界。
+            // tab0 超分 6 行，tab1 色彩运动 4 行。
+            val listState = rememberLazyListState()
+            LaunchedEffect(rowIndex, tab) {
+                if (rowIndex >= 0) {
+                    val rowCount = if (tab == 0) 6 else 4
+                    listState.scrollToItem(rowIndex.coerceIn(0, rowCount - 1))
+                }
+            }
+            LazyColumn(Modifier.fillMaxWidth().weight(1f), state = listState) {
                 if (tab == 0) {
                     item {
                         SwitchRow(

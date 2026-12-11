@@ -83,31 +83,35 @@ fun HomeScreen(vm: IptvViewModel) {
     val channelListState = rememberLazyListState()
     val categoryListState = rememberLazyListState()
     LaunchedEffect(selectedGroup, current?.id) {
-        val idx = channels.indexOfFirst { it.id == current?.id }.coerceAtLeast(0)
+        if (channels.isEmpty()) return@LaunchedEffect
+        val idx = channels.indexOfFirst { it.id == current?.id }.coerceAtLeast(0).coerceIn(0, channels.size - 1)
         channelListState.scrollToItem(idx)
     }
     // 指到的行滚进视野（上下选台/选分组时跟随）。
     LaunchedEffect(menuChannelIndex) {
-        channelListState.scrollToItem(menuChannelIndex)
+        if (channels.isEmpty()) return@LaunchedEffect
+        channelListState.scrollToItem(menuChannelIndex.coerceIn(0, channels.size - 1))
     }
     // 分组列：只在选中的分组看不见时才滚，而且只滚到刚好露出来。
     // 之前 scrollToItem 是把选中的行直接顶到最上面，选央视频道就把上面的
     // 我的收藏、湖南频道、卫视全顶出去了。频道大窗口那列顶到最上面是实用的，
     // 分组这列不用顶，平时上面的分组还留着。
     LaunchedEffect(menuCategoryIndex) {
+        if (groups.isEmpty()) return@LaunchedEffect
+        val safeIndex = menuCategoryIndex.coerceIn(0, groups.size - 1)
         val visible = categoryListState.layoutInfo.visibleItemsInfo
         if (visible.isEmpty()) {
-            categoryListState.scrollToItem(menuCategoryIndex)
+            categoryListState.scrollToItem(safeIndex)
             return@LaunchedEffect
         }
         val first = visible.first().index
         val last = visible.last().index
-        if (menuCategoryIndex < first) {
+        if (safeIndex < first) {
             // 选中的分组在上面看不见了，滚到它刚好露出来（顶到最上面）。
-            categoryListState.scrollToItem(menuCategoryIndex)
-        } else if (menuCategoryIndex > last) {
+            categoryListState.scrollToItem(safeIndex)
+        } else if (safeIndex > last) {
             // 选中的分组在下面看不见了，只滚到它刚好露出来（放到最下面），上面的分组还留着。
-            categoryListState.scrollToItem((menuCategoryIndex - visible.size + 1).coerceAtLeast(0))
+            categoryListState.scrollToItem((safeIndex - visible.size + 1).coerceAtLeast(0))
         }
         // 在视野里就不动，上面的分组留着。
     }

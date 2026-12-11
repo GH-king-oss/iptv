@@ -16,8 +16,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -159,7 +161,11 @@ fun AudioPanel(
                 }
             }
             Spacer(Modifier.height(14.dp))
-            LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+            // 跟随焦点滚动（设置页 e95622d 同款）：遥控上下换行时列表滚到指到的行，
+            // 不然下面几行永远看不见、翻不动。音频行号恒 >=0，不用额外判。
+            val listState = rememberLazyListState()
+            LaunchedEffect(rowIndex) { listState.scrollToItem(rowIndex) }
+            LazyColumn(Modifier.fillMaxWidth().weight(1f), state = listState) {
                 item {
                     // 环绕：标签 + 注释同一行（注释跟在标签后面，不另起一行），
                     // 下面四个小开关：关 / 临境 / 磅礴 / 穹顶。

@@ -70,12 +70,12 @@ enum class AspectMode(val label: String) {
 data class PictureSettings(
     val aiUpscale: Boolean = false,
     val upscaleLevel: String = "LIGHT",
-    val deband: String = "MEDIUM",
+    val deband: String = "OFF",
     /** 去色带实际生效的 4 个参数，格式 "it/th/range/grain"（2026-12-08 #222：超分组各自带一套，手动点弱/中/强用 DEBAND_PARAMS；面板按 threshold 匹配显示）。 */
     val debandParams: String = "4/48/16/16",
-    val sharpness: String = "0.8",
+    val sharpness: String = "0.5",
     val denoise: String = "MEDIUM",
-    val sigmoid: Boolean = true,
+    val sigmoid: Boolean = false,
     val anime4k: String = "OFF",
     val colorPreset: String = "ORIGINAL",
     val memc: Boolean = false,
