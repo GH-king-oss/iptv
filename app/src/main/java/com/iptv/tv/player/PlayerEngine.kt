@@ -210,16 +210,22 @@ class PlayerController(
     fun switchEngine(kind: EngineKind): Boolean {
         if (engineSwitching) return false
         if (kind == currentKind && engine != null) return false
-        val url = currentUrl
-        engineSwitching = true
+        // 失败切换时排队的台也别丢：currentUrl 为空（启动/失败回退）时拿 pendingUrl 顶上。
+        val url = currentUrl ?: pendingUrl
         pendingUrl = null
         // 切引擎：旧引擎的首帧看门狗作废，新引擎的 doPlay 会重起一个（只对 mpv）。
         cancelFirstFrameWatchdog()
-        // 15 秒还没出画面也没报错：当这次切换卡住了，放开 guard，别一直拦着。
-        switchTimeoutJob?.cancel()
-        switchTimeoutJob = scope.launch {
-            delay(15_000)
-            if (engineSwitching) finishEngineSwitch()
+        // 只有真正要播（url != null）且目标是 mpv 才上 guard + 起 15 秒超时。
+        // 启动时没频道可播（url == null）只切引擎、不上锁，后面频道加载好直接播，
+        // 不用等 15 秒黑屏。切到 Media3 也不上锁——Media3 播得快，不用锁。
+        if (url != null && kind == EngineKind.MPV) {
+            engineSwitching = true
+            // 15 秒还没出画面也没报错：当这次切换卡住了，放开 guard，别一直拦着。
+            switchTimeoutJob?.cancel()
+            switchTimeoutJob = scope.launch {
+                delay(15_000)
+                if (engineSwitching) finishEngineSwitch()
+            }
         }
         // 切离 mpv：直接丢掉 mpv 实例，不 pause 它。
         // 再进 App 时新建的 mpv 实例可能底子就是坏的（花屏），pause 是调 native 的，
