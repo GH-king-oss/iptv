@@ -151,7 +151,10 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     private val _dueReservation = MutableStateFlow<Reservation?>(null)
     val dueReservation: StateFlow<Reservation?> = _dueReservation.asStateFlow()
 
-    private val _engine = MutableStateFlow(Engine.MEDIA3)
+    // 默认引擎 mpv（2026-12-12）：DataStore 没存过值时 AppStore 默认给 MPV，
+    // 这里初始值也跟 MPV 对齐，界面启动即按 mpv 排布。已存过的偏好由
+    // store.engine 的 collect 回填，_engine 会被覆盖，不会丢用户选择。
+    private val _engine = MutableStateFlow(Engine.MPV)
     val engine: StateFlow<Engine> = _engine.asStateFlow()
 
     private val _aspect = MutableStateFlow(AspectMode.ORIGINAL)
@@ -818,6 +821,34 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         }
         setEngine(target, manual = false)
         return true
+    }
+
+    /**
+     * mpv 启动失败（默认 mpv 兜底，2026-12-12）：首帧看门狗 8 秒没出画面，
+     * 或 mpv 创建/加载直接抛错，由控制器回调到这里。
+     * 先弹提示让用户知道在回退，再走 tryFallbackEngineOnError 切回 Media3。
+     * 提示先出，Media3 接管要一点时间，提示顶住这段空档，不让用户干看黑屏。
+     * 注意：这里不重置 errorEngineSwitchDone——首帧超时本身就是一次出错，
+     * tryFallbackEngineOnError 里会置位，本轮不再重复换引擎。
+     */
+    fun onMpvStartupFailed() {
+        if (_engine.value != Engine.MPV) return
+        showStatus("mpv 启动失败，已切回 Media3")
+        tryFallbackEngineOnError()
+    }
+
+    /** 画质后置：播放稳定了，开始挂完整滤镜链。控制器回调到这里，只弹提示，
+     * 挂链本身由 MpvEngine 在回调后执行。 */
+    fun onFiltersReady() {
+        if (_engine.value != Engine.MPV) return
+        showStatus("画质提升中")
+    }
+
+    /** 画质后置：挂滤镜链失败，已退回普通 mpv。控制器回调到这里，只弹提示，
+     * 清链 + 继续普通播放由 MpvEngine 自己做完，不回 Media3。 */
+    fun onFilterFailed() {
+        if (_engine.value != Engine.MPV) return
+        showStatus("画质增强加载失败，已改正常模式播放")
     }
 
     fun toggleFavorite(channel: Channel) {

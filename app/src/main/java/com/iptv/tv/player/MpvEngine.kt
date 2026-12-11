@@ -2,6 +2,7 @@ package com.iptv.tv.player
 
 import android.content.Context
 import android.util.AttributeSet
+import android.util.Log
 import android.view.View
 import com.iptv.tv.data.AspectMode
 import com.iptv.tv.data.AudioSettings
@@ -45,8 +46,21 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     private var speedJob: Job? = null
     /** 换台看门狗：10 秒还不出画面就当播失败，报给 Controller 走自动试下一条线路。 */
     private var stallJob: Job? = null
-    private var picRefreshJob: Job? = null
     private var currentSpeed = 1.0
+    /** 画质后置稳定看门狗（2026-12-12）：首帧出后等播放稳定再挂完整滤镜链。
+     *  稳定 = 首帧已出 + 连续出帧约 3 秒 + 音频 time-pos 在走 + 丢帧少。
+     *  只对 mpv 的新流加载起作用，手动改设置（面板）直接应用，不走这里。 */
+    private var stabilityJob: Job? = null
+    /** 这条流已经挂过完整滤镜链（看门狗已应用 / 面板手动改过），不再重复挂。 */
+    private var filtersAppliedForUrl: String? = null
+    /** 默认 mpv 启动失败回调：首帧看门狗在控制器那层，引擎创建/加载抛错时
+     *  这里不直接回调（控制器包住了 ensureEngine），只留接口给控制器转发。 */
+    private var onMpvStartupTimeout: (() -> Unit)? = null
+    /** 画质后置回调：播放稳定、开始挂完整滤镜链前调（ViewModel 弹“画质提升中”）。 */
+    private var onFiltersReady: (() -> Unit)? = null
+    /** 画质后置回调：挂滤镜链失败、已退回普通 mpv 时调（ViewModel 弹
+     *  “画质增强加载失败，已改正常模式播放”）。 */
+    private var onFilterFailed: (() -> Unit)? = null
     private var eofReportedFor: String? = null
     private var currentUrl: String? = null
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
@@ -144,13 +158,14 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         waiterJob?.cancel()
         // command 是 String 变参（0.1.12 javap 实测），直接传多个字符串，别包 arrayOf。
         // 防崩溃：mpv 调用抛异常不闪退，报给控制器走重连/切引擎。
+        // 画质后置（2026-12-12）：先只上轻量设置（色彩 + 插帧），重滤镜
+        // （去色带/锐化/S 形/超分着色器）等播放稳定了再挂，首帧不被 shader 编译拖死。
         runCatching {
             loadfile(v, url)
             v.mpv.setPropertyString("pause", "no")
             v.mpv.setPropertyString("speed", "1")
-            applyPictureSettingsNow()
+            applyPlainPictureSettings()
             applyAudioSettingsNow()
-            schedulePicRefresh()
         }.onFailure { e ->
             onError?.invoke("mpv 调用失败：${e::class.java.simpleName}: ${e.message}")
             return
@@ -159,6 +174,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         startEofWatch()
         startSpeedWatch()
         startStallWatch(url)
+        startStabilityWatch(url)
     }
 
     /**
@@ -234,6 +250,9 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     override fun load(url: String) {
         currentUrl = url
         eofReportedFor = null
+        // 新流：完整滤镜链还没挂过，稳定看门狗要重起；旧的取消，免得对新台误触发。
+        filtersAppliedForUrl = null
+        stabilityJob?.cancel()
         // 手动换台优先：立刻取消上一个台的看门狗，旧的定时器不会再对新台误报。
         stallJob?.cancel()
         val v = view
@@ -244,13 +263,14 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             return
         }
         // 防崩溃：mpv 调用抛异常不闪退，报给控制器走重连/切引擎。
+        // 画质后置（2026-12-12）：先只上轻量设置（色彩 + 插帧），重滤镜
+        // 等播放稳定了再挂，首帧不被 shader 编译拖死。
         runCatching {
             loadfile(v, url)
             v.mpv.setPropertyString("pause", "no")
             v.mpv.setPropertyString("speed", "1")
-            applyPictureSettingsNow()
+            applyPlainPictureSettings()
             applyAudioSettingsNow()
-            schedulePicRefresh()
         }.onFailure { e ->
             onError?.invoke("mpv 调用失败：${e::class.java.simpleName}: ${e.message}")
             return
@@ -259,6 +279,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         startEofWatch()
         startSpeedWatch()
         startStallWatch(url)
+        startStabilityWatch(url)
     }
 
     override fun play() {
@@ -366,8 +387,13 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
 
     private fun shaderPath(name: String): String = shaderDir().resolve(name).absolutePath
 
+    /** 面板手动改设置：立刻应用，不走画质后置的等待（用户点了就要马上看到效果）。
+     * 同时取消还没跑完的稳定看门狗（新设置已经上了，不用它再挂一遍），
+     * 并记下这条流已挂过完整链，免得看门狗稍后又重复应用。 */
     override fun applyPictureSettings(settings: PictureSettings) {
         picSettings = settings
+        stabilityJob?.cancel()
+        filtersAppliedForUrl = currentUrl
         applyPictureSettingsNow()
     }
 
@@ -390,6 +416,9 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
                 null -> 6   // 还没探出来：先上混，让探测读输出来定
             }
             mpv.setPropertyString("af", AudioSettings.buildAfChain(audioSettings, outputChannels = outChannels))
+            // 音频只改 af 属性：不 loadfile、不重建 vo、不重贴 surface、不碰视频层。
+            // 这行日志供 logcat 验证——切音频/改音效时视频层没有重建。
+            Log.d("MpvEngine", "applyAudio: af chain updated, video layer untouched (no loadfile, no vo rebuild, no surface re-attach)")
             surroundProbeJob?.cancel()
             if (audioSettings.surroundLevel != "OFF" && surroundMultichannel == null) {
                 scheduleSurroundProbe()
@@ -466,10 +495,115 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     }
 
     /**
+     * 画质后置的轻量先行版（2026-12-12）：只上不编译 shader 的设置——
+     * 色彩预设（均衡器四项）和运动补偿开关。去色带 / 锐化 unsharp / S 形放大 /
+     * 超分着色器都不碰，vf 和 glsl-shaders 保持空，首帧最快出来。
+     * 完整链等稳定看门狗确认播放稳定后再由 applyPictureSettingsNow() 一次挂上。
+     */
+    private fun applyPlainPictureSettings() {
+        val mpv = view?.mpv ?: return
+        val s = if (compareOriginal) PictureSettings() else picSettings
+        // 色彩预设：mpv 原生均衡器，不编译 shader，随时可上。
+        runCatching {
+            val p = PictureSettings.COLOR_PRESETS[s.colorPreset] ?: PictureSettings.COLOR_PRESETS["ORIGINAL"]!!
+            mpv.setPropertyString("brightness", p[0].toString())
+            mpv.setPropertyString("contrast", p[1].toString())
+            mpv.setPropertyString("saturation", p[2].toString())
+            mpv.setPropertyString("gamma", p[3].toString())
+        }
+        // 运动补偿开关：只是 interpolation 属性，不编译 shader。
+        runCatching {
+            val w = runCatching { mpv.getPropertyString("video-params/w")?.toIntOrNull() }.getOrNull() ?: 0
+            val h = runCatching { mpv.getPropertyString("video-params/h")?.toIntOrNull() }.getOrNull() ?: 0
+            val is4K = w >= 3840 || h >= 2160
+            mpv.setPropertyString("interpolation", if (s.memc && !is4K && !compareOriginal) "yes" else "no")
+        }
+        // 确保重滤镜是关的：新流 / 新实例上 vf 和着色器本来就是空的，
+        // 这里显式清一遍，防止旧实例残留（切引擎复用实例时）。
+        runCatching { mpv.setPropertyString("vf", "") }
+        runCatching { mpv.setPropertyString("glsl-shaders", "") }
+        runCatching { mpv.setPropertyString("deband", "no") }
+        runCatching { mpv.setPropertyString("sigmoid-upscaling", "no") }
+    }
+
+    /**
+     * 画质后置稳定看门狗（2026-12-12）：首帧出后等播放稳定，再一次性挂完整滤镜链。
+     * 稳定判定（只用能稳定读到的信号）：
+     *  1. 首帧已出：video-params/w > 0；
+     *  2. 首帧后连续 3 秒（STABILITY_WINDOW_MS）；
+     *  3. 音频在走：窗口前后 time-pos 增大了；
+     *  4. 丢帧少：vo-drop-frame-count 在窗口内增长不超过 10 帧；读不到这个属性
+     *     时跳过这一项（老设备 / vo=gpu 下可能没有），不因为读不到就不挂滤镜。
+     * 稳定后先回调 onFiltersReady（弹“画质提升中”），再一次挂完整链。
+     * 挂链抛错 → 清链退回普通 mpv，回调 onFilterFailed（弹失败提示），不回 Media3。
+     * 每条流只挂一次（filtersAppliedForUrl）；换台 / 手动改设置会重置或取消它。
+     */
+    private fun startStabilityWatch(url: String) {
+        stabilityJob?.cancel()
+        stabilityJob = scope.launch {
+            val mpv = view?.mpv ?: return@launch
+            // 等首帧：video-params/w 出来才算有画面；最长等 8 秒（和控制器首帧看门狗
+            // 同步），等不到就收手——控制器会走启动失败回退，这里不用重复报。
+            var firstFrameAt = -1L
+            var startTimePos: Double? = null
+            var startDropCount: Long? = null
+            val deadline = System.currentTimeMillis() + FIRST_FRAME_WAIT_MS
+            while (System.currentTimeMillis() < deadline) {
+                if (currentUrl != url) return@launch
+                val w = runCatching { mpv.getPropertyString("video-params/w")?.toIntOrNull() }.getOrNull() ?: 0
+                if (w > 0) {
+                    firstFrameAt = System.currentTimeMillis()
+                    startTimePos = runCatching { mpv.getPropertyString("time-pos")?.toDoubleOrNull() }.getOrNull()
+                    startDropCount = runCatching { mpv.getPropertyString("vo-drop-frame-count")?.toLongOrNull() }.getOrNull()
+                    break
+                }
+                delay(500)
+            }
+            if (firstFrameAt < 0) return@launch
+            // 首帧后等一个稳定窗口，期间继续确认流没断（换台了就收手）。
+            delay(STABILITY_WINDOW_MS)
+            if (currentUrl != url) return@launch
+            if (filtersAppliedForUrl == url) return@launch
+            // 音频在走：窗口后 time-pos 比窗口前大了。
+            val endTimePos = runCatching { mpv.getPropertyString("time-pos")?.toDoubleOrNull() }.getOrNull()
+            val audioAdvancing = startTimePos != null && endTimePos != null && endTimePos > startTimePos
+            // 丢帧少：窗口内 vo-drop-frame-count 增长不超过 10；读不到就跳过这一项。
+            val endDropCount = runCatching { mpv.getPropertyString("vo-drop-frame-count")?.toLongOrNull() }.getOrNull()
+            val dropsOk = if (startDropCount != null && endDropCount != null) {
+                (endDropCount - startDropCount) <= MAX_DROPS_IN_WINDOW
+            } else true
+            // 音频没在走（暂停 / 死流）就不挂滤镜：留着普通 mpv，别在卡住的流上再折腾。
+            if (!audioAdvancing || !dropsOk) return@launch
+            if (currentUrl != url) return@launch
+            if (filtersAppliedForUrl == url) return@launch
+            // 稳定了：先弹“画质提升中”，再一次挂完整链。
+            runCatching { onFiltersReady?.invoke() }
+            val applied = runCatching { applyPictureSettingsNow() }.isSuccess
+            if (!applied) {
+                clearFilterChain()
+                runCatching { onFilterFailed?.invoke() }
+                return@launch
+            }
+            filtersAppliedForUrl = url
+        }
+    }
+
+    /** 挂滤镜链失败的退路：把重滤镜全清掉，回到普通 mpv 继续播，不碰流、不回 Media3。
+     * 色彩和插帧是轻量设置，留着不动（它们在 applyPlainPictureSettings 里已上好）。 */
+    private fun clearFilterChain() {
+        val mpv = view?.mpv ?: return
+        runCatching { mpv.setPropertyString("vf", "") }
+        runCatching { mpv.setPropertyString("glsl-shaders", "") }
+        runCatching { mpv.setPropertyString("deband", "no") }
+        runCatching { mpv.setPropertyString("sigmoid-upscaling", "no") }
+        runCatching { mpv.setPropertyString("scale", "spline36") }
+    }
+
+    /**
      * 把当前画质设置应用到 mpv。链顺序固定：降噪 → 超分 → 锐化 CAS。
      * 按住对比时临时用全关设置；4K 源自动旁路超分、降噪封顶弱、插帧关。
      * video-params 刚换台时还读不到：立即应用一遍非条件部分，再由
-     * schedulePicRefresh() 3 秒后重算一遍条件部分（隔行/HDR/4K）。
+     * 稳定看门狗（startStabilityWatch）播放稳定后重算一遍条件部分（隔行/HDR/4K）。
      */
     private fun applyPictureSettingsNow() {
         val mpv = view?.mpv ?: return
@@ -596,15 +730,6 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         }
     }
 
-    /** 换台后 3 秒重算一遍画质设置：这时 video-params（分辨率/隔行/HDR）已就绪。 */
-    private fun schedulePicRefresh() {
-        picRefreshJob?.cancel()
-        picRefreshJob = scope.launch {
-            delay(3000)
-            applyPictureSettingsNow()
-        }
-    }
-
     override fun streamInfo(): StreamInfo? {
         val mpv = view?.mpv ?: return null
         // 读属性失败（mpv 刚销毁等）就当没信息，别崩。
@@ -704,7 +829,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         speedJob?.cancel()
         stallJob?.cancel()
         waiterJob?.cancel()
-        picRefreshJob?.cancel()
+        stabilityJob?.cancel()
         // 必须用 view 自带的 destroy()：它先把 SurfaceHolder 回调摘掉、再销毁 mpv 实例。
         // 直接调 view.mpv.destroy() 会闪退：view 还贴在窗口上，之后 surfaceDestroyed
         // 会再调一次 detachSurface，native 层对着已销毁的句柄操作就崩了。
@@ -719,8 +844,26 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         this.onError = onError
     }
 
+    override fun setOnMpvStartupTimeout(cb: (() -> Unit)?) {
+        onMpvStartupTimeout = cb
+    }
+
+    override fun setOnFiltersReady(cb: (() -> Unit)?) {
+        onFiltersReady = cb
+    }
+
+    override fun setOnFilterFailed(cb: (() -> Unit)?) {
+        onFilterFailed = cb
+    }
+
     companion object {
         private const val SHADER_VERSION = "8"
+        /** 稳定看门狗：等首帧最长 8 秒（和控制器首帧看门狗同步）。 */
+        private const val FIRST_FRAME_WAIT_MS = 8_000L
+        /** 稳定看门狗：首帧后连续出帧的稳定窗口，3 秒。 */
+        private const val STABILITY_WINDOW_MS = 3_000L
+        /** 稳定看门狗：稳定窗口内允许的丢帧数上限（vo-drop-frame-count 增长）。 */
+        private const val MAX_DROPS_IN_WINDOW = 10L
         private val KNOWN_SUFFIXES = listOf(
             ".m3u8", ".mp4", ".mpd", ".ts", ".flv", ".mkv",
             ".webm", ".mov", ".m4v", ".avi", ".mp3", ".aac",

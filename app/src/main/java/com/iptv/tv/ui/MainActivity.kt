@@ -119,6 +119,13 @@ class MainActivity : ComponentActivity() {
             // 控制器也拦了一道（正在切）：提示等一下，ViewModel 的状态由它自己的 guard 兜着。
             if (!accepted) vm.showStatus("正在切换，请稍等")
         }
+        // 默认 mpv 兜底回调（2026-12-12）：首帧 8 秒超时或 mpv 创建失败时，
+        // ViewModel 弹“mpv 启动失败，已切回 Media3”并切回 Media3。
+        controller.onMpvStartupTimeout = { vm.onMpvStartupFailed() }
+        // 画质后置回调：播放稳定、开始挂完整滤镜链前弹“画质提升中”；
+        // 挂链失败、已退回普通 mpv 时弹失败提示。字符串在 ViewModel 里定。
+        controller.onFiltersReady = { vm.onFiltersReady() }
+        controller.onFilterFailed = { vm.onFilterFailed() }
         vm.onAspectChange = { aspect -> controller.setAspect(aspect) }
         controller.setAspect(vm.aspect.value)
 
@@ -152,8 +159,12 @@ class MainActivity : ComponentActivity() {
             val maskStrength by vm.maskStrength.collectAsState()
             val uiScalePercent by vm.uiScalePercent.collectAsState()
 
-            // 画质设置变化或切引擎时应用到当前引擎（Media3 忽略，mpv 应用着色器/均衡器）。
-            LaunchedEffect(pictureSettings, engine) {
+            // 画质设置变化时应用到当前引擎（Media3 忽略，mpv 应用着色器/均衡器）。
+            // 注意：这里故意不跟 engine（切引擎时新引擎由 load() 走画质后置：
+            // 先轻量设置、稳定后再挂完整链；跟 engine 会在切引擎重组时立刻
+            // 挂完整链，把后置顶掉，首帧又被 shader 编译拖死）。
+            // 面板手动改设置走这里，立刻应用，不等稳定看门狗。
+            LaunchedEffect(pictureSettings) {
                 controller.applyPictureSettings(pictureSettings)
             }
             // 音效设置变化或切引擎时应用到当前引擎（Media3 忽略，mpv 应用音频滤镜链）。

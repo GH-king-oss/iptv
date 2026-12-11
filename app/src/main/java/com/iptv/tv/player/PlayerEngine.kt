@@ -69,6 +69,12 @@ interface PlayerEngine {
     fun pictureDiagnostics(): String = ""
     /** 引擎自己判断“播不下去”（如持续卡住、报错）时回调，由 Controller 决定重连。 */
     fun setOnError(onError: (String) -> Unit)
+    /** 默认 mpv 启动失败回调（2026-12-12）：首帧超时 / 创建抛错时用，Media3 默认空实现。 */
+    fun setOnMpvStartupTimeout(cb: (() -> Unit)?) {}
+    /** 画质后置回调（2026-12-12）：播放稳定、开始挂完整滤镜链前用，Media3 默认空实现。 */
+    fun setOnFiltersReady(cb: (() -> Unit)?) {}
+    /** 画质后置回调（2026-12-12）：挂滤镜链失败、已退回普通 mpv 时用，Media3 默认空实现。 */
+    fun setOnFilterFailed(cb: (() -> Unit)?) {}
 }
 
 /**
@@ -85,11 +91,31 @@ class PlayerController(
 
     private var engine: PlayerEngine? = null
     private var cachedView: View? = null
-    private var currentKind: EngineKind = EngineKind.MEDIA3
+    // 默认引擎 mpv（2026-12-12）：和 AppStore / ViewModel 的默认值对齐，
+    // 启动即建 mpv，不用先 Media3 再手动切。Media3 只在 mpv 失败时兜底。
+    private var currentKind: EngineKind = EngineKind.MPV
     private var currentUrl: String? = null
     private var reconnectJob: Job? = null
     private var infoJob: Job? = null
     private var reconnectTries = 0
+
+    /** 默认 mpv 启动失败回调：首帧看门狗超时或 mpv 创建抛错时调，MainActivity 接到
+     *  ViewModel 的 onMpvStartupFailed（弹提示 + 切回 Media3）。 */
+    var onMpvStartupTimeout: (() -> Unit)? = null
+    /** 画质后置回调：播放稳定、开始挂滤镜链前调，MainActivity 接到 ViewModel 的
+     *  onFiltersReady（弹“画质提升中”）。 */
+    var onFiltersReady: (() -> Unit)? = null
+    /** 画质后置回调：挂滤镜链失败、已退回普通 mpv 时调，MainActivity 接到
+     *  ViewModel 的 onFilterFailed（弹“画质增强加载失败，已改正常模式播放”）。 */
+    var onFilterFailed: (() -> Unit)? = null
+    /** 首帧看门狗（2026-12-12）：mpv 开始加载后 FIRST_FRAME_TIMEOUT_MS 内
+     *  还没出画面（没进 PLAYING）就当启动失败，回调 onMpvStartupTimeout。
+     *  只对 mpv 起作用，Media3 不走这条（Media3 的失败走原有 ERROR 路径）。 */
+    private var firstFrameWatchdogJob: Job? = null
+    companion object {
+        /** 首帧超时：mpv 加载后 8 秒还没出画面就回退 Media3。 */
+        const val FIRST_FRAME_TIMEOUT_MS = 8_000L
+    }
 
     /**
      * 两个引擎各留一个实例复用，不反复创建/销毁。
@@ -133,23 +159,45 @@ class PlayerController(
     }
 
     /** 建引擎并立刻建好画面 View（还没贴上窗口也行）；贴上窗口时画面再接管。
-     * 引擎只建一次、留着复用：切引擎时不销毁旧引擎，只暂停它。 */
-    private fun ensureEngine() {
+     * 引擎只建一次、留着复用：切引擎时不销毁旧引擎，只暂停它。
+     * mpv 创建失败（native 初始化抛错）不往外抛：返回 false，调用方走启动失败回退。 */
+    private fun ensureEngine(): Boolean {
         if (engine == null) {
-            engine = when (currentKind) {
-                EngineKind.MEDIA3 -> media3Engine
-                    ?: engineFactory(EngineKind.MEDIA3).also { media3Engine = it }
-                EngineKind.MPV -> mpvEngine
-                    ?: engineFactory(EngineKind.MPV).also { mpvEngine = it }
-            }.also {
-                it.setOnError { msg -> onEngineError(msg) }
+            val created = runCatching {
+                when (currentKind) {
+                    EngineKind.MEDIA3 -> media3Engine
+                        ?: engineFactory(EngineKind.MEDIA3).also { media3Engine = it }
+                    EngineKind.MPV -> mpvEngine
+                        ?: engineFactory(EngineKind.MPV).also { mpvEngine = it }
+                }.also {
+                    it.setOnError { msg -> onEngineError(msg) }
+                    // 画质后置 / 启动失败回调只对 mpv 有意义，Media3 拿默认空实现。
+                    it.setOnMpvStartupTimeout { onMpvStartupTimeout?.invoke() }
+                    it.setOnFiltersReady { onFiltersReady?.invoke() }
+                    it.setOnFilterFailed { onFilterFailed?.invoke() }
+                }
+            }.getOrElse {
+                onEngineError("播放器创建失败：${it::class.java.simpleName}: ${it.message}")
+                return false
             }
-            cachedView = engine!!.createView(context)
+            engine = created
+            // createView 也可能抛（mpv 初始化失败）：同样不往外抛，走启动失败回退。
+            cachedView = runCatching { engine!!.createView(context) }.getOrElse {
+                onEngineError("播放器画面创建失败：${it::class.java.simpleName}: ${it.message}")
+                engine = null
+                return false
+            }
         }
+        return true
     }
 
     fun currentView(context: Context): View {
-        ensureEngine()
+        // 引擎建不起来（mpv native 初始化失败）：触发启动失败回退，先给一个空 View
+        // 顶住，别让 Compose 工厂抛错闪退；回退切到 Media3 后 key 变化会重建 AndroidView。
+        if (!ensureEngine()) {
+            onMpvStartupTimeout?.invoke()
+            return cachedView ?: View(context)
+        }
         return cachedView!!
     }
 
@@ -161,6 +209,8 @@ class PlayerController(
         val url = currentUrl
         engineSwitching = true
         pendingUrl = null
+        // 切引擎：旧引擎的首帧看门狗作废，新引擎的 doPlay 会重起一个（只对 mpv）。
+        cancelFirstFrameWatchdog()
         // 15 秒还没出画面也没报错：当这次切换卡住了，放开 guard，别一直拦着。
         switchTimeoutJob?.cancel()
         switchTimeoutJob = scope.launch {
@@ -229,7 +279,11 @@ class PlayerController(
         ) {
             resetMpvEngine()
         }
-        ensureEngine()
+        // 引擎建不起来（mpv native 初始化失败）：走启动失败回退，不继续 load。
+        if (!ensureEngine()) {
+            onMpvStartupTimeout?.invoke()
+            return
+        }
         reconnectJob?.cancel()
         reconnectTries = 0
         _lastError.value = null
@@ -238,6 +292,28 @@ class PlayerController(
         safeEngine { load(url) }
         safeEngine { play() }
         startInfoTicker()
+        // 首帧看门狗只对 mpv：8 秒还没出画面（没进 PLAYING）就当启动失败，回退 Media3。
+        if (currentKind == EngineKind.MPV) startFirstFrameWatchdog(url)
+    }
+
+    /** 首帧看门狗（2026-12-12）：mpv 加载后 FIRST_FRAME_TIMEOUT_MS 内还没进
+     *  PLAYING（首帧没出），就回调 onMpvStartupTimeout 走启动失败回退。
+     *  出画面（onPlaying）或报错（onEngineError）或换台/切引擎时取消。 */
+    private fun startFirstFrameWatchdog(url: String) {
+        firstFrameWatchdogJob?.cancel()
+        firstFrameWatchdogJob = scope.launch {
+            delay(FIRST_FRAME_TIMEOUT_MS)
+            if (currentUrl == url && currentKind == EngineKind.MPV &&
+                _state.value == PlayerState.LOADING
+            ) {
+                onMpvStartupTimeout?.invoke()
+            }
+        }
+    }
+
+    private fun cancelFirstFrameWatchdog() {
+        firstFrameWatchdogJob?.cancel()
+        firstFrameWatchdogJob = null
     }
 
     fun pause() {
@@ -285,6 +361,8 @@ class PlayerController(
     fun onPlaying() {
         _state.value = PlayerState.PLAYING
         reconnectTries = 0
+        // 出画面了：首帧看门狗完成使命，取消。
+        cancelFirstFrameWatchdog()
         // 出画面了：切引擎完成，清掉 guard；切的过程中换过台就播最后选的那个。
         if (engineSwitching) finishEngineSwitch()
     }
@@ -295,6 +373,8 @@ class PlayerController(
 
     private fun onEngineError(msg: String) {
         _lastError.value = msg
+        // 出错了：首帧看门狗不用再等，取消（ERROR 会走 MainActivity 的回退路径）。
+        cancelFirstFrameWatchdog()
         // 看门狗报“换台超时”= mpv 解复用器卡死，新台的 loadfile 会被挡住：记下来，
         // 下次手动换台时先重置 mpv（丢掉卡住的实例）再播。
         if (msg.contains("换台超时")) mpvStuck = true
@@ -330,6 +410,7 @@ class PlayerController(
         infoJob?.cancel()
         switchTimeoutJob?.cancel()
         switchTimeoutJob = null
+        cancelFirstFrameWatchdog()
         // App 退出才真正销毁两个引擎（mpv 的 native 实例只在这里销毁一次）。
         runCatching { media3Engine?.release() }
         runCatching { mpvEngine?.release() }

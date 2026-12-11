@@ -104,8 +104,11 @@ class AppStore(private val context: Context) {
     val favorites: Flow<Set<String>> =
         context.dataStore.data.map { it[FAVORITES] ?: emptySet() }
 
+    // 默认引擎 mpv（2026-12-12）：新装机 / 没存过引擎偏好时默认 mpv，省掉“切到 mpv”
+    // 那一下的黑屏和切换卡。已存过的用户偏好（之前手动选了 Media3）仍然尊重，
+    // 只有没存过值时才落到 MPV。
     val engine: Flow<Engine> = context.dataStore.data.map {
-        runCatching { Engine.valueOf(it[ENGINE] ?: "MEDIA3") }.getOrDefault(Engine.MEDIA3)
+        runCatching { Engine.valueOf(it[ENGINE] ?: "MPV") }.getOrDefault(Engine.MPV)
     }
 
     val aspect: Flow<AspectMode> = context.dataStore.data.map {
