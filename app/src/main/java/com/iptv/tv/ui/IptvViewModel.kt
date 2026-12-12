@@ -481,7 +481,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
             store.picSharpness.collect { _pictureSettings.value = _pictureSettings.value.copy(sharpness = it) }
         }
         // 画质默认值一次性迁移（2026-12-12 #292）：新默认值是超分开/真人/S 形开/去色带中
-        // （4/52/16/14）/锐度 0.8。2026-12-08 的两次旧迁移已删——它俩会跟新默认打架：
+        // （4/52/16/14）/锐度 1.0。2026-12-08 的两次旧迁移已删——它俩会跟新默认打架：
         // AI 迁移把新装机的 true 又写回 false，锐度迁移把新装机的 0.8 又改成 1.2。
         // 这次直接写一遍新默认，只跑一次；收藏/源/滑动条/音效不动。
         viewModelScope.launch {
@@ -490,7 +490,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
                 store.setPicUpscaleLevel("LIGHT")
                 store.setPicDeband("MEDIUM")
                 store.setPicDebandParams("4/52/16/14")
-                store.setPicSharpness("0.8")
+                store.setPicSharpness("1.0")
                 store.setPicSigmoid(true)
                 store.setPicDefaultsV292Migrated()
             }

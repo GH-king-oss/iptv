@@ -74,7 +74,7 @@ data class PictureSettings(
     val deband: String = "MEDIUM",
     /** 去色带实际生效的 4 个参数，格式 "it/th/range/grain"（2026-12-08 #222：超分组各自带一套，手动点弱/中/强用 DEBAND_PARAMS；面板按 threshold 匹配显示）。默认用真人那套 4/52/16/14。 */
     val debandParams: String = "4/52/16/14",
-    val sharpness: String = "0.8",
+    val sharpness: String = "1.0",
     val denoise: String = "MEDIUM",
     val sigmoid: Boolean = true,
     val anime4k: String = "OFF",
