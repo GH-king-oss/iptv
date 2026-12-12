@@ -94,7 +94,9 @@ fun PicturePanel(
     }
     val closest = PictureSettings.closestSharpnessOption(settings.sharpness)
     val sharpOptions = PictureSettings.SHARPNESS_OPTIONS.map { opt ->
-        val display = if (opt == "0") "关" else if (opt == closest && settings.sharpness != opt) settings.sharpness else opt
+        // 2026-12-12：锐度 "0"（关）选项已去掉；AppStore 读时就把老存档 "0" 映射成 "0.5"，
+        // 这里不会再出现 "0"，不再显示"关"。
+        val display = if (opt == closest && settings.sharpness != opt) settings.sharpness else opt
         opt to display
     }
     fun cycleOption(options: List<Pair<String, String>>, current: String, delta: Int, onSelect: (String) -> Unit) {
@@ -293,7 +295,7 @@ fun PicturePanel(
                         )
                     }
                     item {
-                        // 锐度：面板显示的就是 mpv 真实 unsharp 数值（0.5/0.8/1.2/1.5），不再暗地换算；
+                        // 锐度：面板显示的就是 CAS Sharpness 数值（0.5/0.8/1.0），不再暗地换算；
                         // 分组值勾最接近的选项、显示真实数（0.85 勾 0.8、显示 0.85）。
                         OptionRow(
                             label = "锐度",

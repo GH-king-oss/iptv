@@ -481,7 +481,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         val names = files.map { it.name }.toSet()
         sb.append("着色器目录=${dir.absolutePath}\n")
         sb.append("文件数=${files.size} FSRCNNX8=${names.contains("FSRCNNX_x2_8-0-4-1.glsl")} FSRCNNX16=${names.contains("FSRCNNX_x2_16-0-4-1.glsl")} CAS=${names.contains("CAS.glsl")} nlmeans中=${names.contains("nlmeans_medium.glsl")}\n")
-        sb.append("当前设置：超分=${picSettings.aiUpscale}/${picSettings.upscaleLevel} 锐度=${picSettings.sharpness} 降噪=${picSettings.denoise} 色彩=${picSettings.colorPreset}\n")
+        sb.append("当前设置：超分=${picSettings.aiUpscale}/${picSettings.upscaleLevel} Anime4K=${picSettings.anime4k} 锐度=${picSettings.sharpness} 降噪=${picSettings.denoise} 色彩=${picSettings.colorPreset}\n")
         // mpv 日志尾巴：着色器编译失败只写日志，面板上看不到，靠这个定位。
         val logFile = appContext.filesDir.resolve("mpv/mpv.log")
         val logLines = runCatching {
@@ -499,7 +499,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
 
     /**
      * 画质后置的轻量先行版（2026-12-12）：只上不编译 shader 的设置——
-     * 色彩预设（均衡器四项）和运动补偿开关。去色带 / 锐化 unsharp / S 形放大 /
+     * 色彩预设（均衡器四项）和运动补偿开关。去色带 / 锐化 CAS / S 形放大 /
      * 超分着色器都不碰，vf 和 glsl-shaders 保持空，首帧最快出来。
      * 完整链等稳定看门狗确认播放稳定后再由 applyPictureSettingsNow() 一次挂上。
      */
@@ -525,6 +525,8 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         // 这里显式清一遍，防止旧实例残留（切引擎复用实例时）。
         runCatching { mpv.setPropertyString("vf", "") }
         runCatching { mpv.setPropertyString("glsl-shaders", "") }
+        // glsl-shader-opts 也清掉（CAS 强度参数），免得残留影响以后挂上的着色器。
+        runCatching { mpv.setPropertyString("glsl-shader-opts", "") }
         runCatching { mpv.setPropertyString("deband", "no") }
         runCatching { mpv.setPropertyString("sigmoid-upscaling", "no") }
     }
@@ -596,14 +598,52 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     }
 
     /** 挂滤镜链失败的退路：把重滤镜全清掉，回到普通 mpv 继续播，不碰流、不回 Media3。
-     * 色彩和插帧是轻量设置，留着不动（它们在 applyPlainPictureSettings 里已上好）。 */
+     * 色彩和插帧是轻量设置，留着不动（它们在 applyPlainPictureSettings 里已上好）。
+     * glsl-shader-opts 也清掉（CAS 强度参数随链一起走）。 */
     private fun clearFilterChain() {
         val mpv = view?.mpv ?: return
         runCatching { mpv.setPropertyString("vf", "") }
         runCatching { mpv.setPropertyString("glsl-shaders", "") }
+        runCatching { mpv.setPropertyString("glsl-shader-opts", "") }
         runCatching { mpv.setPropertyString("deband", "no") }
         runCatching { mpv.setPropertyString("sigmoid-upscaling", "no") }
         runCatching { mpv.setPropertyString("scale", "spline36") }
+    }
+
+    /** Anime4K v4.0.1 各模式的着色器链（文件名，按挂载顺序）。
+     *  固定 Clamp_Highlights → Restore → Upscale，Clamp 在先。
+     *  A·老动画：Restore_CNN_M（去模糊更强）；B·720p：Restore_CNN_Soft_M（线条更柔）；
+     *  C·干净高清：源已经干净，不经过 Restore，只 Clamp + Upscale。
+     *  Upscale 用 x2_M（v3.2 版——Anime4K v4.0.1 里 Upscale 本来就还是 v3.2，
+     *  v4.0 只改了 Clamp 和 Restore）。没有 Deblur 文件，绝不上 v3.x Deblur_DoG。
+     *  AutoDownscalePre / Upscale_Denoise 不在链里：直播源一般是 720p/1080i，
+     *  不需要预降采样；Restore 自带降噪，不用 Denoise 版 Upscale。
+     *  注意 ensureShadersCopied() 是按文件名平铺拷到 files/mpv/shaders/ 的，
+     *  这里只给文件名即可。 */
+    private fun anime4kShaderNames(mode: String): List<String> = when (mode) {
+        "A" -> listOf(
+            "Anime4K_Clamp_Highlights.glsl",
+            "Anime4K_Restore_CNN_M.glsl",
+            "Anime4K_Upscale_CNN_x2_M.glsl",
+        )
+        "B" -> listOf(
+            "Anime4K_Clamp_Highlights.glsl",
+            "Anime4K_Restore_CNN_Soft_M.glsl",
+            "Anime4K_Upscale_CNN_x2_M.glsl",
+        )
+        "C" -> listOf(
+            "Anime4K_Clamp_Highlights.glsl",
+            "Anime4K_Upscale_CNN_x2_M.glsl",
+        )
+        else -> emptyList()
+    }
+
+    /** 诊断里显示的 Anime4K 链说明（配合 lastCasFile）。 */
+    private fun anime4kChainLabel(mode: String): String = when (mode) {
+        "A" -> "Clamp+Restore+Upscale"
+        "B" -> "Clamp+RestoreSoft+Upscale"
+        "C" -> "Clamp+Upscale"
+        else -> ""
     }
 
     /**
@@ -630,34 +670,72 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         // 2026-12-07 #183：ArtCNN C4F16 DS 在 720x576 低分台闪退（compute shaders=0，
         // mpv vo=gpu 不支持计算着色器，一放大就崩）。改回 RAVU Lite + KrigBilateral
         //（#181 已验证在 720x576 稳定、不闪退、画面清楚）。ArtCNN 文件留在包里备用。
-        // 超分开：链 = RAVU Lite + KrigBilateral，缩放器回 spline36。
-        // 超分关：清空 glsl-shaders，缩放器 spline36。
-        if (s.aiUpscale && !is4K && !compareOriginal) {
-            val shaders = listOf(shaderPath("ravu-lite-ar-r4.glsl"), shaderPath("KrigBilateral.glsl"))
-            runCatching { mpv.setPropertyString("glsl-shaders", shaders[0]) }
-            runCatching { mpv.command("change-list", "glsl-shaders", "append", shaders[1]) }
-            lastCasFile = "RAVU Lite + KrigBilateral（超分着色器）"
-            runCatching { mpv.setPropertyString("scale", "spline36") }
-        } else {
-            runCatching { mpv.setPropertyString("glsl-shaders", "") }
-            lastCasFile = "内置 unsharp（超分关）"
-            runCatching { mpv.setPropertyString("scale", "spline36") }
+        // 2026-12-12：Anime4K 终于真的挂上了（之前面板能选 A/B/C，但这里从来没把
+        // 着色器写进 glsl-shaders，选了等于没选）。Anime4K 优先于 AI 超分：面板选
+        // A/B/C 时已自动关 aiUpscale，这里再强制一次，两个超分链绝不同时挂。
+        // 链固定 Clamp_Highlights → Restore → Upscale（Clamp 在先），v4.0.1；
+        // 没有 Deblur 文件，绝不上 v3.x Deblur_DoG。4K 照旧旁路整条超分链。
+        // Anime4K 着色器是 //!HOOK 片段着色器（不是 //!COMPUTE），vo=gpu 下也能跑。
+        // 2026-12-12：锐度改用 CAS 着色器，替代内置 unsharp（vf 不再挂锐化）。
+        // 链顺序：超分（Anime4K 或 RAVU Lite + KrigBilateral）→ 锐化 CAS。
+        // CAS 强度：vo=gpu-next 时用 CAS.glsl + glsl-shader-opts 调 Sharpness
+        //（CAS 参数上限 1.0，面板最高就是 1.0）；vo=gpu 兜底时
+        // glsl-shader-opts 不认，改用预烘焙文件（强度写死在文件里，取最近一档）。
+        // 超分关且锐度关：glsl-shaders 清空。按住对比（原片）时都不挂。
+        val anime4kOn = s.anime4k != "OFF" && !is4K && !compareOriginal
+        val upscaleOn = s.aiUpscale && !is4K && !compareOriginal
+        val sharpAmount = if (compareOriginal) null else s.sharpness.toFloatOrNull()?.takeIf { it > 0f }
+        val casStrength = sharpAmount?.coerceIn(0f, 1f)
+        // CAS 着色器文件：gpu-next 用可调的 CAS.glsl，vo=gpu 兜底用预烘焙文件。
+        val casShader: String? = when {
+            sharpAmount == null -> null
+            voFallback -> listOf(
+                "CAS_0.3.glsl" to 0.3f,
+                "CAS_0.5.glsl" to 0.5f,
+                "CAS_0.8.glsl" to 0.8f,
+                "CAS_1.0.glsl" to 1.0f,
+            ).minByOrNull { kotlin.math.abs(it.second - sharpAmount) }!!.first
+            else -> "CAS.glsl"
         }
-        // 锐度：内置 unsharp 滤镜。按住对比（原片）时不加，才是真原片。
-        // 2026-12-08 #222：面板直接存 mpv 真实值，不再暗地换算；存的是多少就用多少。
-        // 2026-12-12：锐度 0（关）不挂 unsharp，省 GPU。
+        val casDesc = when {
+            casShader == null -> ""
+            voFallback -> "CAS $casShader"
+            else -> "CAS Sharpness=$casStrength"
+        }
+        val shaderList = buildList {
+            if (anime4kOn) {
+                addAll(anime4kShaderNames(s.anime4k).map { shaderPath(it) })
+            } else if (upscaleOn) {
+                add(shaderPath("ravu-lite-ar-r4.glsl"))
+                add(shaderPath("KrigBilateral.glsl"))
+            }
+            if (casShader != null) add(shaderPath(casShader))
+        }
         runCatching {
-            if (compareOriginal) {
-                mpv.setPropertyString("vf", "")
+            // 先写 opts 再挂着色器，首编译就用对参数；不用 CAS.glsl 时清空，
+            // 免得残留参数影响以后挂上的着色器。vf 不再挂锐化，显式清掉
+            // （旧版本 unsharp 的残留也一并清掉）。
+            if (casShader == "CAS.glsl") {
+                mpv.setPropertyString("glsl-shader-opts", "Sharpness=$casStrength")
             } else {
-                val amount = s.sharpness.toFloatOrNull()
-                if (amount == null || amount == 0f) {
-                    mpv.setPropertyString("vf", "")
-                } else {
-                    mpv.setPropertyString("vf", "unsharp=5:5:$amount:5:5:0")
+                mpv.setPropertyString("glsl-shader-opts", "")
+            }
+            mpv.setPropertyString("vf", "")
+            if (shaderList.isEmpty()) {
+                mpv.setPropertyString("glsl-shaders", "")
+            } else {
+                mpv.setPropertyString("glsl-shaders", shaderList[0])
+                for (extra in shaderList.drop(1)) {
+                    mpv.command("change-list", "glsl-shaders", "append", extra)
                 }
             }
+            mpv.setPropertyString("scale", "spline36")
         }
+        lastCasFile = buildList {
+            if (anime4kOn) add("Anime4K ${s.anime4k}（${anime4kChainLabel(s.anime4k)}）")
+            else if (upscaleOn) add("RAVU Lite + KrigBilateral")
+            if (casDesc.isNotEmpty()) add(casDesc)
+        }.joinToString(" + ").ifEmpty { "无" }
 
         // 去色带（关=deband=no，其余按实际生效的 debandParams 给参数；解析失败
         // 回退到档位默认值）。

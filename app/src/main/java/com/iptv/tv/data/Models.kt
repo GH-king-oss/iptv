@@ -68,14 +68,15 @@ enum class AspectMode(val label: String) {
  * 去色带/降噪 OFF/WEAK/MEDIUM/STRONG；Anime4K OFF/A/B/C；色彩预设见 COLOR_PRESETS。
  */
 data class PictureSettings(
-    val aiUpscale: Boolean = false,
+    // 2026-12-12：默认 AI 超分开、S 形放大开（与 AppStore 兜底同步，新装机与“恢复默认”一致）。
+    val aiUpscale: Boolean = true,
     val upscaleLevel: String = "LIGHT",
-    val deband: String = "OFF",
-    /** 去色带实际生效的 4 个参数，格式 "it/th/range/grain"（2026-12-08 #222：超分组各自带一套，手动点弱/中/强用 DEBAND_PARAMS；面板按 threshold 匹配显示）。 */
-    val debandParams: String = "4/48/16/16",
-    val sharpness: String = "0",
+    val deband: String = "MEDIUM",
+    /** 去色带实际生效的 4 个参数，格式 "it/th/range/grain"（2026-12-08 #222：超分组各自带一套，手动点弱/中/强用 DEBAND_PARAMS；面板按 threshold 匹配显示）。默认用真人那套 4/52/16/14。 */
+    val debandParams: String = "4/52/16/14",
+    val sharpness: String = "0.8",
     val denoise: String = "MEDIUM",
-    val sigmoid: Boolean = false,
+    val sigmoid: Boolean = true,
     val anime4k: String = "OFF",
     val colorPreset: String = "ORIGINAL",
     val memc: Boolean = false,
@@ -108,8 +109,9 @@ data class PictureSettings(
             "MEDIUM" to (listOf(4, 45, 16, 16) to "1.0"),   // 动漫
             "EXTREME" to (listOf(4, 58, 16, 12) to "0.75"), // 怀旧
         )
-        /** 锐度选项：面板显示的就是 mpv 真实 unsharp 数值，不再暗地换算（2026-12-08 #222）。 */
-        val SHARPNESS_OPTIONS: List<String> = listOf("0", "0.5", "0.8", "1.2", "1.5")
+        /** 锐度选项：面板显示的就是 CAS Sharpness 数值，不再暗地换算（2026-12-08 #222；2026-12-12 起锐度走 CAS 着色器，不再是 unsharp；CAS 上限 1.0，选项最高就是 1.0）。
+         *  2026-12-12：去掉 "0"（关）选项，锐度默认开，最低 0.5；1.2/1.5 与 1.0 同效，删掉只留三档。 */
+        val SHARPNESS_OPTIONS: List<String> = listOf("0.5", "0.8", "1.0")
 
         /** 把 "it/th/range/grain" 解析成 4 个数，解析失败返回 null。 */
         fun parseDebandParams(s: String): List<Int>? {
@@ -127,7 +129,7 @@ data class PictureSettings(
             return dist.minByOrNull { it.value }?.key ?: "MEDIUM"
         }
 
-        /** 锐度找最接近的选项（0.85→0.8，1.0→0.8 或 1.2 取其一，0.75→0.8）。 */
+        /** 锐度找最接近的选项（0.85→0.8，1.2/1.5→1.0，0.75→0.8）。 */
         fun closestSharpnessOption(value: String): String {
             val v = value.toFloatOrNull() ?: return "0.8"
             return SHARPNESS_OPTIONS.minByOrNull { kotlin.math.abs(it.toFloat() - v) } ?: "0.8"

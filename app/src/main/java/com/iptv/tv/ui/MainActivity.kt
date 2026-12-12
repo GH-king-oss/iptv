@@ -392,8 +392,12 @@ class MainActivity : ComponentActivity() {
                 // 节目单更新不弹窗，静默清除。
                 vm.clearStatus()
             } else if (status != null) {
-                // 一般提示 3 秒自动消失（ViewModel 计时器清状态 + 下面时间条件兜底）。
-                if (nowMillis - statusShownAt < 3000L) {
+                // 一般提示 3 秒自动消失（ViewModel 计时器清状态 + 1 秒循环过期执行 + 下面时间条件兜底）。
+                // 注意用实时时钟而不是 nowMillis 状态：nowMillis 靠 1 秒循环更新，
+                // 电视上计时任务偶尔跑不完，nowMillis 一停，nowMillis - statusShownAt
+                // 就永远小于 3 秒，提示挂住不消失；实时时钟在任何一次重组时都重新算，
+                // 播流时信息条 1 秒轮询会带动重组，过期就藏。
+                if (System.currentTimeMillis() - statusShownAt < 3000L) {
                     FrostedStatusToast(text = status!!)
                 }
             }

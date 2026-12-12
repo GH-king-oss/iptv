@@ -136,12 +136,18 @@ class AppStore(private val context: Context) {
     // 台标来源：folder = APK 里 assets/logos 文件夹（默认），source = 直播源自带 tvg-logo。
     val logoSource: Flow<String> = context.dataStore.data.map { it[LOGO_SOURCE] ?: "folder" }
 
-    // 画质增强设置（mpv 专属）。
-    val picAiUpscale: Flow<Boolean> = context.dataStore.data.map { it[PIC_AI_UPSCALE] ?: false }
+    // 画质增强设置（mpv 专属）。2026-12-12：兜底默认值与 Models.kt 代码默认值同步，
+    // 新装机与“恢复默认”一致：AI 超分开、S 形放大开、去色带中（真人参数 4/52/16/14）、锐度 0.8。
+    val picAiUpscale: Flow<Boolean> = context.dataStore.data.map { it[PIC_AI_UPSCALE] ?: true }
     val picUpscaleLevel: Flow<String> = context.dataStore.data.map { it[PIC_UPSCALE_LEVEL] ?: "LIGHT" }
     val picDeband: Flow<String> = context.dataStore.data.map { it[PIC_DEBAND] ?: "MEDIUM" }
-    val picDebandParams: Flow<String> = context.dataStore.data.map { it[PIC_DEBAND_PARAMS] ?: "4/48/16/16" }
-    val picSharpness: Flow<String> = context.dataStore.data.map { it[PIC_SHARPNESS] ?: "0.8" }
+    val picDebandParams: Flow<String> = context.dataStore.data.map { it[PIC_DEBAND_PARAMS] ?: "4/52/16/14" }
+    // 锐度默认 0.8（2026-12-12：去掉 "0" 关选项；真人组默认值 0.85，取最近的可选项 0.8）；老存档里的 "0" 读出来也按 0.8，
+    // 读时迁移，不用等一次性迁移标记（那次迁移早跑完了，改它没用）。
+    val picSharpness: Flow<String> = context.dataStore.data.map {
+        val v = it[PIC_SHARPNESS]
+        if (v == null || v == "0") "0.8" else v
+    }
     val picDenoise: Flow<String> = context.dataStore.data.map { it[PIC_DENOISE] ?: "MEDIUM" }
     val picSigmoid: Flow<Boolean> = context.dataStore.data.map { it[PIC_SIGMOID] ?: true }
     val picAnime4k: Flow<String> = context.dataStore.data.map { it[PIC_ANIME4K] ?: "OFF" }

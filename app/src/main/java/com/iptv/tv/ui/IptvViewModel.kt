@@ -361,6 +361,11 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
      *  不依赖协程计时器——电视上计时任务偶尔跑不完，提示会挂住不消失。 */
     private val _statusShownAt = MutableStateFlow(0L)
     val statusShownAt: StateFlow<Long> = _statusShownAt.asStateFlow()
+    /** “画质升级成功”只弹一次（每次打开 App 首次挂上完整滤镜链时）：
+     * 换台每条流都会走一次画质后置回调，不拦的话每换一个台就弹一次。
+     * 内存标记，不存盘；重进 App（ViewModel 重建）后重新弹一次。
+     * 回调跑在主线程（MpvEngine 的 scope 是 Dispatchers.Main），普通 Boolean 够用。 */
+    private var filtersAppliedPromptShown = false
     /** 提示条 3 秒自动消失的计时器：showStatus 每次都取消上一个、重新计时，
      *  这样同样一句话连弹两次也不会卡住不消失（之前靠 FrostedStatusToast 里
      *  LaunchedEffect(text) 计时，同样文字不重启定时器，提示就挂住了，
@@ -593,10 +598,20 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
                 _epgLoading.value = false
             }
         }
-        // 时钟（信息条进度条要实时同步，1 秒一跳；只改一个 Long 值，不占内存）
+        // 时钟（信息条进度条要实时同步，1 秒一跳；只改一个 Long 值，不占内存）。
+        // 顺带当提示条的过期执行者：单次计时器（restartStatusTimer）在电视上偶尔跑不完，
+        // 提示会挂住不消失；这个 1 秒循环只要还在跳，就把超过 3 秒的一般提示清掉。
+        // 报错条（“直播源加载失败”）不自动消失，不动它。
         viewModelScope.launch {
             while (true) {
-                _nowMillis.value = System.currentTimeMillis()
+                val now = System.currentTimeMillis()
+                _nowMillis.value = now
+                val text = _status.value
+                if (text != null && !text.contains("直播源加载失败") &&
+                    now - _statusShownAt.value >= 3000L
+                ) {
+                    clearStatus()
+                }
                 delay(1_000)
             }
         }
@@ -844,9 +859,13 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** 画质后置：完整滤镜链已挂上。控制器回调到这里，弹“画质升级成功”，
-     * 把“画质提升中”换掉，3 秒自动消失（showStatus 重计时 + 界面 1 秒时钟兜底）。 */
+     * 把“画质提升中”换掉，3 秒自动消失（单次计时器 + 1 秒循环过期执行 + 界面实时时钟兜底）。
+     * 每次打开 App 只弹一次：换台每条流都会回调一次，不拦就每换台弹一次。
+     * 先置标记再弹，避免重复回调两次都弹出来。滤镜本身每条流照常挂，只是不再弹提示。 */
     fun onFiltersApplied() {
         if (_engine.value != Engine.MPV) return
+        if (filtersAppliedPromptShown) return
+        filtersAppliedPromptShown = true
         showStatus("画质升级成功")
     }
 
