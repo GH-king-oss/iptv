@@ -92,6 +92,10 @@ class AppStore(private val context: Context) {
         // 避免每次启动重复跑非静音实机测试。探测缓存不进备份导入（换设备必须重测）。
         private val AUDIO_TIER2_PROBE_RESULT = stringPreferencesKey("audio_tier2_probe_result")
         private val AUDIO_TIER2_PROBE_VERSION = stringPreferencesKey("audio_tier2_probe_version")
+        // Tier1 并联图（asplit/amix）探测缓存（殿堂级 Phase 2）：与 Tier2 同模式，
+        // 结果 + 版本指纹（App versionName）；版本对不上就重测。同样不进备份导入。
+        private val AUDIO_TIER1_PARALLEL_PROBE_RESULT = stringPreferencesKey("audio_tier1_parallel_probe_result")
+        private val AUDIO_TIER1_PARALLEL_PROBE_VERSION = stringPreferencesKey("audio_tier1_parallel_probe_version")
     }
 
     // 默认按频道接口：无。112114 接口已移除（用户侧被屏蔽），只用默认 XMLTV 源（kuke31）。
@@ -182,6 +186,9 @@ class AppStore(private val context: Context) {
     // Tier2 探测缓存：没测过为 null；Phase 2 拿 version 与当前指纹比对，不一致就重测。
     val audioTier2ProbeResult: Flow<String?> = context.dataStore.data.map { it[AUDIO_TIER2_PROBE_RESULT] }
     val audioTier2ProbeVersion: Flow<String?> = context.dataStore.data.map { it[AUDIO_TIER2_PROBE_VERSION] }
+    // Tier1 并联图探测缓存：没测过为 null；ViewModel 拿 version 与当前版本比对。
+    val audioTier1ParallelProbeResult: Flow<String?> = context.dataStore.data.map { it[AUDIO_TIER1_PARALLEL_PROBE_RESULT] }
+    val audioTier1ParallelProbeVersion: Flow<String?> = context.dataStore.data.map { it[AUDIO_TIER1_PARALLEL_PROBE_VERSION] }
 
     suspend fun playlistSources(): List<SourceEntry> {
         val json = context.dataStore.data.first()[PLAYLIST_SOURCES] ?: return emptyList()
@@ -301,6 +308,11 @@ class AppStore(private val context: Context) {
     suspend fun setAudioTier2Probe(result: String, version: String) = context.dataStore.edit {
         it[AUDIO_TIER2_PROBE_RESULT] = result
         it[AUDIO_TIER2_PROBE_VERSION] = version
+    }
+    /** Tier1 并联图探测结果与版本指纹一次写完（同 Tier2，避免只写一半误读）。 */
+    suspend fun setAudioTier1ParallelProbe(result: String, version: String) = context.dataStore.edit {
+        it[AUDIO_TIER1_PARALLEL_PROBE_RESULT] = result
+        it[AUDIO_TIER1_PARALLEL_PROBE_VERSION] = version
     }
     suspend fun setActivePlaylistId(id: String) = context.dataStore.edit { it[ACTIVE_PLAYLIST_ID] = id }
     suspend fun setActiveEpgId(id: String) = context.dataStore.edit { it[ACTIVE_EPG_ID] = id }
@@ -438,7 +450,7 @@ class AppStore(private val context: Context) {
                     "audio_vocal_boost_level" -> prefs[AUDIO_VOCAL_BOOST] = v
                     "audio_volume_leveling" -> prefs[AUDIO_VOLUME_LEVELING] = v.toBoolean()
                     "audio_preset" -> prefs[AUDIO_PRESET] = v
-                    // V1.2 三个新 key。Tier2 探测缓存故意不导入：备份可能来自
+                    // V1.2 三个新 key。Tier2/Tier1 并联探测缓存故意不导入：备份可能来自
                     // 另一台设备，探测结论不能跨设备复用，导入后必须重测。
                     "audio_render_mode" -> prefs[AUDIO_RENDER_MODE] = v
                     "audio_space_level" -> prefs[AUDIO_SPACE_LEVEL] = v

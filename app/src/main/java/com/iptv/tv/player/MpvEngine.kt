@@ -1,5 +1,6 @@
 package com.iptv.tv.player
 
+import android.app.ActivityManager
 import android.content.Context
 import android.util.AttributeSet
 import android.util.Log
@@ -409,10 +410,20 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     private var lastAudioTierUsed: AudioTier? = null
     private var tier2ProbePassedLocal: Boolean? = null
     private var tier2ProbeJob: Job? = null
+    /** 殿堂级 Phase 1/2：Tier1 并联图（asplit/amix）探测状态
+     *  （null=没测过，true=已确认接受，false=已被拒、改串行回退链）。
+     *  Phase 2 起跨实例/版本持久化：同版本缓存结论由 ViewModel 经
+     *  setAudioTier1ParallelProbeCached 喂入（false 直接串行、不重探），
+     *  现场探测结果经 onAudioTier1ParallelProbe 回调 ViewModel 存盘。 */
+    private var tier1ParallelPassedLocal: Boolean? = null
+    private var tier1ParallelProbeJob: Job? = null
+    /** 老设备标志缓存（总内存 <2GB）：首次构建时读一次，之后复用。 */
+    private var lowEndDeviceCached: Boolean? = null
     private var audioUnmuteJob: Job? = null
     private var audioMutedBySwitch = false
     private var onAudioStreamKind: ((AudioStreamKind) -> Unit)? = null
     private var onAudioTier2Probe: ((Boolean) -> Unit)? = null
+    private var onAudioTier1ParallelProbe: ((Boolean) -> Unit)? = null
     private var irAssetsCopied = false
 
     override fun setOnAudioStreamKind(cb: ((AudioStreamKind) -> Unit)?) {
@@ -421,6 +432,22 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
 
     override fun setOnAudioTier2Probe(cb: ((Boolean) -> Unit)?) {
         onAudioTier2Probe = cb
+    }
+
+    override fun setOnAudioTier1ParallelProbe(cb: ((Boolean) -> Unit)?) {
+        onAudioTier1ParallelProbe = cb
+    }
+
+    /** 同版本缓存结论喂入（殿堂级 Phase 2）：只在还没测过时采纳，绝不覆盖
+     *  本实例现场探测结论。缓存读出晚于首次下发时（已按并联图下发），
+     *  喂到 false 立刻串行重下发（只改 af/audio-delay，不重载视频），
+     *  并取消在跑的现场探测（结论已有，不必再测）。 */
+    override fun setAudioTier1ParallelProbeCached(passed: Boolean?) {
+        if (passed == null || tier1ParallelPassedLocal != null) return
+        tier1ParallelPassedLocal = passed
+        tier1ParallelProbeJob?.cancel()
+        Log.d("MpvEngine", "tier1 parallel probe cached=$passed (same version, no re-probe)")
+        if (!passed && view?.mpv != null) applyAudioSettingsNow()
     }
 
     override fun applyAudioSettings(settings: AudioSettings) {
@@ -473,6 +500,8 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             val irPath = if (wantTier == AudioTier.TIER2) resolveIrPath() else null
             val result = AudioChainBuilder.build(
                 audioSettings, audioStreamKind, wantTier, irPath, outChannels,
+                lowEndDevice = isLowEndDevice(),
+                tier1ParallelFallback = tier1ParallelPassedLocal == false,
             )
             val tierSwitch = (lastAudioTierUsed == AudioTier.TIER1 && result.tierUsed == AudioTier.TIER2) ||
                 (lastAudioTierUsed == AudioTier.TIER2 && result.tierUsed == AudioTier.TIER1)
@@ -502,6 +531,13 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             // Tier2 链已下发且本实例还没测过：现场探测 mpv 是否真接受了 afir 图。
             if (result.tierUsed == AudioTier.TIER2 && tier2ProbePassedLocal == null) {
                 scheduleTier2Probe()
+            }
+            // Tier1 并联图已下发且本实例还没测过：现场探测 asplit/amix 是否被接受；
+            // 被拒则置回退标志重建串行链（见 scheduleTier1ParallelProbe）。
+            if (result.tierUsed == AudioTier.TIER1 && result.afString.contains("asplit") &&
+                tier1ParallelPassedLocal == null
+            ) {
+                scheduleTier1ParallelProbe()
             }
             surroundProbeJob?.cancel()
             if (audioSettings.surroundLevel != "OFF" && surroundMultichannel == null) {
@@ -541,6 +577,59 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
                 applyAudioSettingsNow()
             }
         }
+    }
+
+    /**
+     * Tier1 并联图现场探测（殿堂级 Phase 1，与 Tier2 探测同构）：
+     * 下发 asplit/amix 并联链后等 300ms 读回 af 属性，读回含 asplit 且含
+     * amix = mpv 接受了并联图；读回为空/缺任一/读不到 = 被拒，置
+     * tier1ParallelPassedLocal=false 并立刻按串行回退链重建下发
+     * （applyAudioSettingsNow 读该标志传 tier1ParallelFallback=true），
+     * 绝不留被拒的图。局限同 Tier2 探测：只能证明图被接受，不能证明
+     * 输出电平正常，靠用户真机听感确认；有怀疑一律按失败回退串行。
+     */
+    private fun scheduleTier1ParallelProbe() {
+        tier1ParallelProbeJob?.cancel()
+        tier1ParallelProbeJob = scope.launch {
+            delay(300)
+            if (tier1ParallelPassedLocal != null) return@launch
+            val mpv = view?.mpv ?: return@launch
+            val readback = runCatching { mpv.getPropertyString("af") }.getOrNull()
+            if (readback != null && readback.contains("asplit") && readback.contains("amix")) {
+                tier1ParallelPassedLocal = true
+                Log.d("MpvEngine", "tier1 parallel probe PASS: af readback contains asplit/amix")
+                onAudioTier1ParallelProbe?.invoke(true)
+            } else {
+                tier1ParallelPassedLocal = false
+                Log.d(
+                    "MpvEngine",
+                    "tier1 parallel probe FAIL: af readback='$readback', falling back to serial chain",
+                )
+                onAudioTier1ParallelProbe?.invoke(false)
+                applyAudioSettingsNow()
+            }
+        }
+    }
+
+    /**
+     * 老设备判定（殿堂级 Phase 1）：总内存 <2GB 视为低配，通用 EQ 缩减为
+     * 6 段。与 ViewModel 的 AUTO Tier2 内存门槛（>=2GB）同一信号、同一界线；
+     * 读不到内存信息时按低配处理（宁可少两段 EQ，不冒老盒子卡顿风险）。
+     * 结果缓存，本实例只读一次。
+     */
+    private fun isLowEndDevice(): Boolean {
+        val cached = lowEndDeviceCached
+        if (cached != null) return cached
+        val totalMem = runCatching {
+            val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            val info = ActivityManager.MemoryInfo()
+            am.getMemoryInfo(info)
+            info.totalMem
+        }.getOrDefault(0L)
+        val lowEnd = totalMem < 2L * 1024 * 1024 * 1024
+        lowEndDeviceCached = lowEnd
+        Log.d("MpvEngine", "lowEndDevice=$lowEnd (totalMem=${totalMem / (1024 * 1024)}MB)")
+        return lowEnd
     }
 
     /**

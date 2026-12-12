@@ -130,6 +130,7 @@ class MainActivity : ComponentActivity() {
         // 只接线，不加任何根布局按键拦截（电视卡顿教训，遥控仍走 dispatchKeyEvent）。
         controller.onAudioStreamKind = { kind -> vm.onAudioStreamKind(kind) }
         controller.onAudioTier2Probe = { passed -> vm.onAudioTier2ProbeResult(passed) }
+        controller.onAudioTier1ParallelProbe = { passed -> vm.onAudioTier1ParallelProbeResult(passed) }
         // 画质后置静默挂链（2026-12-12）：滤镜在稳定后自动挂上，不弹任何提示。
         vm.onAspectChange = { aspect -> controller.setAspect(aspect) }
         controller.setAspect(vm.aspect.value)
@@ -162,6 +163,7 @@ class MainActivity : ComponentActivity() {
             val pictureSettings by vm.pictureSettings.collectAsState()
             val audioSettings by vm.audioSettings.collectAsState()
             val audioStreamKind by vm.audioStreamKind.collectAsState()
+            val audioTier1ParallelProbePassed by vm.audioTier1ParallelProbePassed.collectAsState()
             val maskStrength by vm.maskStrength.collectAsState()
             val uiScalePercent by vm.uiScalePercent.collectAsState()
 
@@ -182,6 +184,11 @@ class MainActivity : ComponentActivity() {
                     vm.resolvedAudioTier(audioSettings),
                     audioStreamKind,
                 )
+            }
+            // Tier1 并联图探测缓存（殿堂级 Phase 2）：同版本结论喂给引擎，
+            // 已知失败就直接串行回退、不每次启动重探；版本变了变回 null 重探。
+            LaunchedEffect(audioTier1ParallelProbePassed) {
+                controller.setAudioTier1ParallelProbeCached(audioTier1ParallelProbePassed)
             }
             // 按住对比：原片 / 增强切换。
             LaunchedEffect(pictureComparing) {

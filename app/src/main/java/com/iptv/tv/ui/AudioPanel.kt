@@ -52,9 +52,14 @@ import kotlin.math.roundToInt
  * 2 音乐厅氛围（关/小型室内/中型剧场/大型大厅）、3 空间感（近场/中场/远场）、
  * 4 混响延迟（关/咫尺/萦绕/浩瀚）、5 声音延迟（关/轻灵/悠远/空谷）、
  * 6 人声增强（关/清晰/透彻/极致）、7 音量均衡、8 音量增益滑杆（0~+12dB）、
- * 9 内置预设（影院/原声/低音/清澈）、10 耳机预设。
+ * 9 内置预设（影院/原声/低音/清澈/音乐/新闻/体育/游戏，八片两行）、10 耳机预设。
  * 环绕和音乐厅互斥：开了环绕，音乐厅那行变灰点不了；打开音乐厅，环绕回关。
- * 混响延迟只在音乐厅开着时生效、可操作，音乐厅关着时整行变灰点不了。
+ * 殿堂级互斥：音乐厅=中型剧场/大型大厅时，混响延迟与声音延迟两行变灰
+ * （大厅自带充裕空间反射，不再叠加延迟；核心同样忽略存量值），遥控左右/OK
+ * 或触屏点灰行只弹提示、不改值，存量档位保留不清零；小型室内/关时两行可操作
+ * （关时选混响延迟是预存档位，切到小型室内即生效）。
+ * Tier2 探测已确认失败时“极客”小片变灰：点它/遥控移到它只弹
+ * “当前设备不支持极客模式，已使用兼容模式”，不改存量渲染模式。
  * 空间感远场在直播时也允许选（不灰锁）：核心限制混响尾音，ViewModel 弹提示。
  * 增益滑杆：左右 ±1dB 钳住两端不循环，手机点/拖轨道跳到所点位置，改完即生效。
  */
@@ -70,21 +75,37 @@ fun AudioPanel(
     val rowIndex by vm.audioRowIndex.collectAsState()
     fun hl(i: Int) = rowIndex == i
     val surroundOn = settings.surroundLevel != "OFF"
-    val concertHallOn = settings.concertHallLevel != "OFF"
+    // 殿堂级互斥：中型剧场/大型大厅自带充裕空间反射，混响延迟+声音延迟灰锁。
+    val hallBlocksDelays = settings.concertHallLevel == "MEDIUM" || settings.concertHallLevel == "HIGH"
+    // Tier2 探测已确认失败（同版本缓存）：极客小片变灰，尝试选只弹提示。
+    val geekBlocked by vm.audioTier2ProbeFailed.collectAsState()
+    fun promptHallBlocksDelays() {
+        vm.showStatus("大厅自带充裕空间反射，无需额外叠加延迟")
+    }
+    fun promptGeekBlocked() {
+        vm.showStatus("当前设备不支持极客模式，已使用兼容模式")
+    }
     fun change(s: AudioSettings) = onSettingChange(s)
     fun cycleOption(options: List<Pair<String, String>>, current: String, delta: Int, onSelect: (String) -> Unit) {
         val idx = options.indexOfFirst { it.first == current }.takeIf { it >= 0 } ?: 0
         onSelect(options[(idx + delta + options.size) % options.size].first)
     }
     fun selectRenderMode(level: String) {
-        change(settings.copy(renderMode = level))
+        // 极客已确认不支持：触屏点/遥控移到都只弹提示，不改存量渲染模式
+        // （之前存的极客也保留，实际层级由 ViewModel 解析降 Tier1）。
+        if (level == "GEEK" && geekBlocked) promptGeekBlocked()
+        else change(settings.copy(renderMode = level))
     }
     fun selectSurroundLevel(level: String) {
         // 选了某档环绕就关掉音乐厅（互斥）；选“关”不动音乐厅。
         change(settings.copy(surroundLevel = level, concertHallLevel = if (level == "OFF") settings.concertHallLevel else "OFF"))
     }
     fun selectConcertHallLevel(level: String) {
+        // 环绕开着时整行灰锁（互斥）：触屏点灰片也不改（小片可点是为了灰行提示，
+        // 这里静默拦住，和原来点不了的行为一致）。
+        if (surroundOn) return
         // 选了某档音乐厅就把环绕回关（互斥）；选“关”不动环绕。
+        // 选到中/大档不清混响/声音延迟存量档位，只是灰锁+核心忽略。
         change(settings.copy(concertHallLevel = level, surroundLevel = if (level == "OFF") settings.surroundLevel else "OFF"))
     }
     fun selectSpaceLevel(level: String) {
@@ -93,11 +114,14 @@ fun AudioPanel(
         change(settings.copy(spaceLevel = level))
     }
     fun selectReverbDelayLevel(level: String) {
-        // 混响延迟只在音乐厅开着时可操作；音乐厅关着时点不了。
-        if (concertHallOn) change(settings.copy(reverbDelay = level))
+        // 中/大厅灰锁：只弹提示，存量档位保留；小型室内/关可操作。
+        if (hallBlocksDelays) promptHallBlocksDelays()
+        else change(settings.copy(reverbDelay = level))
     }
     fun selectEchoDelayLevel(level: String) {
-        change(settings.copy(echoDelay = level))
+        // 同混响延迟：中/大厅灰锁只弹提示，存量档位保留。
+        if (hallBlocksDelays) promptHallBlocksDelays()
+        else change(settings.copy(echoDelay = level))
     }
     fun selectVocalBoostLevel(level: String) {
         change(settings.copy(vocalBoost = level))
@@ -111,6 +135,8 @@ fun AudioPanel(
         vm.setAudioRows(
             listOf(
                 IptvViewModel.PanelRowAction(
+                    // 渲染模式行：左右/OK 移到极客且探测已失败时，selectRenderMode
+                    // 拦下只弹提示、停在当前档（反方向仍可移开，不会卡死）。
                     onActivate = { cycleOption(AudioSettings.RENDER_MODE_LEVELS, settings.renderMode, 1, ::selectRenderMode) },
                     onCycle = { cycleOption(AudioSettings.RENDER_MODE_LEVELS, settings.renderMode, it, ::selectRenderMode) },
                 ),
@@ -128,13 +154,15 @@ fun AudioPanel(
                     onCycle = { cycleOption(AudioSettings.SPACE_LEVELS, settings.spaceLevel, it, ::selectSpaceLevel) },
                 ),
                 IptvViewModel.PanelRowAction(
-                    // 混响延迟行：音乐厅关着时点不了；左右在四档之间移，OK 往下一档。
-                    onActivate = { if (concertHallOn) cycleOption(AudioSettings.REVERB_DELAY_LEVELS, settings.reverbDelay, 1, ::selectReverbDelayLevel) },
-                    onCycle = { if (concertHallOn) cycleOption(AudioSettings.REVERB_DELAY_LEVELS, settings.reverbDelay, it, ::selectReverbDelayLevel) },
+                    // 混响延迟行：焦点可落上；中/大厅灰锁时左右/OK 只弹提示不改值，
+                    // 小型室内/关时左右在四档之间移，OK 往下一档。
+                    onActivate = { if (hallBlocksDelays) promptHallBlocksDelays() else cycleOption(AudioSettings.REVERB_DELAY_LEVELS, settings.reverbDelay, 1, ::selectReverbDelayLevel) },
+                    onCycle = { if (hallBlocksDelays) promptHallBlocksDelays() else cycleOption(AudioSettings.REVERB_DELAY_LEVELS, settings.reverbDelay, it, ::selectReverbDelayLevel) },
                 ),
                 IptvViewModel.PanelRowAction(
-                    onActivate = { cycleOption(AudioSettings.ECHO_DELAY_LEVELS, settings.echoDelay, 1, ::selectEchoDelayLevel) },
-                    onCycle = { cycleOption(AudioSettings.ECHO_DELAY_LEVELS, settings.echoDelay, it, ::selectEchoDelayLevel) },
+                    // 声音延迟行：同混响延迟，中/大厅灰锁只弹提示。
+                    onActivate = { if (hallBlocksDelays) promptHallBlocksDelays() else cycleOption(AudioSettings.ECHO_DELAY_LEVELS, settings.echoDelay, 1, ::selectEchoDelayLevel) },
+                    onCycle = { if (hallBlocksDelays) promptHallBlocksDelays() else cycleOption(AudioSettings.ECHO_DELAY_LEVELS, settings.echoDelay, it, ::selectEchoDelayLevel) },
                 ),
                 IptvViewModel.PanelRowAction(
                     onActivate = { cycleOption(AudioSettings.VOCAL_BOOST_LEVELS, settings.vocalBoost, 1, ::selectVocalBoostLevel) },
@@ -219,6 +247,8 @@ fun AudioPanel(
                             options = AudioSettings.RENDER_MODE_LEVELS,
                             selected = settings.renderMode,
                             enabled = true,
+                            // 探测失败只灰极客一片，自动/兼容照常；点灰片走提示。
+                            disabledValues = if (geekBlocked) setOf("GEEK") else emptySet(),
                             onSelect = ::selectRenderMode,
                         )
                     }
@@ -283,7 +313,8 @@ fun AudioPanel(
                     }
                 }
                 item {
-                    // 混响延迟：预延迟，只在音乐厅开着时生效、可操作；音乐厅关着时整行变灰、点不了。
+                    // 混响延迟：预延迟；中/大厅灰锁（整行变灰，点/遥控只弹提示），
+                    // 小型室内生效、关时可预存档位。
                     // 标签 + 注释同一行，下面四个小开关：关 / 咫尺 / 萦绕 / 浩瀚，
                     // 再下面一行灰色小字注释各档的毫秒数和听感。
                     Column(
@@ -291,14 +322,14 @@ fun AudioPanel(
                             .fillMaxWidth()
                             .dSlashFocus(hl(4))
                             .padding(vertical = 8.dp)
-                            .alpha(if (concertHallOn) 1f else 0.4f),
+                            .alpha(if (hallBlocksDelays) 0.4f else 1f),
                     ) {
                         LabelWithNote(label = "混响延迟", note = "混响越晚空间感越远")
                         Spacer(Modifier.height(10.dp))
                         CompactChipRow(
                             options = AudioSettings.REVERB_DELAY_LEVELS,
                             selected = settings.reverbDelay,
-                            enabled = concertHallOn,
+                            enabled = !hallBlocksDelays,
                             onSelect = ::selectReverbDelayLevel,
                         )
                         Text(
@@ -310,19 +341,21 @@ fun AudioPanel(
                     }
                 }
                 item {
-                    // 声音延迟：独立单次空间回声，不依赖音乐厅；下面四个小开关：关 / 轻灵 / 悠远 / 空谷。
+                    // 声音延迟：独立单次空间回声；中/大厅灰锁（整行变灰，只弹提示），
+                    // 小型室内/关可操作。下面四个小开关：关 / 轻灵 / 悠远 / 空谷。
                     Column(
                         Modifier
                             .fillMaxWidth()
                             .dSlashFocus(hl(5))
-                            .padding(vertical = 8.dp),
+                            .padding(vertical = 8.dp)
+                            .alpha(if (hallBlocksDelays) 0.4f else 1f),
                     ) {
                         LabelWithNote(label = "声音延迟", note = "独立回声")
                         Spacer(Modifier.height(10.dp))
                         CompactChipRow(
                             options = AudioSettings.ECHO_DELAY_LEVELS,
                             selected = settings.echoDelay,
-                            enabled = true,
+                            enabled = !hallBlocksDelays,
                             onSelect = ::selectEchoDelayLevel,
                         )
                     }
@@ -381,22 +414,31 @@ fun AudioPanel(
                     }
                 }
                 item {
-                    // 内置预设：标题 + 通用四个小片（影院/原声/低音/清澈）同一行组。
-                    Column(Modifier.fillMaxWidth()) {
+                    // 内置预设：标题 + 通用八个小片（影院/原声/低音/清澈/音乐/新闻/
+                    // 体育/游戏，来源 GENERIC_PRESET_LABELS）。右半面板一行放不下八片，
+                    // 拆两行每行四片（片宽不变）；整组一个焦点高亮，遥控左右在八档
+                    // 之间循环（行动作不变），滚动跟随仍按 11 行 item 对应。
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .dSlashFocus(hl(9))
+                            .padding(vertical = 8.dp),
+                    ) {
                         Text(
                             text = "内置预设",
                             color = Color.White,
                             fontSize = 22.sp,
                             fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
+                            modifier = Modifier.padding(bottom = 2.dp),
                         )
-                        CompactChipRow(
-                            options = AudioSettings.GENERIC_PRESET_LABELS,
-                            selected = settings.preset,
-                            enabled = true,
-                            highlighted = hl(9),
-                            onSelect = { change(settings.copy(preset = it)) },
-                        )
+                        AudioSettings.GENERIC_PRESET_LABELS.chunked(4).forEach { chunk ->
+                            CompactChipRow(
+                                options = chunk,
+                                selected = settings.preset,
+                                enabled = true,
+                                onSelect = { change(settings.copy(preset = it)) },
+                            )
+                        }
                     }
                 }
                 item {
@@ -513,13 +555,17 @@ private fun AudioSwitchRow(
 }
 
 /** 紧凑选项行：小片贴着文字、不拉宽（和画质面板 OptionRow 的等宽拉伸不一样）；
- *  触屏直接点选项，遥控左右在选项之间移。 */
+ *  触屏直接点选项，遥控左右在选项之间移。
+ *  enabled=false 是整行灰显（alpha）；disabledValues 是单片灰显（如极客）。
+ *  小片始终可点：灰行/灰片的点按交给 onSelect 守卫处理（弹提示或静默拦住），
+ *  这样触屏点灰项也有反馈，和遥控左右/OK 的提示行为一致。 */
 @Composable
 private fun CompactChipRow(
     options: List<Pair<String, String>>,
     selected: String,
     enabled: Boolean,
     highlighted: Boolean = false,
+    disabledValues: Set<String> = emptySet(),
     onSelect: (String) -> Unit,
 ) {
     Row(
@@ -534,7 +580,8 @@ private fun CompactChipRow(
             val isSelected = value == selected
             Box(
                 Modifier
-                    .clickable(enabled = enabled) { onSelect(value) }
+                    .alpha(if (value in disabledValues) 0.4f else 1f)
+                    .clickable { onSelect(value) }
                     .background(
                         if (isSelected) IptvColors.Cyan.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.10f),
                         RoundedCornerShape(12.dp),

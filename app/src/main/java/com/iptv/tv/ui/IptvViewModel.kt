@@ -266,6 +266,18 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
      *  版本对不上（升级过）视为没测过，下次用到 Tier2 时重测。 */
     private val _audioTier2ProbeResult = MutableStateFlow<String?>(null)
     private val _audioTier2ProbeVersion = MutableStateFlow<String?>(null)
+    /** Tier2 已确认失败（同版本缓存 FAIL）：面板据此把“极客”小片变灰。
+     *  没测过/版本过期/通过都是 false（极客可点，现场探测兜底）。 */
+    private val _audioTier2ProbeFailed = MutableStateFlow(false)
+    val audioTier2ProbeFailed: StateFlow<Boolean> = _audioTier2ProbeFailed.asStateFlow()
+    /** Tier1 并联图（asplit/amix）探测缓存（殿堂级 Phase 2，与 Tier2 同模式）：
+     *  结果 "PASS"/"FAIL" + 版本指纹（App versionName），版本对不上视为没测过。 */
+    private val _audioTier1ParallelProbeResult = MutableStateFlow<String?>(null)
+    private val _audioTier1ParallelProbeVersion = MutableStateFlow<String?>(null)
+    /** Tier1 并联探测结论：true=通过，false=失败（引擎直接串行回退、不再探），
+     *  null=没测过/版本过期（引擎下发并联图后现场测）。MainActivity 把它喂给引擎。 */
+    private val _audioTier1ParallelProbePassed = MutableStateFlow<Boolean?>(null)
+    val audioTier1ParallelProbePassed: StateFlow<Boolean?> = _audioTier1ParallelProbePassed.asStateFlow()
     private val appVersionName: String = runCatching {
         @Suppress("DEPRECATION")
         app.packageManager.getPackageInfo(app.packageName, 0).versionName
@@ -279,11 +291,38 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
             else -> null
         }
     }
+    /** 缓存（结果/版本任一）变化后刷新面板用的失败标志。 */
+    private fun refreshTier2ProbeFailed() {
+        _audioTier2ProbeFailed.value = tier2ProbePassed() == false
+    }
+    /** Tier1 并联探测结论（同版本才算数，规则同 tier2ProbePassed）。 */
+    private fun tier1ParallelProbePassed(): Boolean? {
+        if (_audioTier1ParallelProbeVersion.value != appVersionName) return null
+        return when (_audioTier1ParallelProbeResult.value) {
+            "PASS" -> true
+            "FAIL" -> false
+            else -> null
+        }
+    }
+    private fun refreshTier1ParallelProbePassed() {
+        _audioTier1ParallelProbePassed.value = tier1ParallelProbePassed()
+    }
+    /** mpv Tier1 并联图探测完回调：缓存结果（同版本不再探）。不弹提示——
+     *  并联/串行是内部实现，用户无感知；失败时引擎已自动串行回退重下发。 */
+    fun onAudioTier1ParallelProbeResult(passed: Boolean) {
+        _audioTier1ParallelProbeResult.value = if (passed) "PASS" else "FAIL"
+        _audioTier1ParallelProbeVersion.value = appVersionName
+        refreshTier1ParallelProbePassed()
+        viewModelScope.launch {
+            store.setAudioTier1ParallelProbe(if (passed) "PASS" else "FAIL", appVersionName)
+        }
+    }
     /** mpv 探测完回调：缓存结果；失败且用户选的是极客/自动时提示一次
      *  （探测只在没缓存时跑，天然不会刷屏）。用户的渲染模式选择不被改写。 */
     fun onAudioTier2ProbeResult(passed: Boolean) {
         _audioTier2ProbeResult.value = if (passed) "PASS" else "FAIL"
         _audioTier2ProbeVersion.value = appVersionName
+        refreshTier2ProbeFailed()
         viewModelScope.launch {
             store.setAudioTier2Probe(if (passed) "PASS" else "FAIL", appVersionName)
         }
@@ -655,10 +694,28 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         viewModelScope.launch {
-            store.audioTier2ProbeResult.collect { _audioTier2ProbeResult.value = it }
+            store.audioTier2ProbeResult.collect {
+                _audioTier2ProbeResult.value = it
+                refreshTier2ProbeFailed()
+            }
         }
         viewModelScope.launch {
-            store.audioTier2ProbeVersion.collect { _audioTier2ProbeVersion.value = it }
+            store.audioTier2ProbeVersion.collect {
+                _audioTier2ProbeVersion.value = it
+                refreshTier2ProbeFailed()
+            }
+        }
+        viewModelScope.launch {
+            store.audioTier1ParallelProbeResult.collect {
+                _audioTier1ParallelProbeResult.value = it
+                refreshTier1ParallelProbePassed()
+            }
+        }
+        viewModelScope.launch {
+            store.audioTier1ParallelProbeVersion.collect {
+                _audioTier1ParallelProbeVersion.value = it
+                refreshTier1ParallelProbePassed()
+            }
         }
         viewModelScope.launch {
             store.showChannelNumbers.collect { _showChannelNumbers.value = it }

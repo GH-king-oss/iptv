@@ -77,6 +77,15 @@ interface PlayerEngine {
     /** Tier2 探测结果回调：true=afir 链被 mpv 接受，false=被拒已自动降 Tier1。
      *  ViewModel 负责缓存（AppStore）与提示；引擎不存盘。默认空实现。 */
     fun setOnAudioTier2Probe(cb: ((Boolean) -> Unit)?) {}
+    /** Tier1 并联图（asplit/amix）探测结果回调（殿堂级 Phase 2）：true=并联图被
+     *  mpv 接受，false=被拒已自动串行回退。ViewModel 负责缓存（AppStore）。
+     *  默认空实现（Media3 忽略）。 */
+    fun setOnAudioTier1ParallelProbe(cb: ((Boolean) -> Unit)?) {}
+    /** 把同版本缓存的 Tier1 并联探测结论喂给引擎（殿堂级 Phase 2）：
+     *  false=已知被拒，引擎从一开始就串行回退、不再下发并联图重探；
+     *  true=已知通过，不再探；null=没测过/版本过期，下发后现场测。
+     *  默认空实现（Media3 忽略）。 */
+    fun setAudioTier1ParallelProbeCached(passed: Boolean?) {}
     /** 当前流是否直播（只读，供分类器输入）：Media3 可用 isCurrentMediaItemLive 实现；
      *  本次未改 Media3Engine（不在暂存文件集内、且音效只走 mpv），默认 null=未知，
      *  分类器按直播安全处理。mpv 路径同样传 null，只靠 duration/seekable。 */
@@ -120,6 +129,11 @@ class PlayerController(
      *  引擎新建时在 ensureEngine 里重新挂上，切引擎/重置后不丢。 */
     var onAudioStreamKind: ((AudioStreamKind) -> Unit)? = null
     var onAudioTier2Probe: ((Boolean) -> Unit)? = null
+    /** Tier1 并联图探测结果回调（殿堂级 Phase 2，MainActivity 接到 ViewModel）。 */
+    var onAudioTier1ParallelProbe: ((Boolean) -> Unit)? = null
+    /** 同版本缓存的 Tier1 并联探测结论：引擎还没建时先存这儿，ensureEngine
+     *  建引擎时喂进去；引擎已建时 setAudioTier1ParallelProbeCached 直接转发。 */
+    private var audioTier1ParallelProbeCached: Boolean? = null
     /** 首帧看门狗（2026-12-12）：mpv 开始加载后 FIRST_FRAME_TIMEOUT_MS 内
      *  还没出画面（没进 PLAYING）就当启动失败，回调 onMpvStartupTimeout。
      *  只对 mpv 起作用，Media3 不走这条（Media3 的失败走原有 ERROR 路径）。 */
@@ -190,6 +204,8 @@ class PlayerController(
                     it.setOnMpvStartupTimeout { onMpvStartupTimeout?.invoke() }
                     it.setOnAudioStreamKind { kind -> onAudioStreamKind?.invoke(kind) }
                     it.setOnAudioTier2Probe { ok -> onAudioTier2Probe?.invoke(ok) }
+                    it.setOnAudioTier1ParallelProbe { ok -> onAudioTier1ParallelProbe?.invoke(ok) }
+                    it.setAudioTier1ParallelProbeCached(audioTier1ParallelProbeCached)
                 }
             }.getOrElse {
                 onEngineError("播放器创建失败：${it::class.java.simpleName}: ${it.message}")
@@ -387,6 +403,15 @@ class PlayerController(
      *  只改音频属性（af/audio-delay），不重载视频；Media3 忽略。 */
     fun applyAudioSettings(settings: AudioSettings, tier: AudioTier, streamKind: AudioStreamKind) {
         runCatching { engine?.applyAudioSettings(settings, tier, streamKind) }
+    }
+
+    /** 同版本缓存的 Tier1 并联探测结论转给当前引擎（殿堂级 Phase 2）：
+     *  先存控制器（引擎后建时 ensureEngine 补喂），引擎已建则立刻转发；
+     *  Media3 忽略。缓存读出前引擎可能已下发并联图，喂到 false 时引擎
+     *  自己串行重下发（只改 af/audio-delay，不重载视频）。 */
+    fun setAudioTier1ParallelProbeCached(passed: Boolean?) {
+        audioTier1ParallelProbeCached = passed
+        runCatching { engine?.setAudioTier1ParallelProbeCached(passed) }
     }
 
     /** 当前流是否直播（只读，分类器输入）；引擎没实现/读不到返回 null。 */

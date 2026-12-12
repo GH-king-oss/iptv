@@ -157,7 +157,9 @@ data class HeadphonePreset(val preampDb: Double, val filters: List<EqFilter>)
  * 声音延迟 OFF=关、LOW=轻灵（113ms）、MEDIUM=悠远（211ms）、HIGH=空谷（337ms）：
  * 独立单次回声，不依赖音乐厅。
  * 人声增强 OFF=关、LOW=清晰、MEDIUM=透彻、HIGH=极致：3000Hz 单峰，+2.5/+4.0/+5.5dB。
- * 预设 ORIGINAL=原声（平直）、CINEMA=影院、BASS=低音、CLEAR=清澈；
+ * 预设 ORIGINAL=原声（平直）、CINEMA=影院、BASS=低音、CLEAR=清澈、
+ * MUSIC=音乐、NEWS=新闻、SPORTS=体育、GAME=游戏（殿堂级新增四档，
+ * 面板顺序 影院/原声/低音/清澈/音乐/新闻/体育/游戏）；
  * AKG/Sony/AirPods 是 AutoEq 十段实测曲线（见 HEADPHONE_PRESETS）。
  * V1.2 新增：渲染模式 renderMode AUTO=自动/COMPAT=兼容（锁 Tier1 aecho）/
  * GEEK=极客（锁 Tier2 afir 卷积，探测未过自动降 Tier1）；空间感 spaceLevel
@@ -224,30 +226,40 @@ data class AudioSettings(
          * 旧等比倍增 40/80/160 易梳状滤波金属感）+ DeepSeek 输出音量递进（0.4/0.6/0.75，
          * 大厅旧 0.9 易削波）；中/大档 4 抽头漫反射。
          * V1.2 起音乐厅参数改由 AudioEngine 按（音乐厅×空间感）矩阵生成，
-         * 本表保留只为兼容旧引用，不再参与构建。 */
+         * 殿堂级 Phase 1 起 Tier1 密抽头参数在 AudioEngine.HALL_BASE，
+         * 本表保留只为兼容旧引用，不再参与构建，数值已过期勿再引用。 */
         val CONCERT_HALL_AECHO: Map<String, String> = mapOf(
             "LOW" to "aecho=0.85:0.4:23|47|89:0.22|0.14|0.08",
             "MEDIUM" to "aecho=0.80:0.6:43|89|167|251:0.32|0.22|0.14|0.08",
             "HIGH" to "aecho=0.75:0.75:67|131|223|337:0.42|0.30|0.20|0.11",
         )
-        /** 通用预设（面板第一行顺序：影院 / 原声 / 低音 / 清澈）。 */
+        /** 通用预设（面板顺序：影院 / 原声 / 低音 / 清澈 / 音乐 / 新闻 / 体育 / 游戏）。
+         *  Phase 2 面板直接以本表为预设列表来源（顺序即展示顺序）。 */
         val GENERIC_PRESET_LABELS: List<Pair<String, String>> = listOf(
             "CINEMA" to "影院", "ORIGINAL" to "原声", "BASS" to "低音", "CLEAR" to "清澈",
+            "MUSIC" to "音乐", "NEWS" to "新闻", "SPORTS" to "体育", "GAME" to "游戏",
         )
         val HEADPHONE_PRESET_LABELS: List<Pair<String, String>> = listOf(
             "AKG_K240" to "AKG K240 MKII", "SONY_XM5" to "Sony XM5", "AIRPODS_PRO" to "AirPods Pro",
         )
-        /** 通用预设 10 段增益（频点 31/62/125/250/500/1k/2k/4k/8k/16k Hz）。
-         * 2026-12-09 电视喇叭专用数值：31Hz 电视发不出来（拉高只耗功率破音，故全削减）；
-         * 低频压在 62/125Hz（喇叭能发出来）；250Hz 是电视箱体盒音重灾区（影院/清澈削减）；
-         * 清澈 500Hz +1dB 补人声厚度（砍了 250Hz 又减低频，人声易瘦干；500Hz 高于箱体
-         * 共振区，补厚度不带回浑浊）。原声仍全 0。末端有限幅器兜底。 */
+        /** 通用预设 10 段增益（频点 31/62/125/250/500/1k/2k/4k/8k/16k Hz，
+         *  表示方式不变：频点表 + 每预设 10 个增益，存量 preset 字符串继续有效）。
+         *  殿堂级 Phase 1：影院按新表更新（31Hz -4 深削防电视喇叭破音，62/125
+         *  适度抬升，250 削箱体盒音，人声/细节段抬升，16k 回落防齿音），
+         *  原声仍全 0；新增音乐/新闻/体育/游戏四档（新闻/体育/游戏 31Hz -6、
+         *  低频大幅削减保人声清晰，1k/2k 人声段抬升）；低音/清澈保持原值不动。
+         *  老设备 6 段缩减（62/125/1k/2k/4k/8k）由 AudioChainBuilder 的
+         *  lowEndDevice 标志在构建时做，本表始终存完整 10 段。末端有限幅器兜底。 */
         val GENERIC_BAND_FREQS: List<Int> = listOf(31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000)
         val GENERIC_PRESET_GAINS: Map<String, List<Double>> = mapOf(
             "ORIGINAL" to listOf(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
-            "CINEMA" to listOf(-2.0, 5.0, 4.5, -1.5, -1.0, 1.0, 2.5, 3.5, 3.0, 2.0),
+            "CINEMA" to listOf(-4.0, 2.0, 2.5, -2.0, 0.0, 2.0, 3.0, 1.5, 0.0, -2.0),
             "BASS" to listOf(-3.0, 7.5, 8.0, 1.5, -2.0, -1.5, 1.0, 2.0, 2.5, 1.5),
             "CLEAR" to listOf(-4.0, -2.0, -1.0, -3.0, 1.0, 2.0, 4.0, 5.0, 5.0, 4.5),
+            "MUSIC" to listOf(-4.0, 3.0, 3.0, -1.0, 0.0, 1.0, 2.0, 2.0, 1.0, 1.0),
+            "NEWS" to listOf(-6.0, -6.0, -3.0, 1.0, 0.0, 3.0, 3.0, 1.0, -2.0, -2.0),
+            "SPORTS" to listOf(-6.0, -4.0, -2.0, -2.0, 0.0, 3.0, 3.0, 2.0, -3.0, -2.0),
+            "GAME" to listOf(-6.0, -4.0, -2.0, -1.0, 0.0, 2.0, 3.0, 2.0, -3.0, -2.0),
         )
         /** 环绕后环声道增益：低/中/高（前声道保持原音量，只调后环）。 */
         val SURROUND_REAR_GAIN: Map<String, Double> = mapOf(
