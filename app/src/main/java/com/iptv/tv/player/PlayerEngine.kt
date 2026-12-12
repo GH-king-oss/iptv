@@ -3,6 +3,8 @@ package com.iptv.tv.player
 import android.content.Context
 import android.view.View
 import com.iptv.tv.data.AspectMode
+import com.iptv.tv.audio.AudioStreamKind
+import com.iptv.tv.audio.AudioTier
 import com.iptv.tv.data.AudioSettings
 import com.iptv.tv.data.PictureSettings
 import kotlinx.coroutines.CoroutineScope
@@ -63,6 +65,22 @@ interface PlayerEngine {
     fun applyPictureSettings(settings: PictureSettings) {}
     /** 音效设置：默认空实现（Media3 忽略）；mpv 重写应用音频滤镜链。 */
     fun applyAudioSettings(settings: AudioSettings) {}
+    /** V1.2 音效：带已解析渲染层级与直播/点播分类下发（ViewModel 解析渲染模式，
+     *  引擎只负责构建+下发 af/audio-delay，绝不重载视频）。默认退回旧入口，
+     *  Media3 不重写即继续忽略全部音效，播放行为不变。 */
+    fun applyAudioSettings(settings: AudioSettings, tier: AudioTier, streamKind: AudioStreamKind) {
+        applyAudioSettings(settings)
+    }
+    /** 引擎探到的直播/点播分类回调（mpv 读 duration/seekable 后分类上报，
+     *  ViewModel 存状态供面板提示与下次下发）。默认空实现。 */
+    fun setOnAudioStreamKind(cb: ((AudioStreamKind) -> Unit)?) {}
+    /** Tier2 探测结果回调：true=afir 链被 mpv 接受，false=被拒已自动降 Tier1。
+     *  ViewModel 负责缓存（AppStore）与提示；引擎不存盘。默认空实现。 */
+    fun setOnAudioTier2Probe(cb: ((Boolean) -> Unit)?) {}
+    /** 当前流是否直播（只读，供分类器输入）：Media3 可用 isCurrentMediaItemLive 实现；
+     *  本次未改 Media3Engine（不在暂存文件集内、且音效只走 mpv），默认 null=未知，
+     *  分类器按直播安全处理。mpv 路径同样传 null，只靠 duration/seekable。 */
+    fun currentStreamIsLive(): Boolean? = null
     /** 按住对比：true 显示原片（全部增强临时关闭），false 恢复当前增强设置。 */
     fun setCompareOriginal(showOriginal: Boolean) {}
     /** 画质诊断：读回 mpv 实际状态 + 磁盘着色器文件，供面板显示排查。 */
@@ -98,6 +116,10 @@ class PlayerController(
     /** 默认 mpv 启动失败回调：首帧看门狗超时或 mpv 创建抛错时调，MainActivity 接到
      *  ViewModel 的 onMpvStartupFailed（弹提示 + 切回 Media3）。 */
     var onMpvStartupTimeout: (() -> Unit)? = null
+    /** V1.2 音效回调（MainActivity 接到 ViewModel）：分类上报 + Tier2 探测结果。
+     *  引擎新建时在 ensureEngine 里重新挂上，切引擎/重置后不丢。 */
+    var onAudioStreamKind: ((AudioStreamKind) -> Unit)? = null
+    var onAudioTier2Probe: ((Boolean) -> Unit)? = null
     /** 首帧看门狗（2026-12-12）：mpv 开始加载后 FIRST_FRAME_TIMEOUT_MS 内
      *  还没出画面（没进 PLAYING）就当启动失败，回调 onMpvStartupTimeout。
      *  只对 mpv 起作用，Media3 不走这条（Media3 的失败走原有 ERROR 路径）。 */
@@ -166,6 +188,8 @@ class PlayerController(
                     it.setOnError { msg -> onEngineError(msg) }
                     // 启动失败回调只对 mpv 有意义，Media3 拿默认空实现。
                     it.setOnMpvStartupTimeout { onMpvStartupTimeout?.invoke() }
+                    it.setOnAudioStreamKind { kind -> onAudioStreamKind?.invoke(kind) }
+                    it.setOnAudioTier2Probe { ok -> onAudioTier2Probe?.invoke(ok) }
                 }
             }.getOrElse {
                 onEngineError("播放器创建失败：${it::class.java.simpleName}: ${it.message}")
@@ -358,6 +382,16 @@ class PlayerController(
     fun applyAudioSettings(settings: AudioSettings) {
         runCatching { engine?.applyAudioSettings(settings) }
     }
+
+    /** V1.2 音效转给当前引擎：设置 + 已解析层级 + 直播/点播分类。
+     *  只改音频属性（af/audio-delay），不重载视频；Media3 忽略。 */
+    fun applyAudioSettings(settings: AudioSettings, tier: AudioTier, streamKind: AudioStreamKind) {
+        runCatching { engine?.applyAudioSettings(settings, tier, streamKind) }
+    }
+
+    /** 当前流是否直播（只读，分类器输入）；引擎没实现/读不到返回 null。 */
+    fun currentStreamIsLive(): Boolean? =
+        runCatching { engine?.currentStreamIsLive() }.getOrNull()
 
     /** 按住对比：原片 / 增强切换，转给当前引擎。 */
     fun setCompareOriginal(showOriginal: Boolean) {

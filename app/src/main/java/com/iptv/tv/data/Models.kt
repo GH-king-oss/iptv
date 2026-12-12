@@ -1,5 +1,9 @@
 package com.iptv.tv.data
 
+import com.iptv.tv.audio.AudioChainBuilder
+import com.iptv.tv.audio.AudioStreamKind
+import com.iptv.tv.audio.AudioTier
+
 /** 频道：一个频道可有多个线路（手动切换，不自动换——用户已定不要自动换线路）。 */
 data class Channel(
     val id: String,               // 频道唯一 id：优先 tvg-id，否则按“分组+名字”生成
@@ -155,6 +159,13 @@ data class HeadphonePreset(val preampDb: Double, val filters: List<EqFilter>)
  * 人声增强 OFF=关、LOW=清晰、MEDIUM=透彻、HIGH=极致：3000Hz 单峰，+2.5/+4.0/+5.5dB。
  * 预设 ORIGINAL=原声（平直）、CINEMA=影院、BASS=低音、CLEAR=清澈；
  * AKG/Sony/AirPods 是 AutoEq 十段实测曲线（见 HEADPHONE_PRESETS）。
+ * V1.2 新增：渲染模式 renderMode AUTO=自动/COMPAT=兼容（锁 Tier1 aecho）/
+ * GEEK=极客（锁 Tier2 afir 卷积，探测未过自动降 Tier1）；空间感 spaceLevel
+ * NEAR=近场/MID=中场（默认）/FAR=远场，与音乐厅档位组成参数融合矩阵；
+ * 声音增益 volumeGainDb 0..+12dB（空间化开时实际生效上限由 AudioEngine
+ * 按均衡状态收紧到 +3/+6，见 AudioEngine.kt 文件头注释）。
+ * 链的实际构建在 com.iptv.tv.audio.AudioChainBuilder（可移植核心），
+ * 本类只存设置与预设常量表。
  */
 data class AudioSettings(
     val surroundLevel: String = "OFF",
@@ -164,8 +175,19 @@ data class AudioSettings(
     val vocalBoost: String = "OFF",
     val volumeLeveling: Boolean = false,
     val preset: String = "ORIGINAL",
+    val renderMode: String = "AUTO",
+    val spaceLevel: String = "MID",
+    val volumeGainDb: Int = 0,
 ) {
     companion object {
+        /** 音效渲染模式（V1.2）：自动按设备+探测选 Tier，兼容锁 Tier1，极客锁 Tier2。 */
+        val RENDER_MODE_LEVELS: List<Pair<String, String>> = listOf(
+            "AUTO" to "自动", "COMPAT" to "兼容", "GEEK" to "极客",
+        )
+        /** 空间感（V1.2）：近场贴耳 / 中场（默认）/ 远场深邃，与音乐厅档位组成矩阵。 */
+        val SPACE_LEVELS: List<Pair<String, String>> = listOf(
+            "NEAR" to "近场", "MID" to "中场", "FAR" to "远场",
+        )
         /** 环绕档位（面板四个小开关的顺序；只改名，参数不动）。 */
         val SURROUND_LEVELS: List<Pair<String, String>> = listOf(
             "OFF" to "关", "LOW" to "临境", "MEDIUM" to "磅礴", "HIGH" to "穹顶",
@@ -200,7 +222,9 @@ data class AudioSettings(
         /** 音乐厅混响 aecho 参数（in_gain:out_gain:delays:decays）。
          * 2026-12-09 黄金值：Gemini 互质延迟（23/47/89、43/89/167/251、67/131/223/337，
          * 旧等比倍增 40/80/160 易梳状滤波金属感）+ DeepSeek 输出音量递进（0.4/0.6/0.75，
-         * 大厅旧 0.9 易削波）；中/大档 4 抽头漫反射。 */
+         * 大厅旧 0.9 易削波）；中/大档 4 抽头漫反射。
+         * V1.2 起音乐厅参数改由 AudioEngine 按（音乐厅×空间感）矩阵生成，
+         * 本表保留只为兼容旧引用，不再参与构建。 */
         val CONCERT_HALL_AECHO: Map<String, String> = mapOf(
             "LOW" to "aecho=0.85:0.4:23|47|89:0.22|0.14|0.08",
             "MEDIUM" to "aecho=0.80:0.6:43|89|167|251:0.32|0.22|0.14|0.08",
@@ -291,25 +315,15 @@ data class AudioSettings(
         )
 
         /**
-         * 把音效设置拼成一条 mpv af 音频滤镜链。
-         * 顺序（固定 7 步，关掉的环节直接跳过）：1 音量（preamp）→ 2 均衡器（预设）
-         * → 3 人声增强 → 4 环绕上混或音乐厅混响（混响延迟偏移量直接折进音乐厅 aecho
-         * 的延迟节点）→ 5 声音延迟（独立回声）→ 6 音量均衡 → 7 限幅器。
-         * 全关且预设原声时返回 ""（af 清空）。
-         * outputChannels 是 mpv 实际输出声道数（MpvEngine 探出来的）：>2 才真上混 5.1，
-         * 立体声（<=2）时环绕改成立体声加宽——5.1 上混在立体声喇叭上会被混回立体声、
-         * 听不出变化；加宽直接拉大左右差，立体声喇叭也听得出。默认 2（加宽，安全）。
+         * 把音效设置拼成一条 mpv af 音频滤镜链（兼容入口）。
          *
-         * 均衡器不用 FFmpeg 8.1 的 anequalizer：它在 8.1 里只有 params 一个选项，
-         * 格式是 "c0 f=1000 w=200 g=3"（空格分隔、无宽窄类型），而且全部滤波器
-         * 都是带通峰值设计，没有低架/高架——AutoEq 的 LS/HS 没法忠实表达。
-         * 改用单段 biquad 滤波器直连：LS→lowshelf、HS→highshelf、PK→equalizer，
-         * 频点/增益/Q 与 AutoEq 原值一一对应（2026-12-09 在 FFmpeg 8.1.2 上
-         * 实测整条链能建起来、音量变化与预设一致：AKG 在 1kHz -6.1dB，
-         * 低音预设在 60Hz +6.5dB）。
-         * 环绕上混用 pan 立体声→5.1（LFE 必须写 0*c0，裸 0 会被 pan 拒掉）；
-         * 立体声加宽用 extrastereo（m 按档位 1.5/2.5/4.0）；
-         * 音量均衡用 dynaudnorm（直播不用 loudnorm，会抽风）。
+         * V1.2 起实际构建在 com.iptv.tv.audio.AudioChainBuilder（可移植核心）：
+         * 这里只是薄委托，按直播安全档 + Tier1 构建并只取 afString，
+         * 保证现有调用方（MpvEngine.applyAudioSettingsNow）不用改就能编译运行。
+         * Phase 2 会让 MpvEngine 直接调 AudioChainBuilder.build，拿到
+         * audioDelaySec / tierUsed / notes 一并下发与记录；届时本函数可删。
+         * outputChannels 是 mpv 实际输出声道数：>2 环绕真上混 5.1，<=2 立体声加宽。
+         * 全关且预设原声、增益 0 时返回 ""（af 清空）。
          */
         /** 混响延迟：把预延迟偏移量（ms）加到 aecho 的每个延迟节点上。
          * 例：中型剧场 43|89|167|251 +60ms → 103|149|227|311。 */
@@ -327,66 +341,8 @@ data class AudioSettings(
             return listOf(parts[0], parts[1], shifted.toString(), parts[3]).joinToString(":") +
                 if (parts.size > 4) ":" + parts.drop(4).joinToString(":") else ""
         }
-        fun buildAfChain(s: AudioSettings, outputChannels: Int = 2): String {
-            val stages = mutableListOf<String>()
-            val hp = HEADPHONE_PRESETS[s.preset]
-            val gains = GENERIC_PRESET_GAINS[s.preset]
-            // 1. preamp：耳机预设自带负增益，先降音量，防 EQ 提升削波。
-            val preamp = hp?.preampDb ?: 0.0
-            if (preamp != 0.0) stages += "volume=${preamp}dB"
-            // 2. 均衡器：耳机预设 10 只 AutoEq 滤波器；通用预设 10 个固定频点峰值；
-            //    原声（全 0）跳过。增益为 0 的滤波器也跳过。
-            if (hp != null) {
-                for (f in hp.filters) {
-                    if (f.gain == 0.0) continue
-                    stages += when (f.type) {
-                        "LS" -> "lowshelf=f=${f.freq}:width_type=q:width=${f.q}:g=${f.gain}"
-                        "HS" -> "highshelf=f=${f.freq}:width_type=q:width=${f.q}:g=${f.gain}"
-                        else -> "equalizer=f=${f.freq}:width_type=q:width=${f.q}:g=${f.gain}"
-                    }
-                }
-            } else if (gains != null) {
-                for ((i, g) in gains.withIndex()) {
-                    if (g == 0.0) continue
-                    stages += "equalizer=f=${GENERIC_BAND_FREQS[i]}:width_type=q:width=1:g=$g"
-                }
-            }
-            // 3. 人声增强：3000Hz 单峰，Q=1.2，对白更清晰（2026-12-09 定稿：Gemini 版，
-            //    只推 3kHz 一个点；+2.5/+4.0/+5.5dB，3kHz 是人耳最敏感区，上限 +5.5dB 防齿音发冲）。
-            VOCAL_BOOST_GAIN[s.vocalBoost]?.let { g ->
-                stages += "equalizer=f=3000:width_type=q:width=1.2:g=$g"
-            }
-            // 4. 环绕上混（pan 立体声→5.1，后环声道按档位给增益）或音乐厅混响
-            //    （aecho，按档位小型室内/中型剧场/大型大厅）；二者互斥，环绕优先，音乐厅只在环绕关时才进链。
-            //    混响延迟（预延迟偏移）直接折进音乐厅 aecho 的每个延迟节点；音乐厅关着时混响延迟不起作用。
-            //    输出是立体声时环绕改成立体声加宽（extrastereo，m 按档位 1.5/2.5/4.0）：
-            //    5.1 上混在立体声喇叭上会被混回立体声、听不出变化；加宽直接拉大左右差，
-            //    立体声喇叭也听得出。输出多声道（>2）时才真上混 5.1。
-            val rear = SURROUND_REAR_GAIN[s.surroundLevel]
-            if (rear != null) {
-                if (outputChannels > 2) {
-                    stages += "pan=5.1|FL=c0|FR=c1|FC=0.5*c0+0.5*c1|LFE=0*c0|BL=${rear}*c0|BR=${rear}*c1"
-                } else {
-                    val m = SURROUND_WIDEN_M[s.surroundLevel] ?: 2.5
-                    stages += "extrastereo=m=$m"
-                }
-            } else {
-                CONCERT_HALL_AECHO[s.concertHallLevel]?.let { aecho ->
-                    val offset = REVERB_DELAY_MS[s.reverbDelay] ?: 0
-                    stages += shiftAechoDelays(aecho, offset)
-                }
-            }
-            // 5. 声音延迟：独立单次空间回声（单抽头 aecho），不依赖音乐厅；和音乐厅一起开
-            //    就是混响加回声（串联，链尾有限幅器兜底）。
-            ECHO_DELAY_AECHO[s.echoDelay]?.let { stages += it }
-            // 6. 音量均衡：动态归一化，大小声自动拉平（2026-12-09 用户反馈默认太弱听不出：
-            //    帧长 500→250ms 反应更快，最大放大 10→20 倍轻声抬得更高，压缩 0→10 压得更紧；
-            //    峰值上限仍 0.95，帧长仍远长于单个音节，不会在平稳对白上抽吸）。
-            if (s.volumeLeveling) stages += "dynaudnorm=f=250:m=20:s=10"
-            // 7. 限幅器兜底：EQ 提升 + 多效果叠加也不爆音；只限峰，不自动抬音量。
-            if (stages.isNotEmpty()) stages += "alimiter=limit=0.95:level=false"
-            return stages.joinToString(",")
-        }
+        fun buildAfChain(s: AudioSettings, outputChannels: Int = 2): String =
+            AudioChainBuilder.build(s, AudioStreamKind.LIVE, AudioTier.TIER1, null, outputChannels).afString
     }
 }
 

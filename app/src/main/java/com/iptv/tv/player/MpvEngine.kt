@@ -4,6 +4,11 @@ import android.content.Context
 import android.util.AttributeSet
 import android.util.Log
 import android.view.View
+import com.iptv.tv.audio.AudioChainBuilder
+import com.iptv.tv.audio.AudioStreamClassifier
+import com.iptv.tv.audio.AudioStreamKind
+import com.iptv.tv.audio.AudioTier
+import com.iptv.tv.audio.EmbeddedIr
 import com.iptv.tv.data.AspectMode
 import com.iptv.tv.data.AudioSettings
 import com.iptv.tv.data.PictureSettings
@@ -161,6 +166,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             v.mpv.setPropertyString("speed", "1")
             applyPlainPictureSettings()
             applyAudioSettingsNow()
+            scheduleStreamKindRecheck()
         }.onFailure { e ->
             onError?.invoke("mpv 调用失败：${e::class.java.simpleName}: ${e.message}")
             return
@@ -266,6 +272,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             v.mpv.setPropertyString("speed", "1")
             applyPlainPictureSettings()
             applyAudioSettingsNow()
+            scheduleStreamKindRecheck()
         }.onFailure { e ->
             onError?.invoke("mpv 调用失败：${e::class.java.simpleName}: ${e.message}")
             return
@@ -392,32 +399,309 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         applyPictureSettingsNow()
     }
 
+    // ---------- 音效 V1.2 ----------
+
+    /** V1.2 音效下发状态：已解析层级（ViewModel 按渲染模式+探测+内存解析）、
+     *  直播/点播分类、上次实际生效层级（判断要不要走静音切换序列）、
+     *  Tier2 本实例探测状态（null=没测过，测过就不再测，结果回调 ViewModel 缓存）。 */
+    private var audioTier: AudioTier = AudioTier.TIER1
+    private var audioStreamKind: AudioStreamKind = AudioStreamKind.LIVE
+    private var lastAudioTierUsed: AudioTier? = null
+    private var tier2ProbePassedLocal: Boolean? = null
+    private var tier2ProbeJob: Job? = null
+    private var audioUnmuteJob: Job? = null
+    private var audioMutedBySwitch = false
+    private var onAudioStreamKind: ((AudioStreamKind) -> Unit)? = null
+    private var onAudioTier2Probe: ((Boolean) -> Unit)? = null
+    private var irAssetsCopied = false
+
+    override fun setOnAudioStreamKind(cb: ((AudioStreamKind) -> Unit)?) {
+        onAudioStreamKind = cb
+    }
+
+    override fun setOnAudioTier2Probe(cb: ((Boolean) -> Unit)?) {
+        onAudioTier2Probe = cb
+    }
+
     override fun applyAudioSettings(settings: AudioSettings) {
+        // 旧入口（无层级/分类）：按 Tier1 + 直播安全下发，保证旧调用方行为不变。
         audioSettings = settings
+        audioTier = AudioTier.TIER1
         applyAudioSettingsNow()
     }
 
-    /** 把当前音效设置应用到 mpv：按 AudioSettings.buildAfChain 拼好的 af 链写进去。
-     * 全关且预设原声时链是空字符串，af 清空（无滤镜）。
+    override fun applyAudioSettings(
+        settings: AudioSettings,
+        tier: AudioTier,
+        streamKind: AudioStreamKind,
+    ) {
+        audioSettings = settings
+        audioTier = tier
+        audioStreamKind = streamKind
+        applyAudioSettingsNow()
+    }
+
+    /**
+     * 把当前音效设置应用到 mpv（V1.2）：AudioChainBuilder 构建完整链，
+     * af 与 audio-delay 同步下发（链非空 -0.01s 补偿限幅器延迟，直通 0）。
+     * 硬规则：只改 af / audio-delay（+层级切换时的 mute），绝不 loadfile、
+     * 不重建 vo、不重贴 surface——改音效不重载视频。
      * 换台、切引擎新建实例后也要重应用（mpv 新实例不保留旧滤镜，见 load/flushPending）。
      * 环绕按输出声道数走：已探出多声道才真上混 5.1；立体声（或还没探出来）先按上混上，
-     * 探出来是立体声再改加宽——见 scheduleSurroundProbe。 */
+     * 探出来是立体声再改加宽——见 scheduleSurroundProbe（原有行为保留）。
+     *
+     * 静音切换序列（规格 §二 5 步，适配版）：只有实际层级在 Tier1↔Tier2 之间
+     * 真切换时才 mute=yes → 下发 af/audio-delay → 等 200ms → mute=no，防卷积图
+     * 重建的爆音。滑杆/选项的日常改动层级不变，直接下发不静音，保证跟手；
+     * 全关↔Tier1 也不静音（单链增删无爆音风险，静音反而像卡顿）。
+     */
     private fun applyAudioSettingsNow() {
         val mpv = view?.mpv ?: return
+        // 下发前先用 mpv 当前 duration/seekable 刷新分类（读不到就保留上次分类，
+        // 默认 LIVE 直播安全）；分类变了上报 ViewModel（面板远场提示靠它）。
+        refreshStreamKind()
         runCatching {
             val outChannels = when (surroundMultichannel) {
                 true -> 6   // 已探出多声道：真上混
                 false -> 2  // 已探出立体声：加宽
                 null -> 6   // 还没探出来：先上混，让探测读输出来定
             }
-            mpv.setPropertyString("af", AudioSettings.buildAfChain(audioSettings, outputChannels = outChannels))
-            // 音频只改 af 属性：不 loadfile、不重建 vo、不重贴 surface、不碰视频层。
+            // Tier2 本实例已确认失败：直接按 Tier1 构建，绝不再下发 afir 链。
+            val wantTier = if (audioTier == AudioTier.TIER2 && tier2ProbePassedLocal == false) {
+                AudioTier.TIER1
+            } else audioTier
+            val irPath = if (wantTier == AudioTier.TIER2) resolveIrPath() else null
+            val result = AudioChainBuilder.build(
+                audioSettings, audioStreamKind, wantTier, irPath, outChannels,
+            )
+            val tierSwitch = (lastAudioTierUsed == AudioTier.TIER1 && result.tierUsed == AudioTier.TIER2) ||
+                (lastAudioTierUsed == AudioTier.TIER2 && result.tierUsed == AudioTier.TIER1)
+            if (tierSwitch) {
+                audioUnmuteJob?.cancel()
+                runCatching { mpv.setPropertyString("mute", "yes") }
+                audioMutedBySwitch = true
+            }
+            mpv.setPropertyString("af", result.afString)
+            mpv.setPropertyString("audio-delay", result.audioDelaySec.toString())
+            if (tierSwitch) {
+                audioUnmuteJob = scope.launch {
+                    delay(200)
+                    runCatching { view?.mpv?.setPropertyString("mute", "no") }
+                    audioMutedBySwitch = false
+                }
+            }
+            lastAudioTierUsed = result.tierUsed
+            // 音频只改 af/audio-delay 属性：不 loadfile、不重建 vo、不重贴 surface、不碰视频层。
             // 这行日志供 logcat 验证——切音频/改音效时视频层没有重建。
-            Log.d("MpvEngine", "applyAudio: af chain updated, video layer untouched (no loadfile, no vo rebuild, no surface re-attach)")
+            Log.d(
+                "MpvEngine",
+                "applyAudio: tier=${result.tierUsed} kind=$audioStreamKind " +
+                    "gain=${result.finalGainDb}dB delay=${result.audioDelaySec} notes=${result.notes} " +
+                    "af chain updated, video layer untouched (no loadfile, no vo rebuild, no surface re-attach)",
+            )
+            // Tier2 链已下发且本实例还没测过：现场探测 mpv 是否真接受了 afir 图。
+            if (result.tierUsed == AudioTier.TIER2 && tier2ProbePassedLocal == null) {
+                scheduleTier2Probe()
+            }
             surroundProbeJob?.cancel()
             if (audioSettings.surroundLevel != "OFF" && surroundMultichannel == null) {
                 scheduleSurroundProbe()
             }
+        }
+    }
+
+    /**
+     * Tier2 现场探测（规格 §二的工程化落地，诚实版）：
+     * 下发 afir 链后等 300ms 读回 af 属性，读回里含 afir = mpv 接受了卷积图；
+     * 读回为空/不含 afir/读不到 = 被拒，立刻按 Tier1 重建下发（绝不留静音链），
+     * 结果回调 ViewModel 缓存（同版本不再测）。IR 缺失时核心已自动降 Tier1，
+     * 根本走不到这里，也不会误记探测失败。
+     * 局限（必须真机验证）：这只能证明图被接受，不能证明输出非静音——规格 §二
+     * 的 RMS 非静音实测在这里做不到（没有音频电平回读通道）。若 afir 被接受
+     * 但实际静音（amovie 读 IR 失败等），本探测发现不了，靠用户真机听感确认；
+     * 有任何怀疑（读回异常）一律按失败降 Tier1，宁可没卷积不可没声音。
+     */
+    private fun scheduleTier2Probe() {
+        tier2ProbeJob?.cancel()
+        tier2ProbeJob = scope.launch {
+            delay(300)
+            if (tier2ProbePassedLocal != null) return@launch
+            val mpv = view?.mpv ?: return@launch
+            val readback = runCatching { mpv.getPropertyString("af") }.getOrNull()
+            if (readback != null && readback.contains("afir")) {
+                tier2ProbePassedLocal = true
+                Log.d("MpvEngine", "tier2 probe PASS: af readback contains afir")
+                onAudioTier2Probe?.invoke(true)
+            } else {
+                tier2ProbePassedLocal = false
+                Log.d("MpvEngine", "tier2 probe FAIL: af readback='$readback', falling back to Tier1")
+                onAudioTier2Probe?.invoke(false)
+                // 立刻降 Tier1 重下发：applyAudioSettingsNow 里 wantTier 已被本地
+                // 失败标记压到 Tier1，且层级 Tier2→Tier1 会走静音切换序列防爆音。
+                applyAudioSettingsNow()
+            }
+        }
+    }
+
+    /**
+     * IR 文件选择（规格 §四）：供给顺序 ① assets/audio-ir/ 或用户自放的
+     * 真实 IR（filesDir/audio-ir/ 下按空间感选近场 short_early.wav /
+     * 中场 hall_mid.wav / 远场 hall_long.wav，选中的缺失退 hall_mid.wav）；
+     * ② 内嵌真实 IR（EmbeddedIr：维也纳金色大厅 FLAC 一份服务三档，
+     * 运行时 atrim 按预设裁剪尾音，首次 Tier2 需要时懒提取到
+     * hall_mid.flac，71KB 毫秒级，不挡起播）；③ 都没有/提取失败返回 null，核心自动降 Tier1，
+     * 绝不静音。旧版运行时合成的粉红噪声 IR 已移除：桌面实测其卷积
+     * 输出比真实 IR 低约 50dB（afir 增益模型对噪声型 IR 压制极重），
+     * 作兜底等于近乎静音的 Tier2，比降 Tier1 更危险；残留的合成文件
+     * 由 cleanupLegacySyntheticIr 清掉，防其遮挡内嵌真实 IR。
+     */
+    private fun resolveIrPath(): String? {
+        ensureIrAssetsCopied()
+        val dir = appContext.filesDir.resolve("audio-ir")
+        cleanupLegacySyntheticIr(dir)
+        val preferred = when (audioSettings.spaceLevel) {
+            "NEAR" -> "short_early.wav"
+            "FAR" -> "hall_long.wav"
+            else -> "hall_mid.wav"
+        }
+        for (name in listOf(preferred, "hall_mid.wav").distinct()) {
+            val f = dir.resolve(name)
+            if (isUsableIr(f)) return f.absolutePath
+        }
+        if (ensureEmbeddedIrExtracted(dir)) {
+            return dir.resolve(EmbeddedIr.FILE_NAME).absolutePath
+        }
+        return null
+    }
+
+    /**
+     * IR 文件可用性：存在、可读、非半截（>1KB），且文件头是 WAV（RIFF）、
+     * FLAC（fLaC）或 MP3（ID3 标签 / 帧同步字）。amovie 按内容探测格式，
+     * 扩展名只是标注；文件头检查防半截文件被误判可用后让 amovie
+     * 解码失败静音。
+     */
+    private fun isUsableIr(f: java.io.File): Boolean {
+        if (!f.isFile || !f.canRead() || f.length() <= 1024L) return false
+        val header = ByteArray(4)
+        val read = runCatching { f.inputStream().use { it.read(header) } }.getOrDefault(0)
+        if (read < 3) return false
+        val isWav = read == 4 && header.contentEquals("RIFF".toByteArray())
+        val isFlac = read == 4 && header.contentEquals("fLaC".toByteArray())
+        val isMp3 = (header[0] == 'I'.code.toByte() &&
+            header[1] == 'D'.code.toByte() && header[2] == '3'.code.toByte()) ||
+            (header[0] == 0xFF.toByte() && (header[1].toInt() and 0xE0) == 0xE0)
+        return isWav || isFlac || isMp3
+    }
+
+    /**
+     * 把内嵌真实 IR 解码写到 filesDir/audio-ir/hall_mid.flac（缺失/损坏才写，
+     * 已提取且可用直接返回）。先写临时文件再改名，避免中途被杀留半截文件。
+     * 解码/写盘失败返回 false，调用方降 Tier1，绝不静音、绝不崩。
+     */
+    private fun ensureEmbeddedIrExtracted(dir: java.io.File): Boolean {
+        val dest = dir.resolve(EmbeddedIr.FILE_NAME)
+        if (isUsableIr(dest)) return true
+        return runCatching {
+            dir.mkdirs()
+            val tmp = dir.resolve("${EmbeddedIr.FILE_NAME}.tmp")
+            tmp.writeBytes(EmbeddedIr.irBytes())
+            if (!tmp.renameTo(dest)) {
+                tmp.copyTo(dest, overwrite = true)
+                tmp.delete()
+            }
+            val ok = isUsableIr(dest)
+            if (ok) {
+                Log.d(
+                    "MpvEngine",
+                    "embedded IR extracted: ${EmbeddedIr.FILE_NAME} (${EmbeddedIr.BYTE_COUNT} bytes)",
+                )
+            }
+            ok
+        }.getOrDefault(false)
+    }
+
+    /**
+     * 清理旧版运行时合成 IR 的残留（标记文件 + 被标记的合成 wav）：
+     * 合成 IR 卷积输出近乎静音（见 resolveIrPath 注释），且同名
+     * hall_mid.wav 会遮挡内嵌真实 IR，必须清掉。无标记时直接返回，
+     * 每次 resolveIrPath 调用的开销只是一次 isFile 检查。
+     */
+    private fun cleanupLegacySyntheticIr(dir: java.io.File) {
+        val marker = dir.resolve(IR_SYNTHETIC_MARKER)
+        if (!marker.isFile) return
+        runCatching {
+            marker.readLines().forEach { name ->
+                val trimmed = name.trim()
+                if (trimmed.isNotEmpty()) dir.resolve(trimmed).delete()
+            }
+            marker.delete()
+            Log.d("MpvEngine", "legacy synthetic IR cleaned up (superseded by embedded real IR)")
+        }
+    }
+
+    /**
+     * APK assets/audio-ir/ 里的真实 IR 拷到 filesDir（将来供给立体声
+     * 48kHz WAV IR 时走这里，优先级高于内嵌 IR）。只补缺失/损坏的，
+     * 绝不覆盖已有可用文件（用户自放的同名文件优先）。原子写防半截。
+     */
+    private fun ensureIrAssetsCopied() {
+        if (irAssetsCopied) return
+        irAssetsCopied = true
+        val dir = appContext.filesDir.resolve("audio-ir").apply { mkdirs() }
+        val names = runCatching { appContext.assets.list("audio-ir") }.getOrNull() ?: return
+        for (name in names) {
+            val dest = dir.resolve(name)
+            if (isUsableIr(dest)) continue
+            runCatching {
+                val tmp = dir.resolve("$name.tmp")
+                appContext.assets.open("audio-ir/$name").use { input ->
+                    tmp.outputStream().use { output -> input.copyTo(output) }
+                }
+                if (!tmp.renameTo(dest)) {
+                    tmp.copyTo(dest, overwrite = true)
+                    tmp.delete()
+                }
+            }
+        }
+    }
+
+    /**
+     * 读 mpv duration/seekable 刷新直播/点播分类：isLiveFlag 传 null
+     * （mpv 没有可靠的直播标志，Media3 的 isCurrentMediaItemLive 本次未接，
+     * 见 PlayerEngine.currentStreamIsLive 注释），只靠时长+可 seek 判断，
+     * 证据不足分类器给 LIVE/UNKNOWN，都按直播安全档。属性读不到/解析不了
+     * 就保留上次分类不乱跳。换台后 duration 可能晚到：load 后 2 秒再补读一次，
+     * 分类变了就重下发链（IR 裁剪上限跟着变）并上报。
+     */
+    private fun refreshStreamKind() {
+        val mpv = view?.mpv ?: return
+        val duration = runCatching {
+            mpv.getPropertyString("duration")?.toDoubleOrNull()
+        }.getOrNull()
+        val seekable = runCatching {
+            when (mpv.getPropertyString("seekable")) {
+                "yes" -> true
+                "no" -> false
+                else -> null
+            }
+        }.getOrNull()
+        if (duration == null && seekable == null) return
+        val kind = AudioStreamClassifier.classify(null, duration, seekable)
+        if (kind != audioStreamKind) {
+            audioStreamKind = kind
+            onAudioStreamKind?.invoke(kind)
+        }
+    }
+
+    /** 换台后补读分类：duration/seekable 常在 loadfile 后才有值，2 秒后补一次；
+     *  分类变了重下发音效链（只改 af/audio-delay，不碰视频）。 */
+    private fun scheduleStreamKindRecheck() {
+        scope.launch {
+            delay(2_000)
+            val mpv = view?.mpv ?: return@launch
+            val before = audioStreamKind
+            refreshStreamKind()
+            if (audioStreamKind != before) applyAudioSettingsNow()
         }
     }
 
@@ -921,6 +1205,8 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
 
     companion object {
         private const val SHADER_VERSION = "8"
+        /** 旧版运行时合成 IR 的标记文件（仅供 cleanupLegacySyntheticIr 清理残留）。 */
+        private const val IR_SYNTHETIC_MARKER = ".synthetic-ir"
         /** 稳定看门狗：等首帧最长 8 秒（和控制器首帧看门狗同步）。 */
         private const val FIRST_FRAME_WAIT_MS = 8_000L
         /** 稳定看门狗：首帧后连续出帧的稳定窗口，5 秒。 */

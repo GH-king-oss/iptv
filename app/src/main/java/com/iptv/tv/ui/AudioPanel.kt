@@ -3,8 +3,11 @@ package com.iptv.tv.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,11 +15,13 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -27,6 +32,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -34,17 +41,22 @@ import androidx.tv.material3.Text
 import com.iptv.tv.data.AudioSettings
 import com.iptv.tv.theme.IptvColors
 import com.iptv.tv.theme.dSlashFocus
+import kotlin.math.roundToInt
 
 /**
- * 音效面板（mpv 专属）：右侧滑出，单页（无标签）。
+ * 音效面板（mpv 专属，V1.2）：右侧滑出，单页（无标签），共 11 行。
  * 深色毛玻璃，背景跟着主菜单遮罩强度；选中项青色玻璃效果；开关都是滑动开关；
  * 改动即生效、自动保存，没有保存按钮；底部没有提示文字。
- * 遥控器：上下换行、左右改值、OK 确认/切换、返回退出。
- * 行：0 环绕（关/临境/磅礴/穹顶）、1 音乐厅氛围（关/小型室内/中型剧场/大型大厅）、
- * 2 混响延迟（关/咫尺/萦绕/浩瀚）、3 声音延迟（关/轻灵/悠远/空谷）、
- * 4 人声增强（关/清晰/透彻/极致）、5 音量均衡、6 通用预设（影院/原声/低音/清澈）、7 耳机预设。
+ * 遥控器：上下换行（列表跟随焦点滚动）、左右改值、OK 确认/切换、返回退出。
+ * 行：0 音效渲染模式（自动/兼容/极客）、1 环绕（关/临境/磅礴/穹顶）、
+ * 2 音乐厅氛围（关/小型室内/中型剧场/大型大厅）、3 空间感（近场/中场/远场）、
+ * 4 混响延迟（关/咫尺/萦绕/浩瀚）、5 声音延迟（关/轻灵/悠远/空谷）、
+ * 6 人声增强（关/清晰/透彻/极致）、7 音量均衡、8 音量增益滑杆（0~+12dB）、
+ * 9 内置预设（影院/原声/低音/清澈）、10 耳机预设。
  * 环绕和音乐厅互斥：开了环绕，音乐厅那行变灰点不了；打开音乐厅，环绕回关。
  * 混响延迟只在音乐厅开着时生效、可操作，音乐厅关着时整行变灰点不了。
+ * 空间感远场在直播时也允许选（不灰锁）：核心限制混响尾音，ViewModel 弹提示。
+ * 增益滑杆：左右 ±1dB 钳住两端不循环，手机点/拖轨道跳到所点位置，改完即生效。
  */
 @Composable
 fun AudioPanel(
@@ -64,6 +76,9 @@ fun AudioPanel(
         val idx = options.indexOfFirst { it.first == current }.takeIf { it >= 0 } ?: 0
         onSelect(options[(idx + delta + options.size) % options.size].first)
     }
+    fun selectRenderMode(level: String) {
+        change(settings.copy(renderMode = level))
+    }
     fun selectSurroundLevel(level: String) {
         // 选了某档环绕就关掉音乐厅（互斥）；选“关”不动音乐厅。
         change(settings.copy(surroundLevel = level, concertHallLevel = if (level == "OFF") settings.concertHallLevel else "OFF"))
@@ -71,6 +86,11 @@ fun AudioPanel(
     fun selectConcertHallLevel(level: String) {
         // 选了某档音乐厅就把环绕回关（互斥）；选“关”不动环绕。
         change(settings.copy(concertHallLevel = level, surroundLevel = if (level == "OFF") settings.surroundLevel else "OFF"))
+    }
+    fun selectSpaceLevel(level: String) {
+        // 空间感不灰锁：直播选远场也放行（核心限制尾音 + ViewModel 提示），
+        // 存下的 FAR 必须能选、能显示，不能因为当前是直播就点不回去。
+        change(settings.copy(spaceLevel = level))
     }
     fun selectReverbDelayLevel(level: String) {
         // 混响延迟只在音乐厅开着时可操作；音乐厅关着时点不了。
@@ -82,10 +102,18 @@ fun AudioPanel(
     fun selectVocalBoostLevel(level: String) {
         change(settings.copy(vocalBoost = level))
     }
+    fun setVolumeGainDb(db: Int) {
+        change(settings.copy(volumeGainDb = db.coerceIn(0, 12)))
+    }
     // 每行的动作（左右改值 / OK 执行）注册到 ViewModel，Activity 按下标调。
+    // 共 11 行，与下面 LazyColumn 的 11 个 item 一一对应（滚动跟随靠这个对应）。
     SideEffect {
         vm.setAudioRows(
             listOf(
+                IptvViewModel.PanelRowAction(
+                    onActivate = { cycleOption(AudioSettings.RENDER_MODE_LEVELS, settings.renderMode, 1, ::selectRenderMode) },
+                    onCycle = { cycleOption(AudioSettings.RENDER_MODE_LEVELS, settings.renderMode, it, ::selectRenderMode) },
+                ),
                 IptvViewModel.PanelRowAction(
                     onActivate = { cycleOption(AudioSettings.SURROUND_LEVELS, settings.surroundLevel, 1, ::selectSurroundLevel) },
                     onCycle = { cycleOption(AudioSettings.SURROUND_LEVELS, settings.surroundLevel, it, ::selectSurroundLevel) },
@@ -94,6 +122,10 @@ fun AudioPanel(
                     // 音乐厅行：环绕开着时点不了（互斥）；左右在四档之间移，OK 往下一档。
                     onActivate = { if (!surroundOn) cycleOption(AudioSettings.CONCERT_HALL_LEVELS, settings.concertHallLevel, 1, ::selectConcertHallLevel) },
                     onCycle = { if (!surroundOn) cycleOption(AudioSettings.CONCERT_HALL_LEVELS, settings.concertHallLevel, it, ::selectConcertHallLevel) },
+                ),
+                IptvViewModel.PanelRowAction(
+                    onActivate = { cycleOption(AudioSettings.SPACE_LEVELS, settings.spaceLevel, 1, ::selectSpaceLevel) },
+                    onCycle = { cycleOption(AudioSettings.SPACE_LEVELS, settings.spaceLevel, it, ::selectSpaceLevel) },
                 ),
                 IptvViewModel.PanelRowAction(
                     // 混响延迟行：音乐厅关着时点不了；左右在四档之间移，OK 往下一档。
@@ -112,6 +144,11 @@ fun AudioPanel(
                     onActivate = { change(settings.copy(volumeLeveling = !settings.volumeLeveling)) },
                 ),
                 IptvViewModel.PanelRowAction(
+                    // 增益滑杆：左右 ±1dB，钳住 0/+12 两端不循环；OK 往 +1（到顶停住）。
+                    onActivate = { setVolumeGainDb(settings.volumeGainDb + 1) },
+                    onCycle = { setVolumeGainDb(settings.volumeGainDb + it) },
+                ),
+                IptvViewModel.PanelRowAction(
                     onActivate = { cycleOption(AudioSettings.GENERIC_PRESET_LABELS, settings.preset, 1) { change(settings.copy(preset = it)) } },
                     onCycle = { cycleOption(AudioSettings.GENERIC_PRESET_LABELS, settings.preset, it) { change(settings.copy(preset = it)) } },
                 ),
@@ -121,6 +158,12 @@ fun AudioPanel(
                 ),
             )
         )
+    }
+
+    // 列表跟随焦点滚动：遥控上下换行时把焦点行滚进可视区（11 行一屏放不下）。
+    val listState = rememberLazyListState()
+    LaunchedEffect(rowIndex) {
+        listState.animateScrollToItem(rowIndex.coerceIn(0, 10))
     }
 
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
@@ -161,18 +204,32 @@ fun AudioPanel(
                 }
             }
             Spacer(Modifier.height(14.dp))
-            // 跟随焦点滚动（设置页 e95622d 同款）：遥控上下换行时列表滚到指到的行，
-            // 不然下面几行永远看不见、翻不动。音频行号恒 >=0，不用额外判。
-            val listState = rememberLazyListState()
-            LaunchedEffect(rowIndex) { listState.scrollToItem(rowIndex) }
-            LazyColumn(Modifier.fillMaxWidth().weight(1f), state = listState) {
+            LazyColumn(state = listState, modifier = Modifier.fillMaxWidth().weight(1f)) {
+                item {
+                    // 音效渲染模式：自动按设备性能+探测选层级，兼容锁轻量链，极客锁卷积。
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .dSlashFocus(hl(0))
+                            .padding(vertical = 8.dp),
+                    ) {
+                        LabelWithNote(label = "音效渲染模式", note = "自动按设备性能选择")
+                        Spacer(Modifier.height(10.dp))
+                        CompactChipRow(
+                            options = AudioSettings.RENDER_MODE_LEVELS,
+                            selected = settings.renderMode,
+                            enabled = true,
+                            onSelect = ::selectRenderMode,
+                        )
+                    }
+                }
                 item {
                     // 环绕：标签 + 注释同一行（注释跟在标签后面，不另起一行），
                     // 下面四个小开关：关 / 临境 / 磅礴 / 穹顶。
                     Column(
                         Modifier
                             .fillMaxWidth()
-                            .dSlashFocus(hl(0))
+                            .dSlashFocus(hl(1))
                             .padding(vertical = 8.dp),
                     ) {
                         LabelWithNote(label = "环绕", note = "立体声上混 5.1")
@@ -192,7 +249,7 @@ fun AudioPanel(
                     Column(
                         Modifier
                             .fillMaxWidth()
-                            .dSlashFocus(hl(1))
+                            .dSlashFocus(hl(2))
                             .padding(vertical = 8.dp)
                             .alpha(if (surroundOn) 0.4f else 1f),
                     ) {
@@ -207,13 +264,32 @@ fun AudioPanel(
                     }
                 }
                 item {
+                    // 空间感：近场贴耳 / 中场（默认）/ 远场深邃，与音乐厅档位组成矩阵。
+                    // 直播选远场不灰锁：核心限制混响尾音，ViewModel 弹提示。
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .dSlashFocus(hl(3))
+                            .padding(vertical = 8.dp),
+                    ) {
+                        LabelWithNote(label = "空间感", note = "近场贴耳 · 远场深邃")
+                        Spacer(Modifier.height(10.dp))
+                        CompactChipRow(
+                            options = AudioSettings.SPACE_LEVELS,
+                            selected = settings.spaceLevel,
+                            enabled = true,
+                            onSelect = ::selectSpaceLevel,
+                        )
+                    }
+                }
+                item {
                     // 混响延迟：预延迟，只在音乐厅开着时生效、可操作；音乐厅关着时整行变灰、点不了。
                     // 标签 + 注释同一行，下面四个小开关：关 / 咫尺 / 萦绕 / 浩瀚，
                     // 再下面一行灰色小字注释各档的毫秒数和听感。
                     Column(
                         Modifier
                             .fillMaxWidth()
-                            .dSlashFocus(hl(2))
+                            .dSlashFocus(hl(4))
                             .padding(vertical = 8.dp)
                             .alpha(if (concertHallOn) 1f else 0.4f),
                     ) {
@@ -238,7 +314,7 @@ fun AudioPanel(
                     Column(
                         Modifier
                             .fillMaxWidth()
-                            .dSlashFocus(hl(3))
+                            .dSlashFocus(hl(5))
                             .padding(vertical = 8.dp),
                     ) {
                         LabelWithNote(label = "声音延迟", note = "独立回声")
@@ -256,7 +332,7 @@ fun AudioPanel(
                     Column(
                         Modifier
                             .fillMaxWidth()
-                            .dSlashFocus(hl(4))
+                            .dSlashFocus(hl(6))
                             .padding(vertical = 8.dp),
                     ) {
                         LabelWithNote(label = "人声增强", note = "对白更清晰")
@@ -274,41 +350,126 @@ fun AudioPanel(
                         label = "音量均衡",
                         note = "大小声自动拉平",
                         checked = settings.volumeLeveling,
-                        highlighted = hl(5),
+                        highlighted = hl(7),
                         onToggle = { change(settings.copy(volumeLeveling = !settings.volumeLeveling)) },
                     )
                 }
                 item {
-                    // 内置预设：上面是通用四个，下面是耳机三个；两个都是紧凑小片。
-                    Text(
-                        text = "内置预设",
-                        color = Color.White,
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
-                    )
+                    // 音量增益滑杆：0~+12dB，1dB 一档，当前值显示在标签行右侧；
+                    // 遥控左右 ±1dB（钳住两端），手机点/拖轨道跳到所点位置。
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .dSlashFocus(hl(8))
+                            .padding(vertical = 8.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            LabelWithNote(label = "音量增益", note = "推高音量，限幅防破音")
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                text = "+${settings.volumeGainDb}dB",
+                                color = Color(0xFFB8ECFF),
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        GainSlider(
+                            valueDb = settings.volumeGainDb,
+                            onValueChange = ::setVolumeGainDb,
+                        )
+                    }
                 }
                 item {
-                    CompactChipRow(
-                        options = AudioSettings.GENERIC_PRESET_LABELS,
-                        selected = settings.preset,
-                        enabled = true,
-                        highlighted = hl(6),
-                        onSelect = { change(settings.copy(preset = it)) },
-                    )
+                    // 内置预设：标题 + 通用四个小片（影院/原声/低音/清澈）同一行组。
+                    Column(Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "内置预设",
+                            color = Color.White,
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
+                        )
+                        CompactChipRow(
+                            options = AudioSettings.GENERIC_PRESET_LABELS,
+                            selected = settings.preset,
+                            enabled = true,
+                            highlighted = hl(9),
+                            onSelect = { change(settings.copy(preset = it)) },
+                        )
+                    }
                 }
                 item {
-                    Spacer(Modifier.height(10.dp))
-                    CompactChipRow(
-                        options = AudioSettings.HEADPHONE_PRESET_LABELS,
-                        selected = settings.preset,
-                        enabled = true,
-                        highlighted = hl(7),
-                        onSelect = { change(settings.copy(preset = it)) },
-                    )
+                    // 耳机预设：三个 AutoEq 小片。
+                    Column(Modifier.fillMaxWidth()) {
+                        Spacer(Modifier.height(10.dp))
+                        CompactChipRow(
+                            options = AudioSettings.HEADPHONE_PRESET_LABELS,
+                            selected = settings.preset,
+                            enabled = true,
+                            highlighted = hl(10),
+                            onSelect = { change(settings.copy(preset = it)) },
+                        )
+                    }
                 }
             }
         }
+    }
+}
+
+/**
+ * 增益滑杆（0~+12dB）：青色已选段 + 白色滑块；手机点轨道跳到所点位置、
+ * 按住横拖连续改（和设置滑动条同样的手感），遥控走行动作左右 ±1dB。
+ * 值变化即回调、即生效，不等松手。
+ */
+@Composable
+private fun GainSlider(valueDb: Int, onValueChange: (Int) -> Unit) {
+    val fraction = valueDb.coerceIn(0, 12) / 12f
+    BoxWithConstraints(
+        Modifier
+            .fillMaxWidth()
+            .height(36.dp)
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    val f = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                    onValueChange((f * 12f).roundToInt())
+                }
+            }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures { change, _ ->
+                    val f = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
+                    onValueChange((f * 12f).roundToInt())
+                }
+            },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        val trackWidth = maxWidth
+        // 轨道底
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+                .background(Color.White.copy(alpha = 0.18f), RoundedCornerShape(3.dp)),
+        )
+        // 已选段（青色）
+        Box(
+            Modifier
+                .width(trackWidth * fraction)
+                .height(6.dp)
+                .background(IptvColors.Cyan, RoundedCornerShape(3.dp)),
+        )
+        // 滑块
+        val thumbOffset = with(LocalDensity.current) {
+            ((trackWidth - 22.dp) * fraction).coerceAtLeast(0.dp)
+        }
+        Box(
+            Modifier
+                .offset(x = thumbOffset)
+                .width(22.dp)
+                .height(22.dp)
+                .background(Color.White, CircleShape)
+                .border(2.dp, IptvColors.Cyan, CircleShape),
+        )
     }
 }
 

@@ -1,5 +1,6 @@
 package com.iptv.tv.ui
 
+import android.app.ActivityManager
 import android.app.Application
 import android.content.Context
 import androidx.compose.runtime.getValue
@@ -11,6 +12,8 @@ import coil.Coil
 import coil.request.ImageRequest
 import com.iptv.tv.data.AppStore
 import com.iptv.tv.data.AspectMode
+import com.iptv.tv.audio.AudioStreamKind
+import com.iptv.tv.audio.AudioTier
 import com.iptv.tv.data.AudioSettings
 import com.iptv.tv.data.PictureSettings
 import com.iptv.tv.data.Channel
@@ -249,13 +252,96 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     /** 音效设置（mpv 专属）：面板改动即生效，写回 AppStore 自动保存。 */
     private val _audioSettings = MutableStateFlow(AudioSettings())
     val audioSettings: StateFlow<AudioSettings> = _audioSettings.asStateFlow()
+
+    /** 当前流直播/点播分类（V1.2）：mpv 读 duration/seekable 分类后上报；
+     *  默认 LIVE（直播安全档：证据确凿是点播才放宽，不确定一律按直播）。
+     *  面板靠它决定远场提示，下发靠它决定 IR 裁剪上限。 */
+    private val _audioStreamKind = MutableStateFlow(AudioStreamKind.LIVE)
+    val audioStreamKind: StateFlow<AudioStreamKind> = _audioStreamKind.asStateFlow()
+    fun onAudioStreamKind(kind: AudioStreamKind) {
+        _audioStreamKind.value = kind
+    }
+
+    /** Tier2 探测缓存（AppStore）：结果 "PASS"/"FAIL" + 版本指纹（App versionName）。
+     *  版本对不上（升级过）视为没测过，下次用到 Tier2 时重测。 */
+    private val _audioTier2ProbeResult = MutableStateFlow<String?>(null)
+    private val _audioTier2ProbeVersion = MutableStateFlow<String?>(null)
+    private val appVersionName: String = runCatching {
+        @Suppress("DEPRECATION")
+        app.packageManager.getPackageInfo(app.packageName, 0).versionName
+    }.getOrNull() ?: "unknown"
+    /** 探测结论：true=通过，false=失败，null=没测过/版本过期（用到时现场测）。 */
+    private fun tier2ProbePassed(): Boolean? {
+        if (_audioTier2ProbeVersion.value != appVersionName) return null
+        return when (_audioTier2ProbeResult.value) {
+            "PASS" -> true
+            "FAIL" -> false
+            else -> null
+        }
+    }
+    /** mpv 探测完回调：缓存结果；失败且用户选的是极客/自动时提示一次
+     *  （探测只在没缓存时跑，天然不会刷屏）。用户的渲染模式选择不被改写。 */
+    fun onAudioTier2ProbeResult(passed: Boolean) {
+        _audioTier2ProbeResult.value = if (passed) "PASS" else "FAIL"
+        _audioTier2ProbeVersion.value = appVersionName
+        viewModelScope.launch {
+            store.setAudioTier2Probe(if (passed) "PASS" else "FAIL", appVersionName)
+        }
+        if (!passed && _audioSettings.value.renderMode != "COMPAT") {
+            showStatus("当前设备不支持极客模式，已使用兼容模式")
+        }
+    }
+
+    /** 设备总内存（GB，ActivityManager 一次读出缓存）：AUTO 模式的性能门槛。
+     *  读不到返回 0（按低配处理，AUTO 落 Tier1，宁可保守）。 */
+    private val deviceRamGb: Double = runCatching {
+        val am = app.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val info = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(info)
+        info.totalMem / (1024.0 * 1024.0 * 1024.0)
+    }.getOrDefault(0.0)
+
+    /**
+     * 渲染模式 → 实际层级（V1.2，ViewModel 只做解析，构建在 AudioEngine 核心）：
+     * - 兼容（COMPAT）：锁 Tier1（aecho 轻量链，老电视稳）。
+     * - 极客（GEEK）：锁 Tier2（afir 卷积），但探测已确认失败时降 Tier1
+     *   （绝不下发会静音的链）；没测过先按 Tier2 下发，mpv 现场探测，
+     *   被拒自动降 Tier1 并回调缓存。极客是用户明选，不看内存门槛。
+     * - 自动（AUTO）：总内存 >=2GB 且探测未确认失败才 Tier2，否则 Tier1。
+     *   没测过同样先试 Tier2 现场探测（一次，之后走缓存）。
+     * 音乐厅关/环绕开时 Tier2 本就用不上，核心会自动走 Tier1 链并记 notes，
+     * 这里不重复判断。用户存的 renderMode 永不被自动检测改写。
+     */
+    fun resolvedAudioTier(s: AudioSettings = _audioSettings.value): AudioTier {
+        val probe = tier2ProbePassed()
+        return when (s.renderMode) {
+            "COMPAT" -> AudioTier.TIER1
+            "GEEK" -> if (probe == false) AudioTier.TIER1 else AudioTier.TIER2
+            else -> if (deviceRamGb >= 2.0 && probe != false) AudioTier.TIER2 else AudioTier.TIER1
+        }
+    }
+
     fun setAudioSettings(s: AudioSettings) {
         // 互斥兜底：环绕和音乐厅不同时开（面板选档时已保证，这里再拦一次防存盘状态不一致）；
-        // 环绕优先，和 buildAfChain 的顺序一致。
-        val norm = if (s.surroundLevel != "OFF" && s.concertHallLevel != "OFF") {
-            s.copy(concertHallLevel = "OFF")
-        } else s
+        // 环绕优先，和 AudioChainBuilder 的顺序一致。
+        val clamped = s.copy(volumeGainDb = s.volumeGainDb.coerceIn(0, 12))
+        val norm = if (clamped.surroundLevel != "OFF" && clamped.concertHallLevel != "OFF") {
+            clamped.copy(concertHallLevel = "OFF")
+        } else clamped
+        val prev = _audioSettings.value
         _audioSettings.value = norm
+        // 提示只在“这次选择”触发时弹一次，不随每次改动刷屏：
+        // 选了极客/自动但已知用不上 Tier2（探测失败，或自动且内存不够）；
+        // 直播/未知场景选远场（仍允许选，核心会限制混响尾音防口型延迟）。
+        if (norm.renderMode != prev.renderMode && norm.renderMode != "COMPAT" &&
+            resolvedAudioTier(norm) == AudioTier.TIER1
+        ) {
+            showStatus("当前设备不支持极客模式，已使用兼容模式")
+        } else if (norm.spaceLevel == "FAR" && prev.spaceLevel != "FAR" &&
+            _audioStreamKind.value != AudioStreamKind.VOD
+        ) {
+            showStatus("直播场景建议近场/中场，已限制混响尾音")
+        }
         viewModelScope.launch {
             store.setAudioSurround(norm.surroundLevel)
             store.setAudioConcertHall(norm.concertHallLevel)
@@ -264,6 +350,9 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
             store.setAudioVocalBoost(norm.vocalBoost)
             store.setAudioVolumeLeveling(norm.volumeLeveling)
             store.setAudioPreset(norm.preset)
+            store.setAudioRenderMode(norm.renderMode)
+            store.setAudioSpaceLevel(norm.spaceLevel)
+            store.setAudioVolumeGainDb(norm.volumeGainDb)
         }
     }
 
@@ -546,6 +635,30 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             store.audioPreset.collect { _audioSettings.value = _audioSettings.value.copy(preset = it) }
+        }
+        // V1.2 三个新字段：存盘值读回来（新装/老存档没存过就是自动/中场/+0dB，旧设置照常）。
+        viewModelScope.launch {
+            store.audioRenderMode.collect {
+                val level = it.takeIf { v -> v in setOf("AUTO", "COMPAT", "GEEK") } ?: "AUTO"
+                _audioSettings.value = _audioSettings.value.copy(renderMode = level)
+            }
+        }
+        viewModelScope.launch {
+            store.audioSpaceLevel.collect {
+                val level = it.takeIf { v -> v in setOf("NEAR", "MID", "FAR") } ?: "MID"
+                _audioSettings.value = _audioSettings.value.copy(spaceLevel = level)
+            }
+        }
+        viewModelScope.launch {
+            store.audioVolumeGainDb.collect {
+                _audioSettings.value = _audioSettings.value.copy(volumeGainDb = it.coerceIn(0, 12))
+            }
+        }
+        viewModelScope.launch {
+            store.audioTier2ProbeResult.collect { _audioTier2ProbeResult.value = it }
+        }
+        viewModelScope.launch {
+            store.audioTier2ProbeVersion.collect { _audioTier2ProbeVersion.value = it }
         }
         viewModelScope.launch {
             store.showChannelNumbers.collect { _showChannelNumbers.value = it }
@@ -1142,10 +1255,12 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 音效面板：行下标与行动作由面板注册。
-     *  行：0 环绕（标签 + 关/低/中/高四个小开关）、1 音乐厅氛围、2 人声增强、
-     *  3 音量均衡、4 通用预设（影院/原声/低音/清澈）、5 耳机预设。
-     *  上下换行，左右在行内改值（开关行左右/OK 都切换，选项行左右移选项）。 */
+    /** 音效面板：行下标与行动作由面板注册（V1.2 共 11 行，行数以注册列表为准，
+     *  这里不写死行数：move/activate/cycle 都按列表大小 clamp）。
+     *  行：0 音效渲染模式、1 环绕、2 音乐厅氛围、3 空间感、4 混响延迟、
+     *  5 声音延迟、6 人声增强、7 音量均衡、8 音量增益滑杆、9 内置预设、10 耳机预设。
+     *  上下换行，左右在行内改值（开关行左右/OK 都切换，选项行左右移选项，
+     *  滑杆行左右 ±1dB 钳住两端不循环）。 */
     private val _audioRows = MutableStateFlow<List<PanelRowAction>>(emptyList())
     private val _audioRowIndex = MutableStateFlow(0)
     val audioRowIndex: StateFlow<Int> = _audioRowIndex.asStateFlow()

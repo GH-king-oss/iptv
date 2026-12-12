@@ -126,6 +126,10 @@ class MainActivity : ComponentActivity() {
         // 默认 mpv 兜底回调（2026-12-12）：首帧 8 秒超时或 mpv 创建失败时，
         // ViewModel 弹“mpv 启动失败，已切回 Media3”并切回 Media3。
         controller.onMpvStartupTimeout = { vm.onMpvStartupFailed() }
+        // V1.2 音效回调：mpv 上报直播/点播分类与 Tier2 探测结果，ViewModel 存状态/缓存。
+        // 只接线，不加任何根布局按键拦截（电视卡顿教训，遥控仍走 dispatchKeyEvent）。
+        controller.onAudioStreamKind = { kind -> vm.onAudioStreamKind(kind) }
+        controller.onAudioTier2Probe = { passed -> vm.onAudioTier2ProbeResult(passed) }
         // 画质后置静默挂链（2026-12-12）：滤镜在稳定后自动挂上，不弹任何提示。
         vm.onAspectChange = { aspect -> controller.setAspect(aspect) }
         controller.setAspect(vm.aspect.value)
@@ -157,6 +161,7 @@ class MainActivity : ComponentActivity() {
             val aspect by vm.aspect.collectAsState()
             val pictureSettings by vm.pictureSettings.collectAsState()
             val audioSettings by vm.audioSettings.collectAsState()
+            val audioStreamKind by vm.audioStreamKind.collectAsState()
             val maskStrength by vm.maskStrength.collectAsState()
             val uiScalePercent by vm.uiScalePercent.collectAsState()
 
@@ -168,9 +173,15 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(pictureSettings) {
                 controller.applyPictureSettings(pictureSettings)
             }
-            // 音效设置变化或切引擎时应用到当前引擎（Media3 忽略，mpv 应用音频滤镜链）。
-            LaunchedEffect(audioSettings, engine) {
-                controller.applyAudioSettings(audioSettings)
+            // 音效设置变化、切引擎或直播/点播分类变化时应用到当前引擎
+            // （Media3 忽略，mpv 只改 af/audio-delay，不重载视频）。
+            // 层级由 ViewModel 按渲染模式+探测缓存+内存解析后一并下发。
+            LaunchedEffect(audioSettings, engine, audioStreamKind) {
+                controller.applyAudioSettings(
+                    audioSettings,
+                    vm.resolvedAudioTier(audioSettings),
+                    audioStreamKind,
+                )
             }
             // 按住对比：原片 / 增强切换。
             LaunchedEffect(pictureComparing) {

@@ -82,6 +82,16 @@ class AppStore(private val context: Context) {
         private val AUDIO_VOCAL_MIGRATED = booleanPreferencesKey("audio_vocal_migrated")
         private val AUDIO_VOLUME_LEVELING = booleanPreferencesKey("audio_volume_leveling")
         private val AUDIO_PRESET = stringPreferencesKey("audio_preset")
+        // V1.2 音效：渲染模式 AUTO/COMPAT/GEEK（默认自动）、空间感 NEAR/MID/FAR
+        // （默认中场）、声音增益 0..+12dB（默认 0）。新 key 带默认值，无需迁移。
+        private val AUDIO_RENDER_MODE = stringPreferencesKey("audio_render_mode")
+        private val AUDIO_SPACE_LEVEL = stringPreferencesKey("audio_space_level")
+        private val AUDIO_VOLUME_GAIN_DB = intPreferencesKey("audio_volume_gain_db")
+        // Tier2 可用性探测缓存（规格 §二）：结果 + 版本指纹（设备型号/播放器版本/
+        // FFmpeg 版本拼成的字符串，由 Phase 2 定义格式）；版本对不上就重测，
+        // 避免每次启动重复跑非静音实机测试。探测缓存不进备份导入（换设备必须重测）。
+        private val AUDIO_TIER2_PROBE_RESULT = stringPreferencesKey("audio_tier2_probe_result")
+        private val AUDIO_TIER2_PROBE_VERSION = stringPreferencesKey("audio_tier2_probe_version")
     }
 
     // 默认按频道接口：无。112114 接口已移除（用户侧被屏蔽），只用默认 XMLTV 源（kuke31）。
@@ -165,6 +175,13 @@ class AppStore(private val context: Context) {
     val audioVocalBoost: Flow<String> = context.dataStore.data.map { it[AUDIO_VOCAL_BOOST] ?: "OFF" }
     val audioVolumeLeveling: Flow<Boolean> = context.dataStore.data.map { it[AUDIO_VOLUME_LEVELING] ?: false }
     val audioPreset: Flow<String> = context.dataStore.data.map { it[AUDIO_PRESET] ?: "ORIGINAL" }
+    // V1.2：渲染模式默认自动、空间感默认中场、声音增益默认 0dB（读时 clamp 到滑杆范围 0..12）。
+    val audioRenderMode: Flow<String> = context.dataStore.data.map { it[AUDIO_RENDER_MODE] ?: "AUTO" }
+    val audioSpaceLevel: Flow<String> = context.dataStore.data.map { it[AUDIO_SPACE_LEVEL] ?: "MID" }
+    val audioVolumeGainDb: Flow<Int> = context.dataStore.data.map { (it[AUDIO_VOLUME_GAIN_DB] ?: 0).coerceIn(0, 12) }
+    // Tier2 探测缓存：没测过为 null；Phase 2 拿 version 与当前指纹比对，不一致就重测。
+    val audioTier2ProbeResult: Flow<String?> = context.dataStore.data.map { it[AUDIO_TIER2_PROBE_RESULT] }
+    val audioTier2ProbeVersion: Flow<String?> = context.dataStore.data.map { it[AUDIO_TIER2_PROBE_VERSION] }
 
     suspend fun playlistSources(): List<SourceEntry> {
         val json = context.dataStore.data.first()[PLAYLIST_SOURCES] ?: return emptyList()
@@ -275,6 +292,16 @@ class AppStore(private val context: Context) {
     suspend fun setAudioVocalBoost(v: String) = context.dataStore.edit { it[AUDIO_VOCAL_BOOST] = v }
     suspend fun setAudioVolumeLeveling(v: Boolean) = context.dataStore.edit { it[AUDIO_VOLUME_LEVELING] = v }
     suspend fun setAudioPreset(v: String) = context.dataStore.edit { it[AUDIO_PRESET] = v }
+    suspend fun setAudioRenderMode(v: String) = context.dataStore.edit { it[AUDIO_RENDER_MODE] = v }
+    suspend fun setAudioSpaceLevel(v: String) = context.dataStore.edit { it[AUDIO_SPACE_LEVEL] = v }
+    suspend fun setAudioVolumeGainDb(v: Int) = context.dataStore.edit { it[AUDIO_VOLUME_GAIN_DB] = v.coerceIn(0, 12) }
+    suspend fun setAudioTier2ProbeResult(v: String) = context.dataStore.edit { it[AUDIO_TIER2_PROBE_RESULT] = v }
+    suspend fun setAudioTier2ProbeVersion(v: String) = context.dataStore.edit { it[AUDIO_TIER2_PROBE_VERSION] = v }
+    /** 探测结果与版本指纹一次写完，避免只写一半时下次启动误读旧结果。 */
+    suspend fun setAudioTier2Probe(result: String, version: String) = context.dataStore.edit {
+        it[AUDIO_TIER2_PROBE_RESULT] = result
+        it[AUDIO_TIER2_PROBE_VERSION] = version
+    }
     suspend fun setActivePlaylistId(id: String) = context.dataStore.edit { it[ACTIVE_PLAYLIST_ID] = id }
     suspend fun setActiveEpgId(id: String) = context.dataStore.edit { it[ACTIVE_EPG_ID] = id }
 
@@ -411,6 +438,12 @@ class AppStore(private val context: Context) {
                     "audio_vocal_boost_level" -> prefs[AUDIO_VOCAL_BOOST] = v
                     "audio_volume_leveling" -> prefs[AUDIO_VOLUME_LEVELING] = v.toBoolean()
                     "audio_preset" -> prefs[AUDIO_PRESET] = v
+                    // V1.2 三个新 key。Tier2 探测缓存故意不导入：备份可能来自
+                    // 另一台设备，探测结论不能跨设备复用，导入后必须重测。
+                    "audio_render_mode" -> prefs[AUDIO_RENDER_MODE] = v
+                    "audio_space_level" -> prefs[AUDIO_SPACE_LEVEL] = v
+                    "audio_volume_gain_db" -> prefs[AUDIO_VOLUME_GAIN_DB] =
+                        (v.toIntOrNull() ?: 0).coerceIn(0, 12)
                 }
             }
         }
