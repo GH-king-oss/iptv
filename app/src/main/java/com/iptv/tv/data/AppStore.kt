@@ -60,6 +60,8 @@ class AppStore(private val context: Context) {
         private val PIC_SHARPNESS = stringPreferencesKey("pic_sharpness")
         private val PIC_SHARPNESS_MIGRATED = booleanPreferencesKey("pic_sharpness_migrated")
         private val PIC_AI_DEFAULT_MIGRATED = booleanPreferencesKey("pic_ai_default_migrated")
+        // #292 默认值一次性迁移标记（2026-12-12）：旧两个迁移标记已不再使用，留着只为备份兼容。
+        private val PIC_DEFAULTS_V292_MIGRATED = booleanPreferencesKey("pic_defaults_v292_migrated")
         private val PIC_DENOISE = stringPreferencesKey("pic_denoise")
         private val PIC_SIGMOID = booleanPreferencesKey("pic_sigmoid")
         private val PIC_ANIME4K = stringPreferencesKey("pic_anime4k")
@@ -234,6 +236,8 @@ class AppStore(private val context: Context) {
     val picSharpnessMigrated: Flow<Boolean> = context.dataStore.data.map { it[PIC_SHARPNESS_MIGRATED] ?: false }
     suspend fun setPicAiDefaultMigrated() = context.dataStore.edit { it[PIC_AI_DEFAULT_MIGRATED] = true }
     val picAiDefaultMigrated: Flow<Boolean> = context.dataStore.data.map { it[PIC_AI_DEFAULT_MIGRATED] ?: false }
+    suspend fun setPicDefaultsV292Migrated() = context.dataStore.edit { it[PIC_DEFAULTS_V292_MIGRATED] = true }
+    val picDefaultsV292Migrated: Flow<Boolean> = context.dataStore.data.map { it[PIC_DEFAULTS_V292_MIGRATED] ?: false }
     suspend fun setPicSharpness(v: String) = context.dataStore.edit { it[PIC_SHARPNESS] = v }
     suspend fun setPicDenoise(v: String) = context.dataStore.edit { it[PIC_DENOISE] = v }
     suspend fun setPicSigmoid(v: Boolean) = context.dataStore.edit { it[PIC_SIGMOID] = v }

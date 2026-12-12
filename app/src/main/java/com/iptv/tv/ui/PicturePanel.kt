@@ -7,6 +7,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -71,6 +73,7 @@ fun PicturePanel(
     // 状态下标导航（2026-12-08）：tab 和行下标全在 ViewModel 里，遥控由 Activity 按下标办。
     val tab by vm.pictureTab.collectAsState()
     val rowIndex by vm.pictureRowIndex.collectAsState()
+    val resetFlash by vm.resetFlash.collectAsState()
     fun hl(i: Int) = rowIndex == i
     // Anime4K 开自动关 AI 超分和降噪（Restore 自带降噪）；关了不自动恢复。
     val animeOn = settings.anime4k != "OFF"
@@ -359,6 +362,7 @@ fun PicturePanel(
                             )
                             ResetButton(
                                 highlighted = hl(3),
+                                flashing = resetFlash,
                                 onClick = onResetDefaults,
                                 modifier = Modifier.weight(1f),
                             )
@@ -584,18 +588,32 @@ private fun HoldCompareButton(
     }
 }
 
-/** 恢复默认：全部画质设置回到默认值。 */
+/** 恢复默认：全部画质设置回到默认值。
+ *  按下反馈：触摸按住时青色高亮、松开恢复原样（interactionSource 按下态）；
+ *  遥控 OK 不走 clickable，靠 ViewModel 的 flashing 闪一下（约 400ms 后熄）。 */
 @Composable
 private fun ResetButton(
     highlighted: Boolean = false,
+    flashing: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val active = pressed || flashing
     Box(
         modifier
-            .clickable { onClick() }
+            .clickable(interactionSource = interactionSource, indication = null) { onClick() }
             .dSlashFocus(highlighted)
-            .background(Color.White.copy(alpha = 0.10f), RoundedCornerShape(12.dp))
+            .background(
+                if (active) IptvColors.Cyan.copy(alpha = 0.28f) else Color.White.copy(alpha = 0.10f),
+                RoundedCornerShape(12.dp),
+            )
+            .border(
+                1.dp,
+                if (active) IptvColors.Cyan else Color.Transparent,
+                RoundedCornerShape(12.dp),
+            )
             .padding(vertical = 14.dp),
         contentAlignment = Alignment.Center,
     ) {

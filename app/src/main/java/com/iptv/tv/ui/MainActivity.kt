@@ -126,12 +126,7 @@ class MainActivity : ComponentActivity() {
         // 默认 mpv 兜底回调（2026-12-12）：首帧 8 秒超时或 mpv 创建失败时，
         // ViewModel 弹“mpv 启动失败，已切回 Media3”并切回 Media3。
         controller.onMpvStartupTimeout = { vm.onMpvStartupFailed() }
-        // 画质后置回调：播放稳定、开始挂完整滤镜链前弹“画质提升中”；
-        // 挂链成功弹“画质升级成功”（把“提升中”换掉，3 秒消失）；
-        // 挂链失败、已退回普通 mpv 时弹失败提示。字符串在 ViewModel 里定。
-        controller.onFiltersReady = { vm.onFiltersReady() }
-        controller.onFilterFailed = { vm.onFilterFailed() }
-        controller.onFiltersApplied = { vm.onFiltersApplied() }
+        // 画质后置静默挂链（2026-12-12）：滤镜在稳定后自动挂上，不弹任何提示。
         vm.onAspectChange = { aspect -> controller.setAspect(aspect) }
         controller.setAspect(vm.aspect.value)
 
@@ -329,7 +324,7 @@ class MainActivity : ComponentActivity() {
                                 onSettingChange = { vm.setPictureSettings(it) },
                                 onHoldCompare = { pictureComparing = it },
                                 onCompareToggle = { pictureComparing = !pictureComparing },
-                                onResetDefaults = { vm.setPictureSettings(PictureSettings()) },
+                                onResetDefaults = { vm.setPictureSettings(PictureSettings()); vm.flashResetButton() },
                                 onClose = {
                                     picturePanelOpen = false
                                     pictureComparing = false

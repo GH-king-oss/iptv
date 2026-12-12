@@ -361,11 +361,6 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
      *  不依赖协程计时器——电视上计时任务偶尔跑不完，提示会挂住不消失。 */
     private val _statusShownAt = MutableStateFlow(0L)
     val statusShownAt: StateFlow<Long> = _statusShownAt.asStateFlow()
-    /** “画质升级成功”只弹一次（每次打开 App 首次挂上完整滤镜链时）：
-     * 换台每条流都会走一次画质后置回调，不拦的话每换一个台就弹一次。
-     * 内存标记，不存盘；重进 App（ViewModel 重建）后重新弹一次。
-     * 回调跑在主线程（MpvEngine 的 scope 是 Dispatchers.Main），普通 Boolean 够用。 */
-    private var filtersAppliedPromptShown = false
     /** 提示条 3 秒自动消失的计时器：showStatus 每次都取消上一个、重新计时，
      *  这样同样一句话连弹两次也不会卡住不消失（之前靠 FrostedStatusToast 里
      *  LaunchedEffect(text) 计时，同样文字不重启定时器，提示就挂住了，
@@ -485,39 +480,19 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             store.picSharpness.collect { _pictureSettings.value = _pictureSettings.value.copy(sharpness = it) }
         }
-        // 锐度旧值一次性迁移（2026-12-08 #222）：面板以前标 0.3/0.5/0.8/1.0、mpv 实际是
-        // 0.5/0.8/1.2/1.5；现在面板直接存真实值，老存档按旧映射转一次写回。迁移标记防重复跑。
+        // 画质默认值一次性迁移（2026-12-12 #292）：新默认值是超分开/真人/S 形开/去色带中
+        // （4/52/16/14）/锐度 0.8。2026-12-08 的两次旧迁移已删——它俩会跟新默认打架：
+        // AI 迁移把新装机的 true 又写回 false，锐度迁移把新装机的 0.8 又改成 1.2。
+        // 这次直接写一遍新默认，只跑一次；收藏/源/滑动条/音效不动。
         viewModelScope.launch {
-            if (!store.picSharpnessMigrated.first()) {
-                val old = store.picSharpness.first()
-                val migrated = when (old) {
-                    "0.3" -> "0.5"
-                    "0.5" -> "0.8"
-                    "0.8" -> "1.2"
-                    "1.0" -> "1.5"
-                    else -> null
-                }
-                if (migrated != null) store.setPicSharpness(migrated)
-                store.setPicSharpnessMigrated()
-            }
-        }
-        // AI 超分默认一次性迁移（2026-12-08，用户定）：主开关默认从开改成关，分组默认从动漫
-        // 改成真人。只动还停在旧默认值上的存档（aiUpscale=true、upscaleLevel=MEDIUM）；用户
-        // 自己改过别的值不动。换分组按 #222 的规矩连带用真人那套去色带 + 锐度。
-        viewModelScope.launch {
-            if (!store.picAiDefaultMigrated.first()) {
-                if (store.picAiUpscale.first()) store.setPicAiUpscale(false)
-                if (store.picUpscaleLevel.first() == "MEDIUM") {
-                    val preset = PictureSettings.UPSCALE_GROUP_PRESETS["LIGHT"]
-                    store.setPicUpscaleLevel("LIGHT")
-                    if (preset != null) {
-                        val (debandP, sharp) = preset
-                        store.setPicDeband(PictureSettings.matchDebandKey(debandP[1]))
-                        store.setPicDebandParams(debandP.joinToString("/"))
-                        store.setPicSharpness(sharp)
-                    }
-                }
-                store.setPicAiDefaultMigrated()
+            if (!store.picDefaultsV292Migrated.first()) {
+                store.setPicAiUpscale(true)
+                store.setPicUpscaleLevel("LIGHT")
+                store.setPicDeband("MEDIUM")
+                store.setPicDebandParams("4/52/16/14")
+                store.setPicSharpness("0.8")
+                store.setPicSigmoid(true)
+                store.setPicDefaultsV292Migrated()
             }
         }
         viewModelScope.launch {
@@ -844,30 +819,6 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         tryFallbackEngineOnError()
     }
 
-    /** 画质后置：播放稳定了，开始挂完整滤镜链。控制器回调到这里，只弹提示，
-     * 挂链本身由 MpvEngine 在回调后执行。 */
-    fun onFiltersReady() {
-        if (_engine.value != Engine.MPV) return
-        showStatus("画质提升中")
-    }
-
-    /** 画质后置：挂滤镜链失败，已退回普通 mpv。控制器回调到这里，只弹提示，
-     * 清链 + 继续普通播放由 MpvEngine 自己做完，不回 Media3。 */
-    fun onFilterFailed() {
-        if (_engine.value != Engine.MPV) return
-        showStatus("画质增强加载失败，已改正常模式播放")
-    }
-
-    /** 画质后置：完整滤镜链已挂上。控制器回调到这里，弹“画质升级成功”，
-     * 把“画质提升中”换掉，3 秒自动消失（单次计时器 + 1 秒循环过期执行 + 界面实时时钟兜底）。
-     * 每次打开 App 只弹一次：换台每条流都会回调一次，不拦就每换台弹一次。
-     * 先置标记再弹，避免重复回调两次都弹出来。滤镜本身每条流照常挂，只是不再弹提示。 */
-    fun onFiltersApplied() {
-        if (_engine.value != Engine.MPV) return
-        if (filtersAppliedPromptShown) return
-        filtersAppliedPromptShown = true
-        showStatus("画质升级成功")
-    }
 
     fun toggleFavorite(channel: Channel) {
         viewModelScope.launch {
@@ -1177,6 +1128,18 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     fun resetPictureSelection() {
         _pictureTab.value = 0
         _pictureRowIndex.value = 0
+    }
+
+    /** 恢复默认按钮闪光：遥控 OK 按下时亮一下（约 400ms 后熄）。触摸有按下态、遥控没有，
+     *  不加这个遥控按恢复默认就完全看不出反应。 */
+    private val _resetFlash = MutableStateFlow(false)
+    val resetFlash: StateFlow<Boolean> = _resetFlash.asStateFlow()
+    fun flashResetButton() {
+        viewModelScope.launch {
+            _resetFlash.value = true
+            delay(400)
+            _resetFlash.value = false
+        }
     }
 
     /** 音效面板：行下标与行动作由面板注册。

@@ -56,14 +56,6 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     /** 默认 mpv 启动失败回调：首帧看门狗在控制器那层，引擎创建/加载抛错时
      *  这里不直接回调（控制器包住了 ensureEngine），只留接口给控制器转发。 */
     private var onMpvStartupTimeout: (() -> Unit)? = null
-    /** 画质后置回调：播放稳定、开始挂完整滤镜链前调（ViewModel 弹“画质提升中”）。 */
-    private var onFiltersReady: (() -> Unit)? = null
-    /** 画质后置回调：挂滤镜链失败、已退回普通 mpv 时调（ViewModel 弹
-     *  “画质增强加载失败，已改正常模式播放”）。 */
-    private var onFilterFailed: (() -> Unit)? = null
-    /** 画质后置回调：完整滤镜链已挂上时调（ViewModel 弹“画质升级成功”，
-     *  把“画质提升中”换掉，3 秒自动消失）。 */
-    private var onFiltersApplied: (() -> Unit)? = null
     private var eofReportedFor: String? = null
     private var currentUrl: String? = null
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
@@ -539,9 +531,8 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
      *  3. 音频在走：窗口前后 time-pos 增大了；
      *  4. 丢帧少：vo-drop-frame-count 在窗口内增长不超过 10 帧；读不到这个属性
      *     时跳过这一项（老设备 / vo=gpu 下可能没有），不因为读不到就不挂滤镜。
-     * 稳定后先回调 onFiltersReady（弹“画质提升中”），再一次挂完整链。
-     * 挂链成功 → 回调 onFiltersApplied（弹“画质升级成功”，把“提升中”换掉，3 秒消失）。
-     * 挂链抛错 → 清链退回普通 mpv，回调 onFilterFailed（弹失败提示），不回 Media3。
+     * 稳定后静默挂一次完整链，不弹任何提示（2026-12-12：画质提示全去掉）。
+     * 挂链抛错 → 清链退回普通 mpv，同样不弹提示，不回 Media3。
      * 每条流只挂一次（filtersAppliedForUrl）；换台 / 手动改设置会重置或取消它。
      */
     private fun startStabilityWatch(url: String) {
@@ -582,18 +573,13 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             if (!audioAdvancing || !dropsOk) return@launch
             if (currentUrl != url) return@launch
             if (filtersAppliedForUrl == url) return@launch
-            // 稳定了：先弹“画质提升中”，再一次挂完整链。
-            runCatching { onFiltersReady?.invoke() }
+            // 稳定了：静默挂一次完整链，不弹提示。
             val applied = runCatching { applyPictureSettingsNow() }.isSuccess
             if (!applied) {
                 clearFilterChain()
-                runCatching { onFilterFailed?.invoke() }
                 return@launch
             }
             filtersAppliedForUrl = url
-            // 挂链成功：回调“画质升级成功”，把“画质提升中”换掉（“提升中”没有成功
-            // 后续，单靠 3 秒定时器清，电视上定时器偶尔跑不完就会挂住不消失）。
-            runCatching { onFiltersApplied?.invoke() }
         }
     }
 
@@ -931,18 +917,6 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
 
     override fun setOnMpvStartupTimeout(cb: (() -> Unit)?) {
         onMpvStartupTimeout = cb
-    }
-
-    override fun setOnFiltersReady(cb: (() -> Unit)?) {
-        onFiltersReady = cb
-    }
-
-    override fun setOnFilterFailed(cb: (() -> Unit)?) {
-        onFilterFailed = cb
-    }
-
-    override fun setOnFiltersApplied(cb: (() -> Unit)?) {
-        onFiltersApplied = cb
     }
 
     companion object {

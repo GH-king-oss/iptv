@@ -71,12 +71,6 @@ interface PlayerEngine {
     fun setOnError(onError: (String) -> Unit)
     /** 默认 mpv 启动失败回调（2026-12-12）：首帧超时 / 创建抛错时用，Media3 默认空实现。 */
     fun setOnMpvStartupTimeout(cb: (() -> Unit)?) {}
-    /** 画质后置回调（2026-12-12）：播放稳定、开始挂完整滤镜链前用，Media3 默认空实现。 */
-    fun setOnFiltersReady(cb: (() -> Unit)?) {}
-    /** 画质后置回调（2026-12-12）：挂滤镜链失败、已退回普通 mpv 时用，Media3 默认空实现。 */
-    fun setOnFilterFailed(cb: (() -> Unit)?) {}
-    /** 画质后置回调（2026-12-12）：完整滤镜链已挂上时用，Media3 默认空实现。 */
-    fun setOnFiltersApplied(cb: (() -> Unit)?) {}
 }
 
 /**
@@ -104,15 +98,6 @@ class PlayerController(
     /** 默认 mpv 启动失败回调：首帧看门狗超时或 mpv 创建抛错时调，MainActivity 接到
      *  ViewModel 的 onMpvStartupFailed（弹提示 + 切回 Media3）。 */
     var onMpvStartupTimeout: (() -> Unit)? = null
-    /** 画质后置回调：播放稳定、开始挂滤镜链前调，MainActivity 接到 ViewModel 的
-     *  onFiltersReady（弹“画质提升中”）。 */
-    var onFiltersReady: (() -> Unit)? = null
-    /** 画质后置回调：挂滤镜链失败、已退回普通 mpv 时调，MainActivity 接到
-     *  ViewModel 的 onFilterFailed（弹“画质增强加载失败，已改正常模式播放”）。 */
-    var onFilterFailed: (() -> Unit)? = null
-    /** 画质后置回调：完整滤镜链已挂上时调，MainActivity 接到 ViewModel 的
-     *  onFiltersApplied（弹“画质升级成功”，把“画质提升中”换掉）。 */
-    var onFiltersApplied: (() -> Unit)? = null
     /** 首帧看门狗（2026-12-12）：mpv 开始加载后 FIRST_FRAME_TIMEOUT_MS 内
      *  还没出画面（没进 PLAYING）就当启动失败，回调 onMpvStartupTimeout。
      *  只对 mpv 起作用，Media3 不走这条（Media3 的失败走原有 ERROR 路径）。 */
@@ -179,11 +164,8 @@ class PlayerController(
                         ?: engineFactory(EngineKind.MPV).also { mpvEngine = it }
                 }.also {
                     it.setOnError { msg -> onEngineError(msg) }
-                    // 画质后置 / 启动失败回调只对 mpv 有意义，Media3 拿默认空实现。
+                    // 启动失败回调只对 mpv 有意义，Media3 拿默认空实现。
                     it.setOnMpvStartupTimeout { onMpvStartupTimeout?.invoke() }
-                    it.setOnFiltersReady { onFiltersReady?.invoke() }
-                    it.setOnFilterFailed { onFilterFailed?.invoke() }
-                    it.setOnFiltersApplied { onFiltersApplied?.invoke() }
                 }
             }.getOrElse {
                 onEngineError("播放器创建失败：${it::class.java.simpleName}: ${it.message}")
