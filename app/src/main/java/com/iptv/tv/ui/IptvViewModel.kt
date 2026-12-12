@@ -370,16 +370,12 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         val prev = _audioSettings.value
         _audioSettings.value = norm
         // 提示只在“这次选择”触发时弹一次，不随每次改动刷屏：
-        // 选了极客/自动但已知用不上 Tier2（探测失败，或自动且内存不够）；
-        // 直播/未知场景选远场（仍允许选，核心会限制混响尾音防口型延迟）。
+        // 选了极客/自动但已知用不上 Tier2（探测失败，或自动且内存不够）。
+        // 直播/未知场景选远场仍允许，核心会限制混响尾音防口型延迟（不弹提示）。
         if (norm.renderMode != prev.renderMode && norm.renderMode != "COMPAT" &&
             resolvedAudioTier(norm) == AudioTier.TIER1
         ) {
             showStatus("当前设备不支持极客模式，已使用兼容模式")
-        } else if (norm.spaceLevel == "FAR" && prev.spaceLevel != "FAR" &&
-            _audioStreamKind.value != AudioStreamKind.VOD
-        ) {
-            showStatus("直播场景建议近场/中场，已限制混响尾音")
         }
         viewModelScope.launch {
             store.setAudioSurround(norm.surroundLevel)
