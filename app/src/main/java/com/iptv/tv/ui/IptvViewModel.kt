@@ -28,10 +28,14 @@ import com.iptv.tv.data.SourceKind
 import com.iptv.tv.util.dayOffset
 import com.iptv.tv.util.fmtDateApi
 import com.iptv.tv.util.startOfToday
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
@@ -228,8 +232,33 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     val logoSource: StateFlow<String> = _logoSource.asStateFlow()
     fun setLogoSource(v: String) = viewModelScope.launch { store.setLogoSource(v) }
 
-    /** 画质增强设置（mpv 专属）：面板改动即生效，写回 AppStore 自动保存。 */
-    private val _pictureSettings = MutableStateFlow(PictureSettings())
+    /** 设备总内存（GB，ActivityManager 一次读出缓存）：AUTO 音效层级的性能
+     *  门槛，也是低配画质默认的判定信号（同一信号、同一界线 <2GB，
+     *  与 MpvEngine.isLowEndDevice 一致）。读不到返回 0（按低配处理，
+     *  AUTO 落 Tier1、画质落流畅优先，宁可保守）。放在画质设置之前定义：
+     *  初始画质默认就要用它，低配开机第一帧就是流畅优先，不先闪一遍重链。 */
+    private val deviceRamGb: Double = runCatching {
+        val am = app.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val info = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(info)
+        info.totalMem / (1024.0 * 1024.0 * 1024.0)
+    }.getOrDefault(0.0)
+
+    /** 低配设备（总内存 <2GB，如小米 MiTV3S）：画质默认流畅优先。 */
+    private val isLowEndDevice: Boolean = deviceRamGb < 2.0
+
+    /** 本机画质默认：低配流畅优先（超分/去色带/S 形/Anime4K 关、CAS 1.0），
+     *  高配保持 #294 重默认。面板“恢复默认”也用这份，低配恢复不会又变重。 */
+    fun defaultPictureSettings(): PictureSettings =
+        if (isLowEndDevice) PictureSettings.lowEndDefaults() else PictureSettings()
+
+    /** 画质默认一次性迁移完成信号：迁移跑完前不开始收画质存盘值，
+     *  免得新装低配先收到读时兜底的重默认、闪挂一遍重链再被迁移改轻。 */
+    private val pictureMigrationDone = CompletableDeferred<Unit>()
+
+    /** 画质增强设置（mpv 专属）：面板改动即生效，写回 AppStore 自动保存。
+     *  初始值按本机默认（低配轻、高配重），存盘值迁移后由收集器回填。 */
+    private val _pictureSettings = MutableStateFlow(defaultPictureSettings())
     val pictureSettings: StateFlow<PictureSettings> = _pictureSettings.asStateFlow()
     fun setPictureSettings(s: PictureSettings) {
         _pictureSettings.value = s
@@ -330,15 +359,6 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
             showStatus("当前设备不支持极客模式，已使用兼容模式")
         }
     }
-
-    /** 设备总内存（GB，ActivityManager 一次读出缓存）：AUTO 模式的性能门槛。
-     *  读不到返回 0（按低配处理，AUTO 落 Tier1，宁可保守）。 */
-    private val deviceRamGb: Double = runCatching {
-        val am = app.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-        val info = ActivityManager.MemoryInfo()
-        am.getMemoryInfo(info)
-        info.totalMem / (1024.0 * 1024.0 * 1024.0)
-    }.getOrDefault(0.0)
 
     /**
      * 渲染模式 → 实际层级（V1.2，ViewModel 只做解析，构建在 AudioEngine 核心）：
@@ -590,48 +610,59 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
             store.logoSource.collect { _logoSource.value = it }
         }
         viewModelScope.launch {
+            pictureMigrationDone.await()
             store.picAiUpscale.collect { _pictureSettings.value = _pictureSettings.value.copy(aiUpscale = it) }
         }
         viewModelScope.launch {
+            pictureMigrationDone.await()
             store.picUpscaleLevel.collect { _pictureSettings.value = _pictureSettings.value.copy(upscaleLevel = it) }
         }
         viewModelScope.launch {
+            pictureMigrationDone.await()
             store.picDeband.collect { _pictureSettings.value = _pictureSettings.value.copy(deband = it) }
         }
         viewModelScope.launch {
+            pictureMigrationDone.await()
             store.picDebandParams.collect { _pictureSettings.value = _pictureSettings.value.copy(debandParams = it) }
         }
         viewModelScope.launch {
+            pictureMigrationDone.await()
             store.picSharpness.collect { _pictureSettings.value = _pictureSettings.value.copy(sharpness = it) }
         }
-        // 画质默认值一次性迁移（2026-12-12 #292）：新默认值是超分开/真人/S 形开/去色带中
-        // （4/52/16/14）/锐度 1.0。2026-12-08 的两次旧迁移已删——它俩会跟新默认打架：
-        // AI 迁移把新装机的 true 又写回 false，锐度迁移把新装机的 0.8 又改成 1.2。
-        // 这次直接写一遍新默认，只跑一次；收藏/源/滑动条/音效不动。
+        // 画质默认一次性迁移（2026-12-13 低配流畅优先，合并 #292 迁移）：
+        // 低配（<2GB）写流畅优先值（超分/去色带/S 形/Anime4K 关、锐度 1.0，
+        // 色彩/插帧等保留），新装低配和被 #292 写重的老装低配都只跑这一次，
+        // 之后手动改动永远优先、永不复写；高配照旧 #292 重默认（没跑过才写，
+        // 跑过一个字不动）。判定在这里（deviceRamGb），写入逻辑在
+        // AppStore.migratePictureDefaultsForDevice 一次原子 edit 里，
+        // 两个标记同批置位，不会先重后轻打架。收藏/源/滑动条/音效不动。
+        // 迁移完成才放行上面的画质收集器（pictureMigrationDone），
+        // 面板打开看到的就是迁移后的实际存盘值。
         viewModelScope.launch {
-            if (!store.picDefaultsV292Migrated.first()) {
-                store.setPicAiUpscale(true)
-                store.setPicUpscaleLevel("LIGHT")
-                store.setPicDeband("MEDIUM")
-                store.setPicDebandParams("4/52/16/14")
-                store.setPicSharpness("1.0")
-                store.setPicSigmoid(true)
-                store.setPicDefaultsV292Migrated()
+            try {
+                store.migratePictureDefaultsForDevice(isLowEndDevice)
+            } finally {
+                if (!pictureMigrationDone.isCompleted) pictureMigrationDone.complete(Unit)
             }
         }
         viewModelScope.launch {
+            pictureMigrationDone.await()
             store.picDenoise.collect { _pictureSettings.value = _pictureSettings.value.copy(denoise = it) }
         }
         viewModelScope.launch {
+            pictureMigrationDone.await()
             store.picSigmoid.collect { _pictureSettings.value = _pictureSettings.value.copy(sigmoid = it) }
         }
         viewModelScope.launch {
+            pictureMigrationDone.await()
             store.picAnime4k.collect { _pictureSettings.value = _pictureSettings.value.copy(anime4k = it) }
         }
         viewModelScope.launch {
+            pictureMigrationDone.await()
             store.picColorPreset.collect { _pictureSettings.value = _pictureSettings.value.copy(colorPreset = it) }
         }
         viewModelScope.launch {
+            pictureMigrationDone.await()
             store.picMemc.collect { _pictureSettings.value = _pictureSettings.value.copy(memc = it) }
         }
         // 音效设置：存盘值读回来（第一次打开全是默认值：全关、预设原声）。
@@ -739,21 +770,44 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
                 _epgLoading.value = false
             }
         }
-        // 时钟（信息条进度条要实时同步，1 秒一跳；只改一个 Long 值，不占内存）。
-        // 顺带当提示条的过期执行者：单次计时器（restartStatusTimer）在电视上偶尔跑不完，
-        // 提示会挂住不消失；这个 1 秒循环只要还在跳，就把超过 3 秒的一般提示清掉。
+        // 时钟（2026-12-13 周期隔离）：只有界面真需要时才 1 秒一跳——
+        // 信息条开着（进度条/剩余分钟）、不在全屏播放页（菜单/节目单/设置
+        // 页眉时钟）、或有提示条在显示（过期清理）。全屏干净播放时不写
+        // _nowMillis，根 Compose 不再每秒被唤醒重组；只留一个 5 秒一次的
+        // 状态检查（提示过期兜底，正常情况下提示一出现就切回 1 秒档）。
+        // 可见性一变 collectLatest 立刻切换并先写一拍当前时间，信息条/
+        // 菜单打开那一刻时钟就是准的，不用等下一个周期。
+        // 提示条 3 秒自动消失三重保障不变：restartStatusTimer 单次计时、
+        // 这里 1 秒档的过期清理、MainActivity 用实时时钟的条件兜底。
         // 报错条（“直播源加载失败”）不自动消失，不动它。
         viewModelScope.launch {
-            while (true) {
-                val now = System.currentTimeMillis()
-                _nowMillis.value = now
-                val text = _status.value
-                if (text != null && !text.contains("直播源加载失败") &&
-                    now - _statusShownAt.value >= 3000L
-                ) {
-                    clearStatus()
+            combine(_screen, _infoBarVisible, _menuOpen, _status) { screen, infoVisible, menuOpen, status ->
+                screen != Screen.PLAYER || infoVisible || menuOpen || status != null
+            }.distinctUntilChanged().collectLatest { clockNeeded ->
+                if (clockNeeded) {
+                    while (true) {
+                        val now = System.currentTimeMillis()
+                        _nowMillis.value = now
+                        val text = _status.value
+                        if (text != null && !text.contains("直播源加载失败") &&
+                            now - _statusShownAt.value >= 3000L
+                        ) {
+                            clearStatus()
+                        }
+                        delay(1_000)
+                    }
+                } else {
+                    while (true) {
+                        delay(5_000)
+                        val now = System.currentTimeMillis()
+                        val text = _status.value
+                        if (text != null && !text.contains("直播源加载失败") &&
+                            now - _statusShownAt.value >= 3000L
+                        ) {
+                            clearStatus()
+                        }
+                    }
                 }
-                delay(1_000)
             }
         }
         // 预约到点检查（App 在前台时弹框确认）

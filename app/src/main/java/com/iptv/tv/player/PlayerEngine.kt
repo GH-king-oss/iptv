@@ -48,6 +48,100 @@ data class StreamInfo(
 enum class PlayerState { IDLE, LOADING, PLAYING, BUFFERING, ERROR }
 
 /**
+ * 缓冲倍速看门狗的纯决策逻辑（2026-12-13 加固，Media3/mpv 共用同一份，
+ * 免得两边阈值漂移）：缓冲不够时 0.92 倍速边播边攒，攒够回 1.0。
+ * 旧逻辑（<2 秒降速、>5 秒才恢复）有个陷阱：直播缓冲常年悬在 2–5 秒，
+ * 起播头几帧缓冲必然 <2 秒，一降速就永远等不到 >5 秒，整场慢动作。
+ * 新规则保证 0.92 绝不无限期粘住：
+ * - 启动宽限：load 后 8 秒内不降速，除非缓冲先到过健康线（>=3 秒）又掉下去
+ *   （那是真在耗缓冲，不是起播假象）。
+ * - 降速要连续 2 个采样（约 1 秒）都 <2 秒，单点抖动不触发。
+ * - 恢复线从 >5 秒降到 >3 秒（直播缓冲的正常悬停区就能恢复）。
+ * - 时间兜底：0.92 最长 12 秒（缓冲 >=1 秒、没在塌陷时到点恢复），
+ *   缓冲再差也硬上限 20 秒到点恢复——连续慢动作最多 20 秒。
+ * - 防抖：两次变速至少间隔 4 秒；恢复后 8 秒内不许再降速，
+ *   所以任何两次慢动作之间必有至少 8 秒正常速度，不会来回抽。
+ * 引擎每 500ms 喂一个采样（缓冲秒数），返回非 null 就是要切到的速度；
+ * 日志由引擎在真正变速时打（天然被最小间隔限流，不刷屏）。
+ */
+class BufferSpeedWatchdog {
+    private var speed = 1.0
+    private var loadAtMs = 0L
+    private var started = false
+    private var seenHealthyBuffer = false
+    private var lowStreak = 0
+    private var slowSinceMs = -1L
+    private var lastChangeAtMs = -1L
+    private var lastRestoreAtMs = -1L
+
+    /** 每次 load 新流时重置：速度回 1.0、宽限期重新计时。 */
+    fun reset(nowMs: Long) {
+        speed = 1.0
+        loadAtMs = nowMs
+        started = true
+        seenHealthyBuffer = false
+        lowStreak = 0
+        slowSinceMs = -1L
+        lastChangeAtMs = -1L
+        lastRestoreAtMs = -1L
+    }
+
+    /** 喂一个采样；返回要切到的新速度（0.92 / 1.0），不切返回 null。 */
+    fun onSample(nowMs: Long, bufferSec: Double): Double? {
+        if (!started) reset(nowMs)
+        if (bufferSec >= RESTORE_BUFFER_SEC) seenHealthyBuffer = true
+        if (speed == SLOW_SPEED) {
+            val slowForMs = nowMs - slowSinceMs
+            val holdOk = nowMs - lastChangeAtMs >= MIN_HOLD_MS
+            val shouldRestore = holdOk && (
+                bufferSec > RESTORE_BUFFER_SEC ||
+                    (slowForMs >= MAX_SLOW_MS && bufferSec >= MIN_BUFFER_TO_RESTORE_SEC) ||
+                    slowForMs >= HARD_MAX_SLOW_MS
+                )
+            if (!shouldRestore) return null
+            speed = 1.0
+            slowSinceMs = -1L
+            lastChangeAtMs = nowMs
+            lastRestoreAtMs = nowMs
+            lowStreak = 0
+            return 1.0
+        }
+        lowStreak = if (bufferSec < ENGAGE_BUFFER_SEC) lowStreak + 1 else 0
+        val inStartupGrace = nowMs - loadAtMs < STARTUP_GRACE_MS && !seenHealthyBuffer
+        val cooldownOk = lastRestoreAtMs < 0 || nowMs - lastRestoreAtMs >= REENGAGE_COOLDOWN_MS
+        val holdOk = lastChangeAtMs < 0 || nowMs - lastChangeAtMs >= MIN_HOLD_MS
+        if (inStartupGrace || !cooldownOk || !holdOk || lowStreak < LOW_STREAK_SAMPLES) return null
+        speed = SLOW_SPEED
+        slowSinceMs = nowMs
+        lastChangeAtMs = nowMs
+        lowStreak = 0
+        return SLOW_SPEED
+    }
+
+    companion object {
+        const val SLOW_SPEED = 0.92
+        /** 缓冲低于这个秒数算不够（连续 2 个采样才降速）。 */
+        const val ENGAGE_BUFFER_SEC = 2.0
+        /** 缓冲高于这个秒数恢复正常速度（旧值 5.0，直播悬停区够不着）。 */
+        const val RESTORE_BUFFER_SEC = 3.0
+        /** 12 秒到点恢复时缓冲至少要有这么多（没在塌陷才恢复）。 */
+        const val MIN_BUFFER_TO_RESTORE_SEC = 1.0
+        /** load 后宽限期：缓冲没到过健康线之前不降速。 */
+        const val STARTUP_GRACE_MS = 8_000L
+        /** 0.92 常规上限：缓冲没塌陷时到点恢复。 */
+        const val MAX_SLOW_MS = 12_000L
+        /** 0.92 硬上限：缓冲再差也到点恢复，绝不无限慢动作。 */
+        const val HARD_MAX_SLOW_MS = 20_000L
+        /** 两次变速的最小间隔。 */
+        const val MIN_HOLD_MS = 4_000L
+        /** 恢复后多久内不许再降速。 */
+        const val REENGAGE_COOLDOWN_MS = 8_000L
+        /** 降速需要的连续低缓冲采样数（采样间隔 500ms，约 1 秒）。 */
+        const val LOW_STREAK_SAMPLES = 2
+    }
+}
+
+/**
  * 播放器引擎边界：Media3 与 mpv 都实现这个接口，UI 不直接碰引擎。
  * 哪个引擎效果好由用户在设置里切换（Media3 默认、可切 mpv，都是最新版内核）。
  */
@@ -63,6 +157,16 @@ interface PlayerEngine {
     fun release()
     /** 画质增强设置：默认空实现（Media3 忽略）；mpv 重写应用着色器/均衡器。 */
     fun applyPictureSettings(settings: PictureSettings) {}
+    /**
+     * 只把当前画质设置“播种”进引擎实例、不立刻应用（2026-12-13）：
+     * 新建/复用的 mpv 实例内部 picSettings 是代码默认值（重链），
+     * 控制器在 ensureEngine 建好实例后、load 之前把用户当前存的设置
+     * 喂进来，load 的轻量先行和稳定后挂的完整链读到的就是用户的选择，
+     * 手动关掉的重链不会在切引擎/重置后自己复活。刻意不走
+     * applyPictureSettings——那会立刻挂完整链、顶掉画质后置。
+     * 默认空实现（Media3 忽略，行为不变）。
+     */
+    fun seedPictureSettings(settings: PictureSettings) {}
     /** 音效设置：默认空实现（Media3 忽略）；mpv 重写应用音频滤镜链。 */
     fun applyAudioSettings(settings: AudioSettings) {}
     /** V1.2 音效：带已解析渲染层级与直播/点播分类下发（ViewModel 解析渲染模式，
@@ -120,6 +224,13 @@ class PlayerController(
     private var currentUrl: String? = null
     private var reconnectJob: Job? = null
     private var infoJob: Job? = null
+    /** 最近一次下发的画质设置（2026-12-13）：引擎还没建/刚重建时先存这儿，
+     *  ensureEngine 建好实例立刻播种进去（和音效 Tier1 探测缓存同模式），
+     *  切回 mpv、mpv 重置、兜底恢复后手动选择不丢、不复活默认重链。 */
+    private var lastPictureSettings: PictureSettings? = null
+    /** 信息条/菜单/面板是否可见（MainActivity 告知）：不可见且正在播时
+     *  流信息轮询从 1 秒降到 5 秒，不再每秒唤醒根 Compose 重组。 */
+    private var infoUiVisible: Boolean = false
     private var reconnectTries = 0
 
     /** 默认 mpv 启动失败回调：首帧看门狗超时或 mpv 创建抛错时调，MainActivity 接到
@@ -206,6 +317,10 @@ class PlayerController(
                     it.setOnAudioTier2Probe { ok -> onAudioTier2Probe?.invoke(ok) }
                     it.setOnAudioTier1ParallelProbe { ok -> onAudioTier1ParallelProbe?.invoke(ok) }
                     it.setAudioTier1ParallelProbeCached(audioTier1ParallelProbeCached)
+                    // 画质播种（2026-12-13）：新建/复用实例在 load 之前就拿到
+                    // 用户当前设置，只存不挂链，画质后置照常（轻量先行、
+                    // 稳定后挂完整链，挂的是用户这份不是代码默认重链）。
+                    lastPictureSettings?.let { s -> it.seedPictureSettings(s) }
                 }
             }.getOrElse {
                 onEngineError("播放器创建失败：${it::class.java.simpleName}: ${it.message}")
@@ -389,9 +504,27 @@ class PlayerController(
         runCatching { engine?.setAspect(mode) }
     }
 
-    /** 画质增强设置转给当前引擎（Media3 忽略，mpv 应用）；切引擎后要重新调一次。 */
+    /** 画质增强设置转给当前引擎（Media3 忽略，mpv 应用）；同时存一份在
+     *  控制器，下次建引擎时 ensureEngine 播种，切引擎/重置不丢手动选择。 */
     fun applyPictureSettings(settings: PictureSettings) {
+        lastPictureSettings = settings
         runCatching { engine?.applyPictureSettings(settings) }
+    }
+
+    /** 只播种不应用（MainActivity 切引擎/viewEpoch 变化时补喂一遍，双保险）：
+     *  存控制器 + 喂当前引擎实例内部，不挂链、不顶画质后置。 */
+    fun seedPictureSettings(settings: PictureSettings) {
+        lastPictureSettings = settings
+        runCatching { engine?.seedPictureSettings(settings) }
+    }
+
+    /** 信息条/菜单/面板可见性（MainActivity 告知）：变可见时立刻采样一次
+     *  流信息（信息条打开就有最新码率/帧率，不用等下一个 5 秒周期）；
+     *  变不可见只改标志，轮询循环下一轮自己降到 5 秒。 */
+    fun setInfoUiVisible(visible: Boolean) {
+        if (infoUiVisible == visible) return
+        infoUiVisible = visible
+        if (visible && infoJob?.isActive == true) startInfoTicker()
     }
 
     /** 音效设置转给当前引擎（Media3 忽略，mpv 应用）；切引擎后要重新调一次。 */
@@ -455,13 +588,22 @@ class PlayerController(
         if (engineSwitching) finishEngineSwitch()
     }
 
+    /** 流信息量化（2026-12-13）：码率按 100kbps（信息条显示 0.1Mbps 步进）、
+     *  帧率按整数（信息条只显示整数 FPS）取整，抖动不再每秒产出新值
+     *  唤醒根 Compose；显示精度和原来一致。 */
+    private fun quantizeInfo(info: StreamInfo?): StreamInfo? = info?.copy(
+        bitrateKbps = info.bitrateKbps?.let { (it / 100) * 100 },
+        fps = info.fps?.let { kotlin.math.round(it) },
+    )
+
     private fun startInfoTicker() {
         infoJob?.cancel()
         infoJob = scope.launch {
             while (true) {
                 // 读信息失败（引擎刚销毁等）就当没信息，别让轮询协程崩掉。
-                val info = runCatching { engine?.streamInfo() }.getOrNull()
-                _info.value = info
+                val info = quantizeInfo(runCatching { engine?.streamInfo() }.getOrNull())
+                // 量化后没变就不写状态，根 Compose 不被无谓唤醒。
+                if (_info.value != info) _info.value = info
                 // 出画面的信号：引擎没有直接报“播上了”的回调，onPlaying() 一直没人调，
                 // 状态就一直卡在 LOADING，连带错误重置也不跑。这里用实际播出来的视频
                 // 信息当信号——有分辨率/帧率/码率就是真在播了，转成 PLAYING。
@@ -470,7 +612,14 @@ class PlayerController(
                 ) {
                     onPlaying()
                 }
-                delay(1_000)
+                // 周期隔离（2026-12-13）：界面不可见且正在播时 5 秒一采样，
+                // 不再每秒唤醒根 Compose；可见时照旧 1 秒（信息条码率/帧率
+                // 实时）。LOADING/BUFFERING/ERROR 保持 1 秒——出画面判定和
+                // 报错强制显示信息条都靠它，不能降。界面变可见时
+                // setInfoUiVisible 会重启轮询立刻采样，不用等满 5 秒。
+                delay(
+                    if (!infoUiVisible && _state.value == PlayerState.PLAYING) 5_000L else 1_000L
+                )
             }
         }
     }

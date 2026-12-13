@@ -49,7 +49,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.iptv.tv.data.AspectMode
 import com.iptv.tv.data.Engine
-import com.iptv.tv.data.PictureSettings
 import com.iptv.tv.player.Media3Engine
 import com.iptv.tv.player.MpvEngine
 import com.iptv.tv.player.PlayerController
@@ -168,12 +167,30 @@ class MainActivity : ComponentActivity() {
             val uiScalePercent by vm.uiScalePercent.collectAsState()
 
             // 画质设置变化时应用到当前引擎（Media3 忽略，mpv 应用着色器/均衡器）。
-            // 注意：这里故意不跟 engine（切引擎时新引擎由 load() 走画质后置：
-            // 先轻量设置、稳定后再挂完整链；跟 engine 会在切引擎重组时立刻
-            // 挂完整链，把后置顶掉，首帧又被 shader 编译拖死）。
+            // 注意：这里故意不跟 engine 立刻应用（切引擎时新引擎由 load() 走
+            // 画质后置：先轻量设置、稳定后再挂完整链；跟 engine 应用会在切
+            // 引擎重组时立刻挂完整链，把后置顶掉，首帧又被 shader 编译拖死）。
             // 面板手动改设置走这里，立刻应用，不等稳定看门狗。
+            // 控制器同时存一份当前设置，建新引擎时播种（见下面 seed 补喂），
+            // 手动关掉的重链不会在切回 mpv/重置后复活成代码默认。
             LaunchedEffect(pictureSettings) {
                 controller.applyPictureSettings(pictureSettings)
+            }
+            // 切引擎 / mpv 重置（viewEpoch 变）时只播种不应用（2026-12-13）：
+            // 把当前设置喂进新实例内部，load 的轻量先行和稳定后完整链读到的
+            // 就是用户的选择；不挂链、不顶画质后置。控制器 ensureEngine
+            // 建实例时也会播种，这里是双保险（同值重复播种无副作用）。
+            LaunchedEffect(engine, viewEpoch) {
+                controller.seedPictureSettings(pictureSettings)
+            }
+            // 流信息轮询可见性（2026-12-13 周期隔离）：信息条/菜单/节目单/
+            // 设置/画质音效面板任一可见时 1 秒采样；全屏干净播放时控制器
+            // 降到 5 秒且量化去重，根 Compose 不再每秒被唤醒。报错时信息条
+            // 被强制显示（infoVisible=true），自动回到 1 秒档。
+            LaunchedEffect(infoVisible, screen, picturePanelOpen, audioPanelOpen) {
+                controller.setInfoUiVisible(
+                    infoVisible || screen != Screen.PLAYER || picturePanelOpen || audioPanelOpen
+                )
             }
             // 音效设置变化、切引擎或直播/点播分类变化时应用到当前引擎
             // （Media3 忽略，mpv 只改 af/audio-delay，不重载视频）。
@@ -342,7 +359,8 @@ class MainActivity : ComponentActivity() {
                                 onSettingChange = { vm.setPictureSettings(it) },
                                 onHoldCompare = { pictureComparing = it },
                                 onCompareToggle = { pictureComparing = !pictureComparing },
-                                onResetDefaults = { vm.setPictureSettings(PictureSettings()); vm.flashResetButton() },
+                                // 恢复默认按本机默认：低配恢复流畅优先，不会又变重链。
+                                onResetDefaults = { vm.setPictureSettings(vm.defaultPictureSettings()); vm.flashResetButton() },
                                 onClose = {
                                     picturePanelOpen = false
                                     pictureComparing = false

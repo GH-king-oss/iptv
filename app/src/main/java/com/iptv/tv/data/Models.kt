@@ -86,6 +86,21 @@ data class PictureSettings(
     val memc: Boolean = false,
 ) {
     companion object {
+        /**
+         * 低配设备（总内存 <2GB）流畅优先默认（2026-12-13）：AI 超分关、去色带关、
+         * S 形放大关、Anime4K 关，只留 CAS 锐度 1.0（单着色器、便宜）；
+         * 色彩/运动补偿与其余字段保持普通默认。判定由 ViewModel 做（读
+         * ActivityManager），本类不碰 Android API，只提供这组纯数据默认值。
+         * 高配设备默认仍是 PictureSettings() 本身（超分开/去色带中/S 形开）。
+         */
+        fun lowEndDefaults(): PictureSettings = PictureSettings(
+            aiUpscale = false,
+            deband = "OFF",
+            sharpness = "1.0",
+            sigmoid = false,
+            anime4k = "OFF",
+        )
+
         /** mpv 均衡器：亮度/对比度/饱和度/伽马。 */
         val COLOR_PRESETS: Map<String, List<Int>> = mapOf(
             "ORIGINAL" to listOf(0, 0, 0, 0),

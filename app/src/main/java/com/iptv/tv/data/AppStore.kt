@@ -62,6 +62,10 @@ class AppStore(private val context: Context) {
         private val PIC_AI_DEFAULT_MIGRATED = booleanPreferencesKey("pic_ai_default_migrated")
         // #292 默认值一次性迁移标记（2026-12-12）：旧两个迁移标记已不再使用，留着只为备份兼容。
         private val PIC_DEFAULTS_V292_MIGRATED = booleanPreferencesKey("pic_defaults_v292_migrated")
+        // 低配流畅优先一次性迁移标记（2026-12-13）：跑过就永不再改画质，
+        // 之后手动改动永远优先。备份导出会带上它但导入不认（和 v292 标记同待遇），
+        // 换设备导入后按新设备重新判定一次，不把别的设备的结论带过来。
+        private val PIC_LOWEND_SMOOTH_MIGRATED = booleanPreferencesKey("pic_lowend_smooth_migrated")
         private val PIC_DENOISE = stringPreferencesKey("pic_denoise")
         private val PIC_SIGMOID = booleanPreferencesKey("pic_sigmoid")
         private val PIC_ANIME4K = stringPreferencesKey("pic_anime4k")
@@ -268,6 +272,42 @@ class AppStore(private val context: Context) {
     suspend fun setPicAnime4k(v: String) = context.dataStore.edit { it[PIC_ANIME4K] = v }
     suspend fun setPicColorPreset(v: String) = context.dataStore.edit { it[PIC_COLOR_PRESET] = v }
     suspend fun setPicMemc(v: Boolean) = context.dataStore.edit { it[PIC_MEMC] = v }
+
+    /**
+     * 画质默认一次性迁移（2026-12-13，低配流畅优先）：设备是否低配由
+     * ViewModel 判定后传入（总内存 <2GB，与音效 AUTO 层级同一信号），
+     * 本类不读 ActivityManager。全部判断+写入在一次 edit 里原子完成，
+     * 和 #292 迁移合并成一条路，两个迁移不会打架：
+     * - 已跑过（pic_lowend_smooth_migrated=true）：什么都不写，手动改动永远优先。
+     * - 低配（新装或老装都一样）：写流畅优先值——超分关/去色带关/S 形关/
+     *   Anime4K 关/锐度 1.0；色彩/运动补偿/超分类别/去色带参数/降噪保留原值
+     *   （没存过就走读时兜底）。同时把 v292 标记置 true，#292 的重默认永不
+     *   再把低配设备写回去（新装低配也不会先重后轻）。
+     * - 高配且 v292 没跑过（新装或 #292 之前的老装）：照旧写 #292 重默认，
+     *   行为和原来一字不差。
+     * - 高配且 v292 已跑过：画质一个字不写，只补新标记。
+     */
+    suspend fun migratePictureDefaultsForDevice(lowEndDevice: Boolean) {
+        context.dataStore.edit { prefs ->
+            if (prefs[PIC_LOWEND_SMOOTH_MIGRATED] == true) return@edit
+            if (lowEndDevice) {
+                prefs[PIC_AI_UPSCALE] = false
+                prefs[PIC_DEBAND] = "OFF"
+                prefs[PIC_SIGMOID] = false
+                prefs[PIC_ANIME4K] = "OFF"
+                prefs[PIC_SHARPNESS] = "1.0"
+            } else if (prefs[PIC_DEFAULTS_V292_MIGRATED] != true) {
+                prefs[PIC_AI_UPSCALE] = true
+                prefs[PIC_UPSCALE_LEVEL] = "LIGHT"
+                prefs[PIC_DEBAND] = "MEDIUM"
+                prefs[PIC_DEBAND_PARAMS] = "4/52/16/14"
+                prefs[PIC_SHARPNESS] = "1.0"
+                prefs[PIC_SIGMOID] = true
+            }
+            prefs[PIC_DEFAULTS_V292_MIGRATED] = true
+            prefs[PIC_LOWEND_SMOOTH_MIGRATED] = true
+        }
+    }
     suspend fun setAudioSurround(v: String) = context.dataStore.edit { it[AUDIO_SURROUND] = v }
     suspend fun setAudioConcertHall(v: String) = context.dataStore.edit { it[AUDIO_CONCERT_HALL_LEVEL] = v }
     /** 音乐厅布尔开关 → 档位一次性迁移：旧版 true 变成 "MEDIUM"（原来唯一的强度），

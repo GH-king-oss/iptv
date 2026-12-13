@@ -1,6 +1,8 @@
 package com.iptv.tv.player
 
 import android.content.Context
+import android.os.SystemClock
+import android.util.Log
 import android.view.View
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -78,6 +80,8 @@ class Media3Engine(context: Context) : PlayerEngine {
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var speedJob: Job? = null
     private var currentSpeed = 1.0f
+    /** 缓冲倍速看门狗决策（与 mpv 共用 BufferSpeedWatchdog，阈值见那边）。 */
+    private val speedWatchdog = BufferSpeedWatchdog()
 
     private val listener = object : Player.Listener {
         override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -117,9 +121,10 @@ class Media3Engine(context: Context) : PlayerEngine {
     }
 
     override fun load(url: String) {
-        // 换台先回到正常速度，再重新按缓冲情况调。
+        // 换台先回到正常速度，再重新按缓冲情况调；看门狗宽限期重新计时。
         // 防崩溃：播放器调用抛异常不闪退，走统一报错/重连。
         currentSpeed = 1.0f
+        speedWatchdog.reset(SystemClock.elapsedRealtime())
         runCatching {
             player.setPlaybackParameters(PlaybackParameters(1.0f, 1.0f))
             player.setMediaItem(buildMediaItem(url))
@@ -152,7 +157,13 @@ class Media3Engine(context: Context) : PlayerEngine {
         }
     }
 
-    /** 缓冲不够时 0.92 倍速边播边攒（声音变速不变调），攒够了回到正常速度。 */
+    /**
+     * 缓冲不够时 0.92 倍速边播边攒（声音变速不变调），攒够了回到正常速度。
+     * 决策走 BufferSpeedWatchdog（2026-12-13 加固）：8 秒启动宽限、恢复线
+     * >3 秒、0.92 最长 12/20 秒、恢复后 8 秒冷却——直播缓冲悬在 2–5 秒
+     * 也不会整场慢动作。缓冲/解码配置本身一字未动，只改变速决策。
+     * 只在真正变速时打一条日志（引擎/缓冲/新速度），最小变速间隔限流。
+     */
     private fun startSpeedWatch() {
         speedJob?.cancel()
         speedJob = scope.launch {
@@ -169,12 +180,15 @@ class Media3Engine(context: Context) : PlayerEngine {
                     if (player.bufferedPosition == C.TIME_UNSET) 0L
                     else (player.bufferedPosition - player.currentPosition).coerceAtLeast(0L)
                 }.getOrElse { break }
-                if (bufferedMs < 2_000 && currentSpeed == 1.0f) {
-                    currentSpeed = 0.92f
-                    runCatching { player.setPlaybackParameters(PlaybackParameters(0.92f, 1.0f)) }
-                } else if (bufferedMs > 5_000 && currentSpeed == 0.92f) {
-                    currentSpeed = 1.0f
-                    runCatching { player.setPlaybackParameters(PlaybackParameters(1.0f, 1.0f)) }
+                val newSpeed = speedWatchdog.onSample(
+                    SystemClock.elapsedRealtime(), bufferedMs / 1000.0
+                )
+                if (newSpeed != null) {
+                    currentSpeed = newSpeed.toFloat()
+                    Log.d("SpeedWatchdog", "Media3 buffer=${bufferedMs}ms speed->$newSpeed")
+                    runCatching {
+                        player.setPlaybackParameters(PlaybackParameters(currentSpeed, 1.0f))
+                    }
                 }
             }
         }

@@ -53,6 +53,8 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     /** 换台看门狗：10 秒还不出画面就当播失败，报给 Controller 走自动试下一条线路。 */
     private var stallJob: Job? = null
     private var currentSpeed = 1.0
+    /** 缓冲倍速看门狗决策（与 Media3 共用 BufferSpeedWatchdog，阈值见那边）。 */
+    private val speedWatchdog = BufferSpeedWatchdog()
     /** 画质后置稳定看门狗（2026-12-12）：首帧出后等播放稳定再挂完整滤镜链。
      *  稳定 = 首帧已出 + 连续出帧约 3 秒 + 音频 time-pos 在走 + 丢帧少。
      *  只对 mpv 的新流加载起作用，手动改设置（面板）直接应用，不走这里。 */
@@ -398,6 +400,14 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         stabilityJob?.cancel()
         filtersAppliedForUrl = currentUrl
         applyPictureSettingsNow()
+    }
+
+    /** 只播种不应用（2026-12-13）：控制器建好新实例后、load 之前喂当前
+     *  设置。只换内部 picSettings，不挂链、不取消稳定看门狗、不标记
+     *  已挂链——load 的轻量先行和稳定后完整链自然读到这份设置，
+     *  画质后置时序一字不变，手动关掉的重链不会复活。 */
+    override fun seedPictureSettings(settings: PictureSettings) {
+        picSettings = settings
     }
 
     // ---------- 音效 V1.2 ----------
@@ -1245,9 +1255,16 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         }
     }
 
-    /** 缓冲不够时 0.92 倍速边播边攒（声音变速不变调），攒够了回到正常速度。 */
+    /**
+     * 缓冲不够时 0.92 倍速边播边攒（声音变速不变调），攒够了回到正常速度。
+     * 决策走 BufferSpeedWatchdog（2026-12-13 加固）：8 秒启动宽限、恢复线
+     * >3 秒、0.92 最长 12/20 秒、恢复后 8 秒冷却——直播缓冲悬在 2–5 秒
+     * 也不会整场慢动作。每次 load/flush 后重起看门狗并重置宽限期。
+     * 只在真正变速时打一条日志（引擎/缓冲/新速度），最小变速间隔限流。
+     */
     private fun startSpeedWatch() {
         speedJob?.cancel()
+        speedWatchdog.reset(android.os.SystemClock.elapsedRealtime())
         speedJob = scope.launch {
             while (true) {
                 delay(500)
@@ -1257,12 +1274,15 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
                 if (paused != "no") continue
                 val cached = runCatching { mpv.getPropertyString("demuxer-cache-duration") }
                     .getOrNull()?.toDoubleOrNull() ?: continue
-                if (cached < 2.0 && currentSpeed == 1.0) {
-                    currentSpeed = 0.92
-                    runCatching { mpv.setPropertyString("speed", "0.92") }
-                } else if (cached > 5.0 && currentSpeed == 0.92) {
-                    currentSpeed = 1.0
-                    runCatching { mpv.setPropertyString("speed", "1") }
+                val newSpeed = speedWatchdog.onSample(
+                    android.os.SystemClock.elapsedRealtime(), cached
+                )
+                if (newSpeed != null) {
+                    currentSpeed = newSpeed
+                    Log.d("SpeedWatchdog", "mpv buffer=${cached}s speed->$newSpeed")
+                    runCatching {
+                        mpv.setPropertyString("speed", if (newSpeed == 0.92) "0.92" else "1")
+                    }
                 }
             }
         }
