@@ -3,6 +3,7 @@ package com.iptv.tv.ui
 import android.app.ActivityManager
 import android.app.Application
 import android.content.Context
+import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -232,11 +233,10 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     val logoSource: StateFlow<String> = _logoSource.asStateFlow()
     fun setLogoSource(v: String) = viewModelScope.launch { store.setLogoSource(v) }
 
-    /** 设备总内存（GB，ActivityManager 一次读出缓存）：AUTO 音效层级的性能
-     *  门槛，也是低配画质默认的判定信号（同一信号、同一界线 <2GB，
-     *  与 MpvEngine.isLowEndDevice 一致）。读不到返回 0（按低配处理，
-     *  AUTO 落 Tier1、画质落流畅优先，宁可保守）。放在画质设置之前定义：
-     *  初始画质默认就要用它，低配开机第一帧就是流畅优先，不先闪一遍重链。 */
+    /** 设备总内存（GB，ActivityManager 一次读出缓存）：两个性能判定共用
+     *  这一个读数，但界线不同、互不影响（见下）。读不到返回 0（按低配
+     *  处理，宁可保守）。放在画质设置之前定义：初始画质默认就要用它，
+     *  低配开机第一帧就是流畅优先，不先闪一遍重链。 */
     private val deviceRamGb: Double = runCatching {
         val am = app.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         val info = ActivityManager.MemoryInfo()
@@ -244,13 +244,30 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         info.totalMem / (1024.0 * 1024.0 * 1024.0)
     }.getOrDefault(0.0)
 
-    /** 低配设备（总内存 <2GB，如小米 MiTV3S）：画质默认流畅优先。 */
-    private val isLowEndDevice: Boolean = deviceRamGb < 2.0
+    /** 画质低配判定（总内存 <3GB）：画质默认流畅优先。界线比音效的
+     *  <2GB 宽，是因为 2GB 档电视（如小米 MiTV3S）totalMem 上报可
+     *  ≥2.0GiB，#298 用 <2.0 把它误判成高配、轻量迁移没跑、重链
+     *  还开着（真机实证）。<3.0 把 2GB 档电视全覆盖，手机（12/16GB）
+     *  不受影响。
+     *  音效判定不跟着放宽：AUTO 层级仍是 deviceRamGb >= 2.0 才 Tier2
+     *  （见 resolvedAudioTier），EQ 缩减与 MpvEngine.isLowEndDevice 也
+     *  仍是 <2GB——Tier2 卷积已在该电视真机确认可用，AUTO 不能退回
+     *  锁 Tier1。两个信号故意解耦，勿合并。 */
+    private val isPictureLowEndDevice: Boolean = deviceRamGb < 3.0
+
+    init {
+        // 启动打一条判定日志，方便以后真机诊断低配分类（只打一次）。
+        Log.i(
+            "IptvViewModel",
+            "pictureLowEnd=$isPictureLowEndDevice " +
+                "(totalMem=${(deviceRamGb * 1024).toInt()}MB, audioTierGate2GB=${deviceRamGb >= 2.0})"
+        )
+    }
 
     /** 本机画质默认：低配流畅优先（超分/去色带/S 形/Anime4K 关、CAS 1.0），
      *  高配保持 #294 重默认。面板“恢复默认”也用这份，低配恢复不会又变重。 */
     fun defaultPictureSettings(): PictureSettings =
-        if (isLowEndDevice) PictureSettings.lowEndDefaults() else PictureSettings()
+        if (isPictureLowEndDevice) PictureSettings.lowEndDefaults() else PictureSettings()
 
     /** 画质默认一次性迁移完成信号：迁移跑完前不开始收画质存盘值，
      *  免得新装低配先收到读时兜底的重默认、闪挂一遍重链再被迁移改轻。 */
@@ -630,17 +647,19 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
             store.picSharpness.collect { _pictureSettings.value = _pictureSettings.value.copy(sharpness = it) }
         }
         // 画质默认一次性迁移（2026-12-13 低配流畅优先，合并 #292 迁移）：
-        // 低配（<2GB）写流畅优先值（超分/去色带/S 形/Anime4K 关、锐度 1.0，
-        // 色彩/插帧等保留），新装低配和被 #292 写重的老装低配都只跑这一次，
-        // 之后手动改动永远优先、永不复写；高配照旧 #292 重默认（没跑过才写，
-        // 跑过一个字不动）。判定在这里（deviceRamGb），写入逻辑在
-        // AppStore.migratePictureDefaultsForDevice 一次原子 edit 里，
-        // 两个标记同批置位，不会先重后轻打架。收藏/源/滑动条/音效不动。
-        // 迁移完成才放行上面的画质收集器（pictureMigrationDone），
-        // 面板打开看到的就是迁移后的实际存盘值。
+        // 画质低配（<3GB，见 isPictureLowEndDevice）写流畅优先值
+        // （超分/去色带/S 形/Anime4K 关、锐度 1.0，色彩/插帧等保留），
+        // 新装低配和被 #292 写重的老装低配都只跑这一次，之后手动改动
+        // 永远优先、永不复写；高配照旧 #292 重默认（没跑过才写，跑过
+        // 一个字不动）。#298 的 <2GB 判定把 2GB 档电视误判高配、旧标记
+        // 已置位，所以这次换 v2 新标记重跑一次（AppStore 内说明）。
+        // 判定在这里，写入逻辑在 AppStore.migratePictureDefaultsForDevice
+        // 一次原子 edit 里，标记同批置位，不会先重后轻打架。
+        // 收藏/源/滑动条/音效不动。迁移完成才放行上面的画质收集器
+        // （pictureMigrationDone），面板打开看到的就是迁移后的实际存盘值。
         viewModelScope.launch {
             try {
-                store.migratePictureDefaultsForDevice(isLowEndDevice)
+                store.migratePictureDefaultsForDevice(isPictureLowEndDevice)
             } finally {
                 if (!pictureMigrationDone.isCompleted) pictureMigrationDone.complete(Unit)
             }

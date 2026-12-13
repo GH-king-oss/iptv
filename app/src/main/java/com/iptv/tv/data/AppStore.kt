@@ -66,6 +66,12 @@ class AppStore(private val context: Context) {
         // 之后手动改动永远优先。备份导出会带上它但导入不认（和 v292 标记同待遇），
         // 换设备导入后按新设备重新判定一次，不把别的设备的结论带过来。
         private val PIC_LOWEND_SMOOTH_MIGRATED = booleanPreferencesKey("pic_lowend_smooth_migrated")
+        // 低配流畅优先迁移 v2 标记（2026-12-13 判定修正）：#298 用总内存
+        // <2GB 判定低配，2GB 档电视（如 MiTV3S）totalMem 上报 ≥2.0GiB
+        // 被误判高配，旧标记已置位但轻量值没写。v2 配合放宽到 <3GB 的
+        // 画质判定换新标记重跑一次；旧标记保留只为备份兼容（同 v292
+        // 待遇：导出带上、导入不认，换设备按新设备重新判定）。
+        private val PIC_LOWEND_SMOOTH_V2_MIGRATED = booleanPreferencesKey("pic_lowend_smooth_v2_migrated")
         private val PIC_DENOISE = stringPreferencesKey("pic_denoise")
         private val PIC_SIGMOID = booleanPreferencesKey("pic_sigmoid")
         private val PIC_ANIME4K = stringPreferencesKey("pic_anime4k")
@@ -274,22 +280,26 @@ class AppStore(private val context: Context) {
     suspend fun setPicMemc(v: Boolean) = context.dataStore.edit { it[PIC_MEMC] = v }
 
     /**
-     * 画质默认一次性迁移（2026-12-13，低配流畅优先）：设备是否低配由
-     * ViewModel 判定后传入（总内存 <2GB，与音效 AUTO 层级同一信号），
+     * 画质默认一次性迁移（2026-12-13，低配流畅优先；v2 判定修正）：
+     * 设备是否画质低配由 ViewModel 判定后传入（总内存 <3GB，与音效
+     * AUTO 的 <2GB 判定故意解耦，见 IptvViewModel.isPictureLowEndDevice），
      * 本类不读 ActivityManager。全部判断+写入在一次 edit 里原子完成，
-     * 和 #292 迁移合并成一条路，两个迁移不会打架：
-     * - 已跑过（pic_lowend_smooth_migrated=true）：什么都不写，手动改动永远优先。
+     * 和 #292 迁移合并成一条路，迁移之间不会打架：
+     * - v2 已跑过（pic_lowend_smooth_v2_migrated=true）：什么都不写，
+     *   手动改动永远优先。注意门控只看 v2 标记：#298 误判高配时置的
+     *   旧标记 pic_lowend_smooth_migrated 不再挡路，修正后的迁移能在
+     *   那些设备上真正跑一次。
      * - 低配（新装或老装都一样）：写流畅优先值——超分关/去色带关/S 形关/
      *   Anime4K 关/锐度 1.0；色彩/运动补偿/超分类别/去色带参数/降噪保留原值
-     *   （没存过就走读时兜底）。同时把 v292 标记置 true，#292 的重默认永不
-     *   再把低配设备写回去（新装低配也不会先重后轻）。
+     *   （没存过就走读时兜底）。同时把 v292 与旧低配标记置 true，#292 的
+     *   重默认永不再把低配设备写回去（新装低配也不会先重后轻）。
      * - 高配且 v292 没跑过（新装或 #292 之前的老装）：照旧写 #292 重默认，
      *   行为和原来一字不差。
-     * - 高配且 v292 已跑过：画质一个字不写，只补新标记。
+     * - 高配且 v292 已跑过：画质一个字不写，只补标记。
      */
     suspend fun migratePictureDefaultsForDevice(lowEndDevice: Boolean) {
         context.dataStore.edit { prefs ->
-            if (prefs[PIC_LOWEND_SMOOTH_MIGRATED] == true) return@edit
+            if (prefs[PIC_LOWEND_SMOOTH_V2_MIGRATED] == true) return@edit
             if (lowEndDevice) {
                 prefs[PIC_AI_UPSCALE] = false
                 prefs[PIC_DEBAND] = "OFF"
@@ -306,6 +316,7 @@ class AppStore(private val context: Context) {
             }
             prefs[PIC_DEFAULTS_V292_MIGRATED] = true
             prefs[PIC_LOWEND_SMOOTH_MIGRATED] = true
+            prefs[PIC_LOWEND_SMOOTH_V2_MIGRATED] = true
         }
     }
     suspend fun setAudioSurround(v: String) = context.dataStore.edit { it[AUDIO_SURROUND] = v }
