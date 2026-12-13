@@ -39,8 +39,10 @@ import kotlinx.coroutines.launch
  * 老电视盒驱动建不起 gpu-next 时自动退回 vo=gpu + 预烘焙 CAS 文件，不用用户动手。
  * 着色器链固定：降噪 nlmeans → 超分 FSRCNNX/Anime4K → 锐化 CAS。
  * Anime4K 开自动关 AI 超分和降噪（Restore 自带降噪）；关 Anime4K 不自动恢复。
- * 4K 源（w>=3840 或 h>=2160）自动旁路：跳过超分、降噪最高弱、插帧关，
- * 只留去色带/CAS/色彩预设；回到 1080p 以下自动恢复。
+ * 4K 源（w>=3840 或 h>=2160）自动识别且不加载画质滤镜：超分/Anime4K、
+ * CAS、去色带、S 形放大和 vf 全部不挂，插帧关；只保留色彩预设均衡器。
+ * 面板手动改设置仍立即生效（本条流内用户意图优先），换台后重新按分辨率判定；
+ * 存盘设置不被改写，面板仍显示用户保存值。回到非 4K 后按原后置流程恢复。
  */
 class MpvEngine(private val appContext: Context) : PlayerEngine {
     override val name: String = "mpv"
@@ -61,6 +63,13 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     private var stabilityJob: Job? = null
     /** 这条流已经挂过完整滤镜链（看门狗已应用 / 面板手动改过），不再重复挂。 */
     private var filtersAppliedForUrl: String? = null
+    /** 用户在本条流内手动改过画质：4K 自动不加载规则让位于当下手动选择，
+     *  换台（load 新 url）时清空，下一条流重新自动判定。 */
+    private var manualPictureOverrideUrl: String? = null
+    /** 上次自动应用时是否为 4K：流中途分辨率跨过 4K 门槛时据此纠正滤镜状态。 */
+    private var lastAutoPicture4k: Boolean? = null
+    /** 4K 自动不加载滤镜的日志节流：每条流只记一次。 */
+    private var logged4kNoFilterUrl: String? = null
     /** 默认 mpv 启动失败回调：首帧看门狗在控制器那层，引擎创建/加载抛错时
      *  这里不直接回调（控制器包住了 ensureEngine），只留接口给控制器转发。 */
     private var onMpvStartupTimeout: (() -> Unit)? = null
@@ -255,7 +264,11 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         currentUrl = url
         eofReportedFor = null
         // 新流：完整滤镜链还没挂过，稳定看门狗要重起；旧的取消，免得对新台误触发。
+        // 上一条流的手动覆盖与 4K 判定一并清空，本条流重新自动识别分辨率。
         filtersAppliedForUrl = null
+        manualPictureOverrideUrl = null
+        lastAutoPicture4k = null
+        logged4kNoFilterUrl = null
         stabilityJob?.cancel()
         // 手动换台优先：立刻取消上一个台的看门狗，旧的定时器不会再对新台误报。
         stallJob?.cancel()
@@ -396,10 +409,20 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
      * 同时取消还没跑完的稳定看门狗（新设置已经上了，不用它再挂一遍），
      * 并记下这条流已挂过完整链，免得看门狗稍后又重复应用。 */
     override fun applyPictureSettings(settings: PictureSettings) {
+        // 只有设置值真的变了才算面板手动改动。设置流初次发射、打开面板、
+        // 刷新诊断都会同值重走这个入口，不能误记成手动覆盖而绕过 4K 规则。
+        val changed = settings != picSettings
         picSettings = settings
         stabilityJob?.cancel()
         filtersAppliedForUrl = currentUrl
-        applyPictureSettingsNow()
+        // 面板手动改动是用户当下意图：即使当前是 4K，也按旧行为立即应用
+        // （超分仍按原 4K 规则旁路，CAS/去色带/S 形可手动加载）；
+        // 只在本条流内有效，换台后自动 4K 不加载规则重新生效。
+        if (changed) manualPictureOverrideUrl = currentUrl
+        applyPictureSettingsNow(
+            manualOverride = changed ||
+                (currentUrl != null && manualPictureOverrideUrl == currentUrl)
+        )
     }
 
     /** 只播种不应用（2026-12-13）：控制器建好新实例后、load 之前喂当前
@@ -829,7 +852,11 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
 
     override fun setCompareOriginal(showOriginal: Boolean) {
         compareOriginal = showOriginal
-        applyPictureSettingsNow()
+        // 松开对比时恢复到进入对比前的语义：本条流手动改过就恢复手动链，
+        // 否则恢复自动判定（4K 仍不加载滤镜），不借对比开关绕过 4K 规则。
+        applyPictureSettingsNow(
+            manualOverride = currentUrl != null && manualPictureOverrideUrl == currentUrl
+        )
     }
 
     /** 画质诊断：读回 mpv 实际持有的值 + 磁盘着色器文件，定位“设置写了但没效果”。
@@ -957,7 +984,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             if (currentUrl != url) return@launch
             if (filtersAppliedForUrl == url) return@launch
             // 稳定了：静默挂一次完整链，不弹提示。
-            val applied = runCatching { applyPictureSettingsNow() }.isSuccess
+            val applied = runCatching { applyPictureSettingsNow(manualOverride = false) }.isSuccess
             if (!applied) {
                 clearFilterChain()
                 return@launch
@@ -1017,11 +1044,14 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
 
     /**
      * 把当前画质设置应用到 mpv。链顺序固定：降噪 → 超分 → 锐化 CAS。
-     * 按住对比时临时用全关设置；4K 源自动旁路超分、降噪封顶弱、插帧关。
-     * video-params 刚换台时还读不到：立即应用一遍非条件部分，再由
-     * 稳定看门狗（startStabilityWatch）播放稳定后重算一遍条件部分（隔行/HDR/4K）。
+     * 按住对比时临时用全关设置。自动应用（manualOverride=false）识别到
+     * 4K（w>=3840 或 h>=2160）时不加载任何画质滤镜：glsl-shaders、
+     * glsl-shader-opts、vf 清空，去色带/S 形/插帧关；色彩预设均衡器保留。
+     * 面板手动应用（manualOverride=true）保持旧行为并立即生效，只覆盖本条流。
+     * video-params 刚换台时还读不到：轻量先行已清链，稳定看门狗在播放
+     * 稳定后按实际分辨率自动判定（隔行/HDR/4K）。
      */
-    private fun applyPictureSettingsNow() {
+    private fun applyPictureSettingsNow(manualOverride: Boolean = false) {
         val mpv = view?.mpv ?: return
         ensureShadersCopied()
         // mpv 内部可能悄悄退回 vo=gpu（gpu-next 建不起来），app 的 voFallback
@@ -1035,6 +1065,11 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         val w = runCatching { mpv.getPropertyString("video-params/w")?.toIntOrNull() }.getOrNull() ?: 0
         val h = runCatching { mpv.getPropertyString("video-params/h")?.toIntOrNull() }.getOrNull() ?: 0
         val is4K = w >= 3840 || h >= 2160
+        // 4K 自动不加载滤镜（2026-12-13 用户要求）：自动路径下 CAS/去色带/
+        // S 形也不挂，不再只旁路超分。手动路径不走这里，用户当下选择优先；
+        // 存盘设置与面板显示均不改写，换台后重新判定。
+        val skipAllFiltersFor4k = is4K && !manualOverride && !compareOriginal
+        if (!manualOverride && !compareOriginal) lastAutoPicture4k = is4K
 
         // 2026-12-07 #183：ArtCNN C4F16 DS 在 720x576 低分台闪退（compute shaders=0，
         // mpv vo=gpu 不支持计算着色器，一放大就崩）。改回 RAVU Lite + KrigBilateral
@@ -1053,7 +1088,8 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         // 超分关且锐度关：glsl-shaders 清空。按住对比（原片）时都不挂。
         val anime4kOn = s.anime4k != "OFF" && !is4K && !compareOriginal
         val upscaleOn = s.aiUpscale && !is4K && !compareOriginal
-        val sharpAmount = if (compareOriginal) null else s.sharpness.toFloatOrNull()?.takeIf { it > 0f }
+        val sharpAmount = if (compareOriginal || skipAllFiltersFor4k) null
+            else s.sharpness.toFloatOrNull()?.takeIf { it > 0f }
         val casStrength = sharpAmount?.coerceIn(0f, 1f)
         // CAS 着色器文件：gpu-next 用可调的 CAS.glsl，vo=gpu 兜底用预烘焙文件。
         val casShader: String? = when {
@@ -1109,7 +1145,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         // 去色带（关=deband=no，其余按实际生效的 debandParams 给参数；解析失败
         // 回退到档位默认值）。
         runCatching {
-            if (s.deband == "OFF" || compareOriginal) {
+            if (s.deband == "OFF" || compareOriginal || skipAllFiltersFor4k) {
                 mpv.setPropertyString("deband", "no")
             } else {
                 val p = PictureSettings.parseDebandParams(s.debandParams)
@@ -1124,7 +1160,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         }
         // S 形放大（关=不改默认值，只在开时写死中心 0.75/斜率 6.5）。
         runCatching {
-            if (s.sigmoid && !compareOriginal) {
+            if (s.sigmoid && !compareOriginal && !skipAllFiltersFor4k) {
                 mpv.setPropertyString("sigmoid-upscaling", "yes")
                 mpv.setPropertyString("sigmoid-center", "0.75")
                 mpv.setPropertyString("sigmoid-slope", "6.5")
@@ -1147,6 +1183,27 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             mpv.setPropertyString("interpolation", if (s.memc && !is4K && !compareOriginal) "yes" else "no")
         }
         applyConditionalProfiles()
+        if (skipAllFiltersFor4k) {
+            // 显式再清一遍：上一条非 4K 流的完整链、条件配置可能写入的
+            // deinterlace 都不能残留到 4K 流。HDR 色调映射不是画质滤镜链，
+            // 保留条件配置结果；色彩预设均衡器也保留（上面已应用）。
+            runCatching { mpv.setPropertyString("vf", "") }
+            runCatching { mpv.setPropertyString("glsl-shaders", "") }
+            runCatching { mpv.setPropertyString("glsl-shader-opts", "") }
+            runCatching { mpv.setPropertyString("deband", "no") }
+            runCatching { mpv.setPropertyString("sigmoid-upscaling", "no") }
+            runCatching { mpv.setPropertyString("interpolation", "no") }
+            runCatching { mpv.setPropertyString("deinterlace", "no") }
+            lastCasFile = "无（4K自动不加载滤镜）"
+            if (logged4kNoFilterUrl != currentUrl) {
+                logged4kNoFilterUrl = currentUrl
+                Log.i(
+                    "MpvEngine",
+                    "4K auto no-filter: ${w}x${h}, glsl/vf/deband/sigmoid off, " +
+                        "color preset kept, MEMC off, stored settings unchanged"
+                )
+            }
+        }
     }
 
     /** 条件配置：隔行自动去隔行，HDR 自动转 SDR；切回 SDR 时把参数复位。 */
@@ -1189,6 +1246,24 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         // 读属性失败（mpv 刚销毁等）就当没信息，别崩。
         val w = runCatching { mpv.getPropertyString("video-params/w")?.toIntOrNull() }.getOrNull() ?: 0
         val h = runCatching { mpv.getPropertyString("video-params/h")?.toIntOrNull() }.getOrNull() ?: 0
+        // 流中途分辨率跨过 4K 门槛（ABR 切档等）：借现有信息轮询的分辨率
+        // 读数纠正，不新增定时器。只在自动链已应用、且用户本条流没手动
+        // 覆盖时处理：升到 4K 立即清滤镜；降回非 4K 不立刻挂重链，重置
+        // 稳定看门狗，仍等播放稳定 5 秒后按原后置流程恢复。
+        val is4KNow = w >= 3840 || h >= 2160
+        val lastAuto4k = lastAutoPicture4k
+        if ((w > 0 || h > 0) && lastAuto4k != null && is4KNow != lastAuto4k &&
+            filtersAppliedForUrl != null && filtersAppliedForUrl == currentUrl &&
+            manualPictureOverrideUrl != currentUrl && !compareOriginal
+        ) {
+            if (is4KNow) {
+                runCatching { applyPictureSettingsNow(manualOverride = false) }
+            } else {
+                lastAutoPicture4k = false
+                filtersAppliedForUrl = null
+                currentUrl?.let { startStabilityWatch(it) }
+            }
+        }
         // 帧率：video-params/fps 读不到就换 container-fps / estimated-vf-fps 再试，
         // 保证播着就有 25/30/60 FPS 显示，不是一直空着。
         val fps = listOf("video-params/fps", "container-fps", "estimated-vf-fps")
