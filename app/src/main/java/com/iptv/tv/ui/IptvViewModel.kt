@@ -677,7 +677,15 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             pictureResetDone.await()
+            store.picSigmoidLevel.distinctUntilChanged().catch { }.collect { _pictureSettings.value = _pictureSettings.value.copy(sigmoidLevel = it) }
+        }
+        viewModelScope.launch {
+            pictureResetDone.await()
             store.picAnime4k.distinctUntilChanged().catch { }.collect { _pictureSettings.value = _pictureSettings.value.copy(anime4k = it) }
+        }
+        viewModelScope.launch {
+            pictureResetDone.await()
+            store.picAnime4kModel.distinctUntilChanged().catch { }.collect { _pictureSettings.value = _pictureSettings.value.copy(anime4kModel = it) }
         }
         viewModelScope.launch {
             pictureResetDone.await()

@@ -73,7 +73,9 @@ class AppStore(private val context: Context) {
         private val PIC_MANUAL_RESET_V1 = booleanPreferencesKey("pic_manual_reset_v1")
         private val PIC_DENOISE = stringPreferencesKey("pic_denoise")
         private val PIC_SIGMOID = booleanPreferencesKey("pic_sigmoid")
+        private val PIC_SIGMOID_LEVEL = stringPreferencesKey("pic_sigmoid_level")
         private val PIC_ANIME4K = stringPreferencesKey("pic_anime4k")
+        private val PIC_ANIME4K_MODEL = stringPreferencesKey("pic_anime4k_model")
         private val PIC_COLOR_PRESET = stringPreferencesKey("pic_color_preset")
         private val PIC_MEMC = booleanPreferencesKey("pic_memc")
         // 音效（mpv 专属）：改动即生效、自动保存；第一次打开默认全关、预设原声。
@@ -172,7 +174,15 @@ class AppStore(private val context: Context) {
     val picSharpness: Flow<String> = context.dataStore.data.map { it[PIC_SHARPNESS] ?: "0" }
     val picDenoise: Flow<String> = context.dataStore.data.map { it[PIC_DENOISE] ?: "OFF" }
     val picSigmoid: Flow<Boolean> = context.dataStore.data.map { it[PIC_SIGMOID] ?: false }
+    // S 形强度默认中（现有效果）；非法值兜底中。
+    val picSigmoidLevel: Flow<String> = context.dataStore.data.map {
+        it[PIC_SIGMOID_LEVEL]?.takeIf { v -> v == "WEAK" || v == "MEDIUM" || v == "STRONG" } ?: "MEDIUM"
+    }
     val picAnime4k: Flow<String> = context.dataStore.data.map { it[PIC_ANIME4K] ?: "OFF" }
+    // Anime4K 模型大小 M/L/VL，默认 M；存了非法值也兜底 M，防手改备份写坏。
+    val picAnime4kModel: Flow<String> = context.dataStore.data.map {
+        it[PIC_ANIME4K_MODEL]?.takeIf { v -> v == "M" || v == "L" || v == "VL" } ?: "M"
+    }
     val picColorPreset: Flow<String> = context.dataStore.data.map { it[PIC_COLOR_PRESET] ?: "ORIGINAL" }
     val picMemc: Flow<Boolean> = context.dataStore.data.map { it[PIC_MEMC] ?: false }
 
@@ -298,7 +308,9 @@ class AppStore(private val context: Context) {
         prefs[PIC_SHARPNESS] = s.sharpness
         prefs[PIC_DENOISE] = s.denoise
         prefs[PIC_SIGMOID] = s.sigmoid
+        prefs[PIC_SIGMOID_LEVEL] = s.sigmoidLevel
         prefs[PIC_ANIME4K] = s.anime4k
+        prefs[PIC_ANIME4K_MODEL] = s.anime4kModel
         prefs[PIC_COLOR_PRESET] = s.colorPreset
         prefs[PIC_MEMC] = s.memc
     }
@@ -313,7 +325,9 @@ class AppStore(private val context: Context) {
         this[PIC_SHARPNESS] = "0"
         this[PIC_DENOISE] = "OFF"
         this[PIC_SIGMOID] = false
+        this[PIC_SIGMOID_LEVEL] = "MEDIUM"
         this[PIC_ANIME4K] = "OFF"
+        this[PIC_ANIME4K_MODEL] = "M"
         this[PIC_COLOR_PRESET] = "ORIGINAL"
         this[PIC_MEMC] = false
     }
@@ -532,7 +546,13 @@ class AppStore(private val context: Context) {
                     "pic_sharpness" -> prefs[PIC_SHARPNESS] = v
                     "pic_denoise" -> prefs[PIC_DENOISE] = v
                     "pic_sigmoid" -> prefs[PIC_SIGMOID] = v.toBoolean()
+                    // 旧备份无强度字段：不写、读时兜底中。
+                    "pic_sigmoid_level" -> prefs[PIC_SIGMOID_LEVEL] =
+                        v.takeIf { it == "WEAK" || it == "MEDIUM" || it == "STRONG" } ?: "MEDIUM"
                     "pic_anime4k" -> prefs[PIC_ANIME4K] = v
+                    // 旧备份没有模型大小字段：不写、读时兜底 M；新备份原样恢复。
+                    "pic_anime4k_model" -> prefs[PIC_ANIME4K_MODEL] =
+                        v.takeIf { it == "M" || it == "L" || it == "VL" } ?: "M"
                     "pic_color_preset" -> prefs[PIC_COLOR_PRESET] = v
                     "pic_memc" -> prefs[PIC_MEMC] = v.toBoolean()
                     "audio_surround" -> prefs[AUDIO_SURROUND] = v

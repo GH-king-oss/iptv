@@ -94,7 +94,7 @@ fun PicturePanel(
         }
     }
     // 每行的动作（左右改值 / OK 执行）注册到 ViewModel，Activity 按下标调。
-    // tab0 超分 6 行，tab1 色彩运动 4 行（按住对比、恢复默认各算一行）。
+    // tab0 超分 8 行（含 S 形强度、Anime4K 模型大小），tab1 色彩运动 4 行（按住对比、恢复默认各算一行）。
     val debandParts = PictureSettings.parseDebandParams(settings.debandParams)
     val actualThreshold = debandParts?.getOrNull(1)
     val debandOptions = listOf("OFF" to "关", "WEAK" to "40", "MEDIUM" to "48", "STRONG" to "64").map { (key, stdLabel) ->
@@ -181,6 +181,21 @@ fun PicturePanel(
                     IptvViewModel.PanelRowAction(
                         onActivate = { change(settings.copy(sigmoid = !settings.sigmoid)) },
                     ),
+                    // S 形强度弱/中/强（2026-12-15 用户加）：中=原有效果。
+                    IptvViewModel.PanelRowAction(
+                        onActivate = {
+                            cycleOption(
+                                listOf("WEAK" to "弱", "MEDIUM" to "中", "STRONG" to "强"),
+                                settings.sigmoidLevel, 1,
+                            ) { change(settings.copy(sigmoidLevel = it)) }
+                        },
+                        onCycle = {
+                            cycleOption(
+                                listOf("WEAK" to "弱", "MEDIUM" to "中", "STRONG" to "强"),
+                                settings.sigmoidLevel, it,
+                            ) { change(settings.copy(sigmoidLevel = it)) }
+                        },
+                    ),
                     IptvViewModel.PanelRowAction(
                         onActivate = {
                             cycleOption(
@@ -193,6 +208,22 @@ fun PicturePanel(
                                 listOf("OFF" to "关", "A" to "A", "B" to "B", "C" to "C"),
                                 settings.anime4k, it,
                             ) { change(settings.copy(anime4k = it)) }
+                        },
+                    ),
+                    // Anime4K 模型大小 M/L/VL（2026-12-15 用户加）：与 A/B/C
+                    // 模式正交，同链换 CNN 大小；每大一档计算量翻倍。
+                    IptvViewModel.PanelRowAction(
+                        onActivate = {
+                            cycleOption(
+                                listOf("M" to "M", "L" to "L", "VL" to "VL"),
+                                settings.anime4kModel, 1,
+                            ) { change(settings.copy(anime4kModel = it)) }
+                        },
+                        onCycle = {
+                            cycleOption(
+                                listOf("M" to "M", "L" to "L", "VL" to "VL"),
+                                settings.anime4kModel, it,
+                            ) { change(settings.copy(anime4kModel = it)) }
                         },
                     ),
                 )
@@ -265,11 +296,11 @@ fun PicturePanel(
             Spacer(Modifier.height(8.dp))
             // 跟随焦点滚动（设置页 e95622d 同款）：遥控上下换行时列表滚到指到的行。
             // 行号 -1 是标签栏焦点，不滚；按当前 tab 的行数夹一下，防切标签瞬间越界。
-            // tab0 超分 6 行，tab1 色彩运动 4 行。
+            // tab0 超分 8 行，tab1 色彩运动 4 行。
             val listState = rememberLazyListState()
             LaunchedEffect(rowIndex, tab) {
                 if (rowIndex >= 0) {
-                    val rowCount = if (tab == 0) 6 else 4
+                    val rowCount = if (tab == 0) 8 else 4
                     listState.scrollToItem(rowIndex.coerceIn(0, rowCount - 1))
                 }
             }
@@ -339,14 +370,37 @@ fun PicturePanel(
                         )
                     }
                     item {
+                        // 强度常显好找，S 形关时置灰（与超分类别同款）。
+                        OptionRow(
+                            label = "S 形强度",
+                            options = listOf("WEAK" to "弱", "MEDIUM" to "中", "STRONG" to "强"),
+                            selected = settings.sigmoidLevel,
+                            enabled = settings.sigmoid,
+                            highlighted = hl(5),
+                            onSelect = { change(settings.copy(sigmoidLevel = it)) },
+                        )
+                    }
+                    item {
                         OptionRow(
                             label = "Anime4K 模式",
                             options = listOf("OFF" to "关", "A" to "A", "B" to "B", "C" to "C"),
                             selected = settings.anime4k,
                             enabled = true,
-                            highlighted = hl(5),
+                            highlighted = hl(6),
                             onSelect = { change(settings.copy(anime4k = it)) },
                             hint = "A·老动画 B·720p C·干净高清；开自动关 AI 超分和降噪",
+                        )
+                    }
+                    item {
+                        // 模型大小：常显好找，Anime4K 关时置灰（与超分类别同款）。
+                        OptionRow(
+                            label = "Anime4K 模型",
+                            options = listOf("M" to "M", "L" to "L", "VL" to "VL"),
+                            selected = settings.anime4kModel,
+                            enabled = animeOn,
+                            highlighted = hl(7),
+                            onSelect = { change(settings.copy(anime4kModel = it)) },
+                            hint = "M 标准 L 大 VL 超大；越大细节越强、越吃 GPU，电视慎开 VL",
                         )
                     }
                 } else {

@@ -48,12 +48,13 @@ import java.util.concurrent.atomic.AtomicReference
  * 着色器链固定：超分（Anime4K 与 RAVU Lite+KrigBilateral 二选一）→ 锐化 CAS，
  * 一次性冒号拼接单次写入 glsl-shaders；降噪永不加载，锐度 "0"=CAS 关。
  * Anime4K 开自动关 AI 超分（Restore 自带降噪）；关 Anime4K 不自动恢复。
- * 画质只按用户手动存的设置走：换台先只上轻量设置（色彩均衡器 + 插帧），
- * 首帧已出且分辨率已知（首帧门控）立刻挂完整链，不再等稳定窗口。
- * 4K 源（w>=3840 或 h>=2160）自动识别且不加载画质滤镜：超分/Anime4K、
- * CAS、去色带、S 形放大和 vf 全部不挂，插帧关；只保留色彩预设均衡器。
- * 面板手动改设置仍立即生效（本条流内用户意图优先），换台后重新按分辨率判定；
- * 存盘设置不被改写，面板仍显示用户保存值。回到非 4K 后按原后置流程恢复。
+ * 画质只按用户手动存的设置走（2026-12-15 用户定版：去掉 4K 自动识别，
+ * 4K 频道也照手动设置挂滤镜，要流畅就手动关）：任何分辨率都不自动
+ * 旁路，超分/Anime4K/CAS/去色带/S 形/插帧开不开全看面板。
+ * 换台保留已挂链：设置未变时零写画质属性、零重编译、不黑场遮罩，
+ * 首帧只复核强制 2x 往返判定（分辨率档位变了才重挂一次）。
+ * 首次加载/引擎重建先只上轻量设置（色彩均衡器 + 插帧），首帧已出
+ * 且分辨率已知（首帧门控）立刻挂完整链，不再等稳定窗口。
  */
 class MpvEngine(private val appContext: Context) : PlayerEngine {
     override val name: String = "mpv"
@@ -72,21 +73,11 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
      *  不再等旧的 5 秒稳定窗口；gateGeneration 记录它服务的是哪一代加载。 */
     private var firstFrameGateJob: Job? = null
     private var firstFrameGateGeneration: Long = -1L
-    /** 用户在本条流内手动改过画质（记加载代次）：4K 自动不加载规则让位于
-     *  当下手动选择，换台（新一代 load）时清空，下一条流重新自动判定。 */
-    @Volatile private var manualPictureOverrideGeneration: Long? = null
-    /** 分辨率未知时面板先改了设置：轻量先行 + 记住手动意图，门控等分辨率
-     *  已知后按手动覆盖挂完整链；完整链挂上后清掉。 */
-    @Volatile private var pendingGateManualOverride: Boolean = false
-    /** 换台保留链的黑场遮罩代次（2026-12-15 换台卡顿根治）：上一条
-     *  非 4K 流的完整链已挂好、设置未变时，换台不再清链重挂（每 zap
-     *  一轮 VO 重配/着色器编译 = 最初几秒卡）。新流分辨率未知期间若
-     *  是 4K，保留的链会短暂作用于 4K 帧——用户规则 4K 不开滤镜，
-     *  故保留链的同时 brightness=-100 黑场遮住，首帧门控判定后：
-     *  非 4K 同档位直接恢复亮度（零改链），4K 先清链再恢复亮度，
-     *  带滤镜的 4K 帧一帧都不露。门控超时也恢复亮度防永久黑屏。 */
-    @Volatile private var zapBlackCoverGeneration: Long? = null
-    /** 本代加载是否走了保留链路径（日志区分 kept vs re-applied）。 */
+    /** 本代加载是否走了保留链路径（日志区分 kept vs re-applied）。
+     *  换台保留链（2026-12-15）：上一条流完整链已挂好时换台不再
+     *  清链重挂（每 zap 一轮 VO 重配/着色器编译 = 最初几秒卡），
+     *  也不黑场遮罩——滤镜纯手动，保留链作用于新台正是用户设置；
+     *  首帧门控只复核签名（设置/对比/强制 2x），同签名零写属性。 */
     @Volatile private var zapKeptChainGeneration: Long? = null
     /** 上次完整链判定是否强制2x往返（诊断真实显示用）。 */
     @Volatile private var lastForcedRoundtrip: Boolean = false
@@ -97,23 +88,18 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     /** release 防重入：已释放（或已排队等 detach 销毁）后重复调用直接返回。 */
     @Volatile private var released: Boolean = false
 
-    /** 完整链生效签名：设置 + 对比原片 + 是否 4K + 手动覆盖 + 加载/实例代次
-     *  （再加 voFallback：vo 退回 gpu 时 CAS 文件不同，链实际内容不一样）。 */
+    /** 完整链生效签名：设置 + 对比原片 + 实例代次 + 强制 2x 往返。
+     *  不含分辨率本身、不含 vo：滤镜纯手动，4K 与 720 同设置同链；
+     *  CAS 已是预烘焙文件，vo=gpu/gpu-next 链内容相同。
+     *  forcedRoundtrip 是唯一随分辨率档位变的量（720↔1080↔4K 时
+     *  翻转），签名随之失效、首帧重挂一次；同档位换台签名不变、
+     *  零重写零重编译。 */
     private data class PictureChainSignature(
         val settings: PictureSettings,
         val compareOriginal: Boolean,
-        val is4K: Boolean,
-        val manualOverride: Boolean,
         val engineInstanceGeneration: Long,
-        val voFallback: Boolean,
-        /** 1080p 同分辨率强制往返是否生效：分辨率中途变化（720↔1080）
-         *  时该值翻转，签名随之失效、重新判定挂哪条链。 */
         val forcedRoundtrip: Boolean,
     )
-    /** 上次自动应用时是否为 4K：流中途分辨率跨过 4K 门槛时据此纠正滤镜状态。 */
-    private var lastAutoPicture4k: Boolean? = null
-    /** 4K 自动不加载滤镜的日志节流：每条流只记一次。 */
-    private var logged4kNoFilterUrl: String? = null
     /** 默认 mpv 启动失败回调：首帧看门狗在控制器那层，引擎创建/加载抛错时
      *  这里不直接回调（控制器包住了 ensureEngine），只留接口给控制器转发。 */
     private var onMpvStartupTimeout: (() -> Unit)? = null
@@ -233,7 +219,9 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     private var surroundProbeJob: Job? = null
     /** 按住对比：true 时临时显示原片（全部增强关闭），松开恢复 picSettings。 */
     @Volatile private var compareOriginal: Boolean = false
-    /** vo 兜底标记：gpu-next 建不起来时退回 vo=gpu，CAS 改用预烘焙文件。 */
+    /** vo 兜底标记：仅建 view 时 initialize 抛错、改用 vo=gpu 的
+     *  view 时置 true（诊断显示用；链内容不依赖 vo，CAS 预烘焙
+     *  文件 gpu/gpu-next 通用）。不靠读回 vo 属性锁存，防瞬时误报。 */
     @Volatile private var voFallback: Boolean = false
     /** 上次链里实际用的 CAS 文件：诊断里显示，vo=gpu 时是预烘焙文件。 */
     private var lastCasFile: String = "?"
@@ -315,10 +303,9 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         waiterJob?.cancel()
         // command 是 String 变参（0.1.12 javap 实测），直接传多个字符串，别包 arrayOf。
         // 防崩溃：mpv 调用抛异常不闪退，报给控制器走重连/切引擎。
-        // 首帧门控：先只上轻量设置（色彩 + 插帧）并清重链，完整链等首帧
-        // 已出且分辨率已知再挂，着色器编译绝不挡首帧（控制器 8 秒首帧
-        // 看门狗不会被编译误触发）。倍速看门狗已删除：load 时显式 speed=1，
-        // 不留旧的 0.92 粘住。
+        // 换台保留已挂链（见 applyLightForLoad）；首次加载先只上轻量
+        // 设置（色彩 + 插帧），完整链等首帧已出且分辨率已知再挂，
+        // 着色器编译绝不挡首帧。倍速看门狗已删除：load 时显式 speed=1。
         enqueueLoad(url, loadGeneration)
     }
 
@@ -428,18 +415,13 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     override fun load(url: String) {
         currentUrl = url
         eofReportedFor = null
-        // 新流（同 URL 重载也算）：加载代次自增，旧签名/手动覆盖/4K 判定/
-        // 音频探测令牌全部失效，本条流重新走首帧门控挂链、重新探音频图。
+        // 新流（同 URL 重载也算）：加载代次自增，音频探测令牌失效，
+        // 本条流重新探音频图；画质签名不清——换台保留已挂链，
+        // enqueueLoad 按签名判定保留还是轻量先行。
         loadGeneration++
         // 换台清空 streamInfo 快照：旧台信息绝不让新台假 PLAYING。
         streamInfoSnapshot.set(null)
-        manualPictureOverrideGeneration = null
-        pendingGateManualOverride = false
-        // 换台保留链：签名/lastAutoPicture4k 不清，enqueueLoad 按签名
-        // 判定保留还是清链；手动覆盖按规则随换台失效（上面已清）。
-        zapBlackCoverGeneration = null
         zapKeptChainGeneration = null
-        logged4kNoFilterUrl = null
         firstFrameGateJob?.cancel()
         firstFrameGateGeneration = -1L
         // 换台作废在跑的音频探测：令牌代次不符，旧流绝不下结论。
@@ -455,8 +437,8 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             return
         }
         // 防崩溃：mpv 调用抛异常不闪退，报给控制器走重连/切引擎。
-        // 首帧门控：先只上轻量设置（色彩 + 插帧）并清重链，完整链等首帧
-        // 已出且分辨率已知再挂；倍速看门狗已删除，load 时显式 speed=1。
+        // 换台保留已挂链；首次加载轻量先行、首帧后挂完整链；
+        // 倍速看门狗已删除，load 时显式 speed=1。
         enqueueLoad(url, loadGeneration)
     }
 
@@ -533,7 +515,9 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         "shaders/KrigBilateral.glsl",
         "shaders/ravu-lite-ar-r4.glsl",
         "shaders/ravu-lite-ar-r4-force.glsl",
-        "shaders/sigmoid.glsl",
+        "shaders/sigmoid-weak.glsl",
+        "shaders/sigmoid-mid.glsl",
+        "shaders/sigmoid-strong.glsl",
         "shaders/ArtCNN_C4F16_DS.glsl",
         "shaders/nlmeans_weak.glsl",
         "shaders/nlmeans_medium.glsl",
@@ -547,6 +531,12 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         "shaders/anime4k/Anime4K_Restore_CNN_M.glsl",
         "shaders/anime4k/Anime4K_Restore_CNN_Soft_M.glsl",
         "shaders/anime4k/Anime4K_Upscale_CNN_x2_M.glsl",
+        "shaders/anime4k/Anime4K_Restore_CNN_L.glsl",
+        "shaders/anime4k/Anime4K_Restore_CNN_Soft_L.glsl",
+        "shaders/anime4k/Anime4K_Upscale_CNN_x2_L.glsl",
+        "shaders/anime4k/Anime4K_Restore_CNN_VL.glsl",
+        "shaders/anime4k/Anime4K_Restore_CNN_Soft_VL.glsl",
+        "shaders/anime4k/Anime4K_Upscale_CNN_x2_VL.glsl",
         "shaders/anime4k/Anime4K_Upscale_CNN_x2_S.glsl",
         "shaders/anime4k/Anime4K_AutoDownscalePre_x2.glsl",
         "shaders/anime4k/Anime4K_AutoDownscalePre_x4.glsl",
@@ -591,23 +581,14 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     private fun shaderPath(name: String): String = shaderDir().resolve(name).absolutePath
 
     /** 面板手动改设置：立刻投递 mpv-io 应用（异步，不堵主线程），不走首帧门控的等待。
+     *  滤镜纯手动：任何分辨率（含 4K）都按这份设置挂链，换台不失效。
      *  分辨率已知的：取消本条流还没跑完的门控，完整链当场挂；
-     *  分辨率还没知的：先上轻量设置并记住手动意图，门控等分辨率已知后
-     *  按手动覆盖挂完整链（见 applyPictureSettingsNow 的未知分辨率分支）。
-     *  同值重走入口（打开面板/设置流初次发射/刷新诊断）不是手动改动：
-     *  不记覆盖、不绕过 4K 规则，且签名相同会被同值短路跳过、不重挂链。 */
+     *  分辨率还没知的：轻量先行，门控等分辨率已知后按新设置挂完整链
+     *  （见 applyPictureSettingsNow 的未知分辨率分支）。
+     *  同值重走入口（打开面板/设置流初次发射/刷新诊断）签名相同，
+     *  同值短路跳过、不重挂链。 */
     override fun applyPictureSettings(settings: PictureSettings) {
-        val changed = settings != picSettings
         picSettings = settings
-        // 面板手动改动是用户当下意图：即使当前是 4K 也立即应用（超分/
-        // Anime4K 仍按 4K 规则旁路，CAS/去色带/S 形按手动加载）；
-        // 只在本条流（本加载代次）内有效，换台后自动 4K 规则重新生效。
-        if (changed) {
-            manualPictureOverrideGeneration = loadGeneration
-            pendingGateManualOverride = true
-        }
-        val manual = changed ||
-            manualPictureOverrideGeneration == loadGeneration
         val generation = loadGeneration
         // mpv-io 异步应用（latest-wins）：主线程不等着色器编译，
         // 按键/退出/信息栏在编译卡住时照常响应。分辨率已知与否
@@ -625,7 +606,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             }
             // 异常绝不杀死 mpv-io 线程：应用失败记日志并清签名，
             // 下次手动改动/轮询补挂还能重试。
-            runCatching { applyPictureSettingsNow(manualOverride = manual) }
+            runCatching { applyPictureSettingsNow() }
                 .onFailure {
                     lastAppliedPictureSignature = null
                     Log.w("MpvEngine", "manual picture apply failed: $it")
@@ -663,6 +644,9 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     private var lastAudioReprobeAtMs: Long = -1L
     /** 上次实际下发的 af 串：探测令牌与重探判定用。 */
     private var lastDispatchedAf: String = ""
+    /** 上次实际下发的 audio-delay：与 af 一起做同值短路（换台设置
+     *  未变时不重写 af，免得每 zap 重建一遍音频滤镜图拖首帧）。 */
+    private var lastDispatchedAudioDelay: Double? = null
     /** 老设备标志缓存（总内存 <2GB）：首次构建时读一次，之后复用。 */
     private var lowEndDeviceCached: Boolean? = null
     private var audioUnmuteJob: Job? = null
@@ -782,9 +766,20 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
                 runCatching { mpv.setPropertyString("mute", "yes") }
                 audioMutedBySwitch = true
             }
-            mpv.setPropertyString("af", result.afString)
-            mpv.setPropertyString("audio-delay", result.audioDelaySec.toString())
-            lastDispatchedAf = result.afString
+            // 同值短路（2026-12-15 换台减负）：af/audio-delay 与上次
+            // 下发完全相同就不重写——af 属性跨 loadfile 保留，换台
+            // 设置未变时重写只会让 mpv 重建音频滤镜图、拖慢出声/首帧。
+            // 层级切换（tierSwitch）时 af 串必然不同，不受短路影响；
+            // 下面的探测调度照常走（换台已取消旧探测，未测过的层级
+            // 靠这里重新排探测）。
+            val afUnchanged = result.afString == lastDispatchedAf &&
+                result.audioDelaySec == lastDispatchedAudioDelay && !tierSwitch
+            if (!afUnchanged) {
+                mpv.setPropertyString("af", result.afString)
+                mpv.setPropertyString("audio-delay", result.audioDelaySec.toString())
+                lastDispatchedAf = result.afString
+                lastDispatchedAudioDelay = result.audioDelaySec
+            }
             if (tierSwitch) {
                 audioUnmuteJob = scope.launch {
                     delay(200)
@@ -1183,16 +1178,14 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
 
     override fun setCompareOriginal(showOriginal: Boolean) {
         compareOriginal = showOriginal
-        // 松开对比时恢复到进入对比前的语义：本条流手动改过就恢复手动链，
-        // 否则恢复自动判定（4K 仍不加载滤镜），不借对比开关绕过 4K 规则。
-        // 签名含 compareOriginal：按下切真原片、松开恢复手动链，互不短路。
-        val manual = manualPictureOverrideGeneration == loadGeneration
+        // 签名含 compareOriginal：按下切真原片（全关）、松开按手动
+        // 设置恢复完整链，互不短路；任何分辨率同一语义。
         val generation = loadGeneration
         val token = pictureApplyToken.incrementAndGet()
         postIo(IoPriority.PICTURE) {
             if (token != pictureApplyToken.get()) return@postIo
             if (generation != loadGeneration) return@postIo
-            applyPictureSettingsNow(manualOverride = manual)
+            applyPictureSettingsNow()
         }
     }
 
@@ -1242,22 +1235,35 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
                     mounted("ravu-lite-ar-r4.glsl") -> "挂载"
                     else -> "未挂"
                 } + " Krig=" + if (mounted("KrigBilateral.glsl")) "挂载" else "未挂" +
-                " Anime4K=" + when {
-                    mounted("Anime4K_Restore_CNN_M.glsl") -> "A挂载"
-                    mounted("Anime4K_Restore_CNN_Soft_M.glsl") -> "B挂载"
-                    mounted("Anime4K_Upscale_CNN_x2_M.glsl") -> "C挂载"
-                    else -> "未挂"
+                " Anime4K=" + run {
+                    // 判定只看读回文件名：模式（Restore/Soft/仅Upscale）+ 模型大小。
+                    val size = listOf("VL", "L", "M").firstOrNull { sz ->
+                        mounted("Anime4K_Restore_CNN_$sz.glsl") ||
+                            mounted("Anime4K_Restore_CNN_Soft_$sz.glsl") ||
+                            mounted("Anime4K_Upscale_CNN_x2_$sz.glsl")
+                    }
+                    when {
+                        size == null -> "未挂"
+                        mounted("Anime4K_Restore_CNN_$size.glsl") -> "A·$size挂载"
+                        mounted("Anime4K_Restore_CNN_Soft_$size.glsl") -> "B·$size挂载"
+                        else -> "C·$size挂载"
+                    }
                 } + " CAS=" + when {
                     mounted("CAS_1.0.glsl") -> "1.0挂载"
                     mounted("CAS_0.8.glsl") -> "0.8挂载"
                     mounted("CAS_0.5.glsl") -> "0.5挂载"
                     mounted("CAS.glsl") -> "挂载"
                     else -> "未挂"
-                } + " S型=" + if (mounted("sigmoid.glsl")) "挂载" else "未挂" +
+                } + " S型=" + when {
+                    mounted("sigmoid-weak.glsl") -> "弱挂载"
+                    mounted("sigmoid-strong.glsl") -> "强挂载"
+                    mounted("sigmoid-mid.glsl") -> "中挂载"
+                    else -> "未挂"
+                } +
                 " 去色带=$deband 插帧=$interp\n"
             )
             sb.append("去色带读回: deband=$deband iterations=${get("deband-iterations")} threshold=${get("deband-threshold")} range=${get("deband-range")} grain=${get("deband-grain")}\n")
-            sb.append("S型读回: 着色器=${mounted("sigmoid.glsl")} sigmoid-upscaling=${get("sigmoid-upscaling")}\n")
+            sb.append("S型读回: 着色器=${listOf("sigmoid-weak.glsl","sigmoid-mid.glsl","sigmoid-strong.glsl").firstOrNull { mounted(it) } ?: "无"} sigmoid-upscaling=${get("sigmoid-upscaling")}\n")
             sb.append("均衡器读回: 亮度=${get("brightness")} 对比=${get("contrast")} 饱和=${get("saturation")} 伽马=${get("gamma")}\n")
             sb.append("运动读回: interpolation=$interp video-sync=${get("video-sync")} tscale=${get("tscale")}\n")
             sb.append("帧统计读回: vo-drop=${get("vo-drop-frame-count")} mistimed=${get("mistimed-frame-count")} fps=${get("estimated-vf-fps")} container-fps=${get("container-fps")}\n")
@@ -1266,8 +1272,8 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         val dir = shaderDir()
         val files = runCatching { dir.listFiles()?.toList().orEmpty() }.getOrNull().orEmpty()
         val fileNames = files.map { it.name }.toSet()
-        sb.append("着色器目录=${dir.absolutePath} 文件数=${files.size} sigmoid=${fileNames.contains("sigmoid.glsl")} CAS=${fileNames.contains("CAS.glsl")}\n")
-        sb.append("面板设置(意图): 超分=${picSettings.aiUpscale} Anime4K=${picSettings.anime4k} 锐度=${picSettings.sharpness} 去色带=${picSettings.deband} S型=${picSettings.sigmoid} 色彩=${picSettings.colorPreset} 插帧=${picSettings.memc}\n")
+        sb.append("着色器目录=${dir.absolutePath} 文件数=${files.size} sigmoid=${fileNames.contains("sigmoid-mid.glsl")} CAS=${fileNames.contains("CAS.glsl")}\n")
+        sb.append("面板设置(意图): 超分=${picSettings.aiUpscale} Anime4K=${picSettings.anime4k}·${picSettings.anime4kModel} 锐度=${picSettings.sharpness} 去色带=${picSettings.deband} S型=${picSettings.sigmoid}·${picSettings.sigmoidLevel} 色彩=${picSettings.colorPreset} 插帧=${picSettings.memc}\n")
         val logFile = appContext.filesDir.resolve("mpv/mpv.log")
         val logLines = runCatching {
             logFile.bufferedReader().lineSequence()
@@ -1320,28 +1326,28 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         }
     }
 
-    /** load 时的轻量画质（mpv-io）：决定保留已挂链还是清链轻量先行。
-     *  保留条件：上一条流完整链已验证挂上（签名在）、非 4K、非对比、
-     *  设置未变、非手动覆盖残留（签名 manualOverride=false，换台后
-     *  自动规则重新判定，同签名才算同档位）。保留时只下黑场遮罩
-     *  （brightness=-100），glsl/deband/S 形/插帧一律不写——写任何
-     *  一个都可能触发 VO 重配，保留就白保留了。首帧门控判定后由
-     *  applyPictureSettingsNow 恢复亮度/清链。其它情况走原轻量先行
-     *  （清重链，首帧后挂完整链）。 */
+    /** load 时的画质处理（mpv-io）：决定保留已挂链还是轻量先行。
+     *  保留条件：上一条流完整链已验证挂上（签名在）、当前不在对比
+     *  原片、签名也不是对比态。保留时画质属性一个都不写——glsl/
+     *  deband/S 形/插帧/均衡器全保持上一条流的值（设置未变时正是
+     *  用户手动设置；设置刚改过则首帧门控按新签名重挂一次，短暂
+     *  旧链作用于新台首帧可接受），零重编译、零黑场遮罩，换台
+     *  不等分辨率判定。首帧门控随后只复核签名：同档位（强制 2x
+     *  判定不变）同值短路零写；档位变了（720↔1080↔4K 致强制
+     *  判定翻转）或设置变了才重挂一次。
+     *  其它情况（首次加载/引擎重建/对比中/链未验证）走轻量先行：
+     *  清重链，首帧后挂完整链。 */
     private fun applyLightForLoad(generation: Long) {
-        val mpv = view?.mpv ?: return
         val sig = lastAppliedPictureSignature
-        val keepChain = sig != null && !sig.is4K && !sig.compareOriginal &&
-            !sig.manualOverride && sig.settings == picSettings && !compareOriginal
+        val keepChain = sig != null && !sig.compareOriginal && !compareOriginal
         if (keepChain) {
-            zapBlackCoverGeneration = generation
             zapKeptChainGeneration = generation
-            runCatching { mpv.setPropertyString("brightness", "-100") }
             Log.i(
                 "MpvEngine",
                 "picture zap: kept chain across channel change " +
-                    "(settings unchanged, prev non-4K), black cover until " +
-                    "resolution known; gate will keep or clear for 4K",
+                    "(settings " +
+                    (if (sig!!.settings == picSettings) "unchanged" else "changed, re-apply at first frame") +
+                    "), zero picture writes, no black cover",
             )
         } else {
             Log.i(
@@ -1349,53 +1355,31 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
                 "picture zap: plain light apply (reason=" +
                     when {
                         sig == null -> "no verified chain"
-                        sig.is4K -> "prev 4K"
-                        sig.compareOriginal || compareOriginal -> "compare"
-                        sig.manualOverride -> "prev manual override"
-                        else -> "settings changed"
+                        else -> "compare"
                     } + "), full chain at first-frame gate",
             )
             applyPlainPictureSettings()
         }
     }
 
-    /** 恢复黑场遮罩：写回色彩预设 + 正确插帧。只在分辨率已判定后调。 */
-    private fun restoreZapBlackCover(is4K: Boolean) {
-        if (zapBlackCoverGeneration != loadGeneration) return
-        zapBlackCoverGeneration = null
-        val s = if (compareOriginal) originalPictureSettings() else picSettings
-        applyColorPreset(s)
-        runCatching {
-            view?.mpv?.setPropertyString(
-                "interpolation",
-                if (s.memc && !is4K && !compareOriginal) "yes" else "no",
-            )
-        }
-    }
-
     /**
-     * 首帧门控的轻量先行版：只上不编译 shader 的设置——色彩预设
-     * （均衡器四项）和运动补偿开关，并显式清掉重链（vf/glsl-shaders/
-     * opts/去色带/S 形）。完整链等首帧门控确认首帧已出且分辨率已知后
-     * 由 applyPictureSettingsNow() 一次挂上，编译绝不挡首帧。
+     * 轻量先行版：只上不编译 shader 的设置——色彩预设（均衡器四项）
+     * 和运动补偿开关。clearChain=true 时显式清掉重链（vf/glsl-shaders/
+     * opts/去色带/S 形，首次加载/对比原片用）；已有验证过的保留链
+     * 且只是分辨率未知时传 false，不清链、不重编译，完整链等首帧
+     * 门控确认分辨率后按签名决定零写保留还是重挂一次。
      */
-    private fun applyPlainPictureSettings() {
+    private fun applyPlainPictureSettings(clearChain: Boolean = true) {
         val mpv = view?.mpv ?: return
         val s = if (compareOriginal) originalPictureSettings() else picSettings
         // 色彩预设：mpv 原生均衡器，不编译 shader，随时可上。
-        runCatching {
-            val p = PictureSettings.COLOR_PRESETS[s.colorPreset] ?: PictureSettings.COLOR_PRESETS["ORIGINAL"]!!
-            mpv.setPropertyString("brightness", p[0].toString())
-            mpv.setPropertyString("contrast", p[1].toString())
-            mpv.setPropertyString("saturation", p[2].toString())
-            mpv.setPropertyString("gamma", p[3].toString())
-        }
+        applyColorPreset(s)
         // 运动补偿开关：只是 interpolation 属性，不编译 shader。
+        // 纯手动：任何分辨率都按面板开关（对比原片时 s 已是全关设置）。
         runCatching {
-            val (w, h) = readVideoSize()
-            val is4K = w >= 3840 || h >= 2160
-            mpv.setPropertyString("interpolation", if (s.memc && !is4K && !compareOriginal) "yes" else "no")
+            mpv.setPropertyString("interpolation", if (s.memc && !compareOriginal) "yes" else "no")
         }
+        if (!clearChain) return
         // 确保重滤镜是关的：新流 / 新实例上 vf 和着色器本来就是空的，
         // 这里显式清一遍，防止旧实例残留（切引擎复用实例时）。
         runCatching { mpv.setPropertyString("vf", "") }
@@ -1408,9 +1392,11 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
 
     /**
      * 首帧门控（替代旧 5 秒稳定等待）：轮询 video-params，首帧已出且
-     * 分辨率已知（w>0 且 h>0）立刻挂完整链——不再等稳定窗口、不看
-     * time-pos/丢帧。自动路径在首帧前绝不挂链：着色器编译只在首帧后
-     * 开始，控制器 8 秒首帧看门狗不会被编译拖住误触发。
+     * 分辨率已知（w>0 且 h>0）立刻按手动设置挂/复核完整链——不再等
+     * 稳定窗口、不看 time-pos/丢帧。换台保留链时门控不挡画面：链已
+     * 在挂、画面直接出，门控只在首帧复核签名（同档位零写；强制 2x
+     * 判定翻转或设置变了才重挂一次）。首次加载在首帧前不挂链：
+     * 着色器编译只在首帧后开始，控制器 8 秒首帧看门狗不会被编译拖住。
      * 门控最长等 8 秒（与控制器首帧看门狗同步）：等不到就收手，控制器
      * 走启动失败回退；万一首帧更晚才出，streamInfo 轮询会补挂（见那边）。
      * 同一代加载已有门控在跑时不重启（手动改设置在分辨率未知时靠它收尾）。
@@ -1440,15 +1426,12 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
                             }
                             val (w, h) = readVideoSize()
                             if (w > 0 && h > 0) {
-                                val manual = pendingGateManualOverride ||
-                                    manualPictureOverrideGeneration == generation
                                 val applied = runCatching {
-                                    applyPictureSettingsNow(manualOverride = manual)
+                                    applyPictureSettingsNow()
                                 }.isSuccess
                                 if (!applied) {
                                     clearFilterChain()
                                     lastAppliedPictureSignature = null
-                                    restoreZapBlackCover(is4K = false)
                                 }
                                 gateDone.set(true)
                             }
@@ -1460,16 +1443,8 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
                 }
                 delay(FIRST_FRAME_POLL_MS)
             }
-            // 门控超时（8 秒分辨率未知）：恢复黑场防永久黑屏。此时多半
-            // 还没出帧；若帧更晚才出，streamInfo 补挂会按 4K 判定清链。
-            if (loadGeneration == generation && zapBlackCoverGeneration == generation) {
-                postIo(IoPriority.NORMAL) {
-                    if (loadGeneration == generation) {
-                        Log.w("MpvEngine", "picture zap: gate timeout, black cover lifted")
-                        restoreZapBlackCover(is4K = false)
-                    }
-                }
-            }
+            // 门控超时（8 秒分辨率未知）就收手：无黑场要恢复，保留链
+            // 原样挂着；帧更晚才出时 streamInfo 轮询按签名补挂/复核。
         }
     }
 
@@ -1496,22 +1471,36 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
      *  不需要预降采样；Restore 自带降噪，不用 Denoise 版 Upscale。
      *  注意 ensureShadersCopied() 是按文件名平铺拷到 files/mpv/shaders/ 的，
      *  这里只给文件名即可。 */
-    private fun anime4kShaderNames(mode: String): List<String> = when (mode) {
-        "A" -> listOf(
-            "Anime4K_Clamp_Highlights.glsl",
-            "Anime4K_Restore_CNN_M.glsl",
-            "Anime4K_Upscale_CNN_x2_M.glsl",
-        )
-        "B" -> listOf(
-            "Anime4K_Clamp_Highlights.glsl",
-            "Anime4K_Restore_CNN_Soft_M.glsl",
-            "Anime4K_Upscale_CNN_x2_M.glsl",
-        )
-        "C" -> listOf(
-            "Anime4K_Clamp_Highlights.glsl",
-            "Anime4K_Upscale_CNN_x2_M.glsl",
-        )
-        else -> emptyList()
+    /** S 形强度档位文件：弱/中/强烘焙三份（同 CAS 做法），非法值兜底中。 */
+    private fun sigmoidShaderName(level: String): String = when (level) {
+        "WEAK" -> "sigmoid-weak.glsl"
+        "STRONG" -> "sigmoid-strong.glsl"
+        else -> "sigmoid-mid.glsl"
+    }
+
+    /** 模型大小只认 M/L/VL，非法值兜底 M（与 AppStore 读时兜底一致）。 */
+    private fun anime4kModelSize(model: String): String =
+        model.takeIf { it == "M" || it == "L" || it == "VL" } ?: "M"
+
+    private fun anime4kShaderNames(mode: String, model: String): List<String> {
+        val size = anime4kModelSize(model)
+        return when (mode) {
+            "A" -> listOf(
+                "Anime4K_Clamp_Highlights.glsl",
+                "Anime4K_Restore_CNN_$size.glsl",
+                "Anime4K_Upscale_CNN_x2_$size.glsl",
+            )
+            "B" -> listOf(
+                "Anime4K_Clamp_Highlights.glsl",
+                "Anime4K_Restore_CNN_Soft_$size.glsl",
+                "Anime4K_Upscale_CNN_x2_$size.glsl",
+            )
+            "C" -> listOf(
+                "Anime4K_Clamp_Highlights.glsl",
+                "Anime4K_Upscale_CNN_x2_$size.glsl",
+            )
+            else -> emptyList()
+        }
     }
 
     /** 诊断里显示的 Anime4K 链说明（配合 lastCasFile）。 */
@@ -1522,48 +1511,56 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         else -> ""
     }
 
+    /** 强制 2x 往返判定（唯一随分辨率档位变的量）：RAVU 原版带 WHEN
+     *  门控，输出/输入放大倍数 <=1.414 时整链被 mpv 跳过；只在 RAVU
+     *  本会跳过、源不超 1920x1200（内部 2x 不超约 3840x2400，防弱
+     *  GPU 被内部大图拖死；4K 源因此不强制往返，但 RAVU 原版/
+     *  Anime4K/CAS 等仍按手动设置挂）、强制版文件齐全且超分开时
+     *  才强制。对比原片时不强制。 */
+    private fun computeForcedRoundtrip(w: Int, h: Int, outW: Int, outH: Int, upscaleOn: Boolean): Boolean {
+        if (compareOriginal || !upscaleOn) return false
+        val ravuWouldSkip = !(w.toFloat() / outW < 0.707106f &&
+            h.toFloat() / outH < 0.707106f)
+        val forceFileReady = shaderDir().resolve("ravu-lite-ar-r4-force.glsl")
+            .let { it.exists() && it.length() > 0L }
+        return ravuWouldSkip && w <= 1920 && h <= 1200 && forceFileReady
+    }
+
     /**
-     * 把当前画质设置应用到 mpv（主线程同步）。链顺序固定：
+     * 把当前手动画质设置应用到 mpv（mpv-io 上执行）。链顺序固定：
      * 超分（Anime4K 与 RAVU Lite+KrigBilateral 二选一）→ 锐化 CAS，
      * 降噪永不加载。按住对比时临时用真原片全关设置。
-     * 分辨率未知（首帧未出）时只上轻量设置并确保首帧门控在跑，完整链
-     * 等门控在首帧+分辨率已知后挂——自动路径绝不在首帧前编译着色器。
-     * 自动应用（manualOverride=false）识别到 4K（w>=3840 或 h>=2160）时
-     * 不加载任何画质滤镜：glsl-shaders/opts/vf 清空，去色带/S 形/插帧/
-     * 去隔行关；色彩预设与 HDR 条件配置保留。面板手动应用
-     * （manualOverride=true）是本条流覆盖：CAS/去色带/S 形按手动加载，
-     * 超分/Anime4K 在 4K 仍旁路；换台后覆盖失效、自动规则恢复。
-     * 同值短路：生效签名与上次相同直接跳过，不重写 glsl-shaders。
+     * 滤镜纯手动（2026-12-15 用户定版）：不识别分辨率、不自动旁路，
+     * 4K 频道与 720 同设置同链，要流畅用户手动关。
+     * 分辨率未知（首帧未出）时轻量先行并确保首帧门控在跑：已有验证
+     * 过的保留链不清（门控首帧按签名零写保留或重挂一次），无链或
+     * 对比原片才清链。首次加载绝不在首帧前编译着色器。
+     * 同值短路：生效签名与上次相同直接跳过，零写属性、不重编译。
      */
-    private fun applyPictureSettingsNow(manualOverride: Boolean = false) {
+    private fun applyPictureSettingsNow() {
         val mpv = view?.mpv ?: return
         val (knownW, knownH) = readVideoSize()
         if (knownW <= 0 || knownH <= 0) {
-            // 首帧未出/分辨率未知：轻量先行 + 门控收尾（手动意图已由
-            // pendingGateManualOverride 记住，门控挂链时按手动覆盖）。
-            applyPlainPictureSettings()
+            // 首帧未出/分辨率未知：轻量先行 + 门控收尾。保留链不清，
+            // 免得换台途中面板同值刷新把链清掉再重编译一轮。
+            applyPlainPictureSettings(
+                clearChain = compareOriginal || lastAppliedPictureSignature == null,
+            )
             currentUrl?.let { startFirstFrameGate(it, loadGeneration) }
             return
         }
         ensureShadersCopied()
-        // mpv 内部可能悄悄退回 vo=gpu（gpu-next 建不起来），app 的 voFallback
-        // 只在建 view 失败时才置 true，察觉不到。每次应用设置前读回真实 vo 校准。
-        if (!voFallback) {
-            val actualVo = runCatching { mpv.getPropertyString("vo") }.getOrNull()
-            if (actualVo == "gpu") voFallback = true
-        }
+        // voFallback 只由建 view 时 initialize 抛错置位（真退回 vo=gpu
+        // 的那条路）。不再读回 vo 属性锁存：一次瞬时读到 "gpu"（VO
+        // 重配途中/内部回退名）就永久误报兜底、还翻签名逼一轮重挂链，
+        // 而链内容早已不依赖 vo（CAS 预烘焙文件 gpu/gpu-next 通用）。
+        // 实际 vo 在诊断里如实读回显示。
         val s = if (compareOriginal) originalPictureSettings() else picSettings
         val w = knownW
         val h = knownH
-        val is4K = w >= 3840 || h >= 2160
-        // 4K 自动不加载滤镜（2026-12-13 用户要求）：自动路径下 CAS/去色带/
-        // S 形也不挂，不再只旁路超分。手动路径不走这里，用户当下选择优先；
-        // 存盘设置与面板显示均不改写，换台后重新判定。
-        val skipAllFiltersFor4k = is4K && !manualOverride && !compareOriginal
-        if (!manualOverride && !compareOriginal) lastAutoPicture4k = is4K
-        val anime4kOn = s.anime4k != "OFF" && !is4K && !compareOriginal
-        val upscaleOn = s.aiUpscale && !is4K && !compareOriginal
-        val sigmoidOn = s.sigmoid && !compareOriginal && !skipAllFiltersFor4k
+        val anime4kOn = s.anime4k != "OFF" && !compareOriginal
+        val upscaleOn = s.aiUpscale && !compareOriginal
+        val sigmoidOn = s.sigmoid && !compareOriginal
         // 1080p 同分辨率强制生效（2026-12-15 用户要求：手动开超分/
         // Anime4K/S 形，1080 下也要触发）。RAVU 原版带 WHEN 门控：
         // 输出/输入放大倍数 <=1.414 时整链被 mpv 跳过，1080→1080
@@ -1575,49 +1572,35 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         // 着色器超分/1x 时空转；着色器版手动开必生效，且单独开
         // S 形不再借 RAVU 往返链（省成本）。内置属性恒关防双重效果。
         // 只在 RAVU 本会跳过时强制（720→1080 自然放大已触发，不
-        // 重复强制）；源上限 1920x1200，内部 2x 不超过约 3840x2400，
-        // 更大的源（如 1440p）不强制，免得弱 GPU 被内部 5K 拖死。
-        // 4K 旁路、按住对比时都不强制。vf 不动（CPU 缩放太贵且
-        // 会动宽高比/HDR 元数据），全程在 GPU 着色器空间完成，
-        // 画面比例模式（panscan/override）不受影响。
+        // 重复强制；判定细节见 computeForcedRoundtrip）。vf 不动
+        // （CPU 缩放太贵且会动宽高比/HDR 元数据），全程在 GPU
+        // 着色器空间完成，画面比例模式（panscan/override）不受影响。
         val outW = view?.width?.takeIf { it > 0 }
             ?: appContext.resources.displayMetrics.widthPixels
         val outH = view?.height?.takeIf { it > 0 }
             ?: appContext.resources.displayMetrics.heightPixels
-        val ravuWouldSkip = !(w.toFloat() / outW < 0.707106f &&
-            h.toFloat() / outH < 0.707106f)
-        val forceFileReady = shaderDir().resolve("ravu-lite-ar-r4-force.glsl")
-            .let { it.exists() && it.length() > 0L }
-        val forcedRoundtrip = !is4K && !compareOriginal && ravuWouldSkip &&
-            w <= 1920 && h <= 1200 && forceFileReady &&
-            upscaleOn
+        val forcedRoundtrip = computeForcedRoundtrip(w, h, outW, outH, upscaleOn)
         lastForcedRoundtrip = forcedRoundtrip
-        // 同值短路：签名（设置/对比/4K/手动覆盖/实例代次/vo 兜底/
-        // 强制往返）与上次完整链相同就整段跳过——面板同值打开、诊断
+        // 同值短路：签名（设置/对比/实例代次/强制往返）与上次完整链
+        // 相同就整段跳过、零写属性——换台同档位、面板同值打开、诊断
         // 刷新、streamInfo 轮询都不重写 glsl-shaders、不重编译。
-        // 分辨率中途变化使 forcedRoundtrip 翻转时签名失效、重新判定。
+        // 分辨率档位变化使 forcedRoundtrip 翻转时签名失效、重挂一次。
         val signature = PictureChainSignature(
             settings = picSettings,
             compareOriginal = compareOriginal,
-            is4K = is4K,
-            manualOverride = manualOverride,
             engineInstanceGeneration = engineInstanceGeneration,
-            voFallback = voFallback,
             forcedRoundtrip = forcedRoundtrip,
         )
         if (signature == lastAppliedPictureSignature) {
-            // 换台保留链命中：零改链，只恢复黑场遮罩（亮度+插帧）。
             if (zapKeptChainGeneration == loadGeneration) {
                 Log.i(
                     "MpvEngine",
                     "picture apply: kept chain across zap, same class " +
-                        "${w}x${h} is4K=$is4K forced2x=$forcedRoundtrip, " +
-                        "no glsl rewrite/recompile",
+                        "${w}x${h} forced2x=$forcedRoundtrip, " +
+                        "zero picture writes, no glsl rewrite/recompile",
                 )
                 zapKeptChainGeneration = null
             }
-            restoreZapBlackCover(is4K)
-            pendingGateManualOverride = false
             return
         }
 
@@ -1628,7 +1611,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         // 着色器写进 glsl-shaders，选了等于没选）。Anime4K 优先于 AI 超分：面板选
         // A/B/C 时已自动关 aiUpscale，这里再强制一次，两个超分链绝不同时挂。
         // 链固定 Clamp_Highlights → Restore → Upscale（Clamp 在先），v4.0.1；
-        // 没有 Deblur 文件，绝不上 v3.x Deblur_DoG。4K 照旧旁路整条超分链。
+        // 没有 Deblur 文件，绝不上 v3.x Deblur_DoG。任何分辨率都按手动设置挂。
         // Anime4K 着色器是 //!HOOK 片段着色器（不是 //!COMPUTE），vo=gpu 下也能跑。
         // 2026-12-12：锐度改用 CAS 着色器，替代内置 unsharp（vf 不再挂锐化）。
         // 链顺序：超分（Anime4K 或 RAVU Lite + KrigBilateral）→ 锐化 CAS。
@@ -1638,8 +1621,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         // glsl-shaders 清空。按住对比（原片）时都不挂。
         // 锐度 "0"=CAS 关：不挂任何 CAS 着色器（vo=gpu 兜底也绝不许
         // 把 0 就近选成 CAS_0.3 这类预烘焙文件，旧陷阱已堵死）。
-        val sharpAmount = if (compareOriginal || skipAllFiltersFor4k ||
-            s.sharpness.trim() == "0"
+        val sharpAmount = if (compareOriginal || s.sharpness.trim() == "0"
         ) null else s.sharpness.toFloatOrNull()?.takeIf { it > 0f }
         // CAS 着色器文件：gpu-next 用可调的 CAS.glsl + opts；vo=gpu 兜底
         // opts 不认，按档位选预烘焙文件（"0.5"/"0.8"/"1.0" 精确对应，
@@ -1664,7 +1646,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         val casDesc = if (casShader == null) "" else "CAS $casShader(OUTPUT)"
         val shaderList = buildList {
             if (anime4kOn) {
-                addAll(anime4kShaderNames(s.anime4k).map { shaderPath(it) })
+                addAll(anime4kShaderNames(s.anime4k, s.anime4kModel).map { shaderPath(it) })
             } else if (upscaleOn || forcedRoundtrip) {
                 // 强制往返用去 WHEN 版；自然放大时用原版。单独开
                 // S 形时 forcedRoundtrip 也挂这条链作放大载体。
@@ -1677,7 +1659,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
                 // 色度走 cscale 缩放即可。自然放大时照常挂。
                 if (!forcedRoundtrip) add(shaderPath("KrigBilateral.glsl"))
             }
-            if (sigmoidOn) add(shaderPath("sigmoid.glsl"))
+            if (sigmoidOn) add(shaderPath(sigmoidShaderName(s.sigmoidLevel)))
             if (casShader != null) add(shaderPath(casShader))
         }
         val chainWrite = runCatching {
@@ -1703,19 +1685,21 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             mpv.setPropertyString("scale", "spline36")
         }
         lastCasFile = buildList {
-            if (anime4kOn) add("Anime4K ${s.anime4k}（${anime4kChainLabel(s.anime4k)}）")
+            if (anime4kOn) add("Anime4K ${s.anime4k}·${anime4kModelSize(s.anime4kModel)}（${anime4kChainLabel(s.anime4k)}）")
             else if (upscaleOn || forcedRoundtrip) add(
                 if (forcedRoundtrip) "RAVU Lite强制2x往返（${w}x${h}→${outW}x${outH}，省Krig）"
                 else "RAVU Lite + KrigBilateral"
             )
-            if (sigmoidOn) add("S形着色器")
+            if (sigmoidOn) add("S形着色器·" + when (s.sigmoidLevel) {
+                "WEAK" -> "弱"; "STRONG" -> "强"; else -> "中"
+            })
             if (casDesc.isNotEmpty()) add(casDesc)
         }.joinToString(" + ").ifEmpty { "无" }
 
         // 去色带（关=deband=no，其余按实际生效的 debandParams 给参数；解析失败
         // 回退到档位默认值）。
         runCatching {
-            if (s.deband == "OFF" || compareOriginal || skipAllFiltersFor4k) {
+            if (s.deband == "OFF" || compareOriginal) {
                 mpv.setPropertyString("deband", "no")
             } else {
                 val p = PictureSettings.parseDebandParams(s.debandParams)
@@ -1741,32 +1725,11 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         }
         // 运动补偿：mpv interpolation=yes 只是 tscale 插帧，不是真 MEMC，
         // 只给 24/25fps 电影用；直播/球赛默认 display-vdrop + 不插帧。
-        // 4K 自动关插帧。
+        // 纯手动：任何分辨率都按面板开关。
         runCatching {
-            mpv.setPropertyString("interpolation", if (s.memc && !is4K && !compareOriginal) "yes" else "no")
+            mpv.setPropertyString("interpolation", if (s.memc && !compareOriginal) "yes" else "no")
         }
         applyConditionalProfiles()
-        if (skipAllFiltersFor4k) {
-            // 显式再清一遍：上一条非 4K 流的完整链、条件配置可能写入的
-            // deinterlace 都不能残留到 4K 流。HDR 色调映射不是画质滤镜链，
-            // 保留条件配置结果；色彩预设均衡器也保留（上面已应用）。
-            runCatching { mpv.setPropertyString("vf", "") }
-            runCatching { mpv.setPropertyString("glsl-shaders", "") }
-            runCatching { mpv.setPropertyString("glsl-shader-opts", "") }
-            runCatching { mpv.setPropertyString("deband", "no") }
-            runCatching { mpv.setPropertyString("sigmoid-upscaling", "no") }
-            runCatching { mpv.setPropertyString("interpolation", "no") }
-            runCatching { mpv.setPropertyString("deinterlace", "no") }
-            lastCasFile = "无（4K自动不加载滤镜）"
-            if (logged4kNoFilterUrl != currentUrl) {
-                logged4kNoFilterUrl = currentUrl
-                Log.i(
-                    "MpvEngine",
-                    "4K auto no-filter: ${w}x${h}, glsl/vf/deband/sigmoid off, " +
-                        "color preset kept, MEMC off, stored settings unchanged"
-                )
-            }
-        }
         // 签名只在链写入成功后记：写入抛错还记签名，同值短路会把
         // 这次失败永久跳过、手动再开也挂不上（2026-12-15）。
         // mpv 写属性不抛错不等于挂上了（路径不对/列表解析失败都是
@@ -1774,8 +1737,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         // 个就不记签名，下次手动/轮询补挂还能重试。
         val readbackShaders = runCatching { mpv.getPropertyString("glsl-shaders") }
             .getOrNull().orEmpty()
-        val expectedNames = if (skipAllFiltersFor4k) emptyList()
-            else shaderList.map { it.substringAfterLast("/") }
+        val expectedNames = shaderList.map { it.substringAfterLast("/") }
         val chainMounted = expectedNames.all { readbackShaders.contains(it) }
         if (chainWrite.isSuccess && chainMounted) {
             lastAppliedPictureSignature = signature
@@ -1787,32 +1749,29 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
                     "expected=$expectedNames readback=$readbackShaders",
             )
         }
-        // 完整链已按新分辨率判定（4K 已清链/非 4K 已挂链）：恢复黑场。
-        restoreZapBlackCover(is4K)
         if (zapKeptChainGeneration == loadGeneration) {
             Log.i(
                 "MpvEngine",
-                "picture apply: re-applied after zap (class/settings changed) " +
-                    "${w}x${h} is4K=$is4K forced2x=$forcedRoundtrip manual=$manualOverride",
+                "picture apply: re-applied once after zap (class/settings changed) " +
+                    "${w}x${h} forced2x=$forcedRoundtrip",
             )
             zapKeptChainGeneration = null
         }
-        pendingGateManualOverride = false
-        // 应用证据日志：设置/分辨率/手动与否 + mpv 实际读回，真机
+        // 应用证据日志：设置/分辨率 + mpv 实际读回，真机
         // “开了没效果”时看这一行就知道链到底挂没挂上。
         Log.i(
             "MpvEngine",
             "picture apply: upscale=${s.aiUpscale} deband=${s.deband} " +
-                "sigmoid=${s.sigmoid} sharpness=${s.sharpness} anime4k=${s.anime4k} " +
+                "sigmoid=${s.sigmoid}·${s.sigmoidLevel} sharpness=${s.sharpness} anime4k=${s.anime4k}·${s.anime4kModel} " +
                 "${w}x${h} out=${outW}x${outH} forced2x=$forcedRoundtrip " +
-                "is4K=$is4K manual=$manualOverride compare=$compareOriginal " +
+                "compare=$compareOriginal " +
                 "readback glsl=${runCatching { mpv.getPropertyString("glsl-shaders") }.getOrNull()} " +
                 "deband=${runCatching { mpv.getPropertyString("deband") }.getOrNull()}/" +
                 "${runCatching { mpv.getPropertyString("deband-iterations") }.getOrNull()}/" +
                 "${runCatching { mpv.getPropertyString("deband-threshold") }.getOrNull()}/" +
                 "${runCatching { mpv.getPropertyString("deband-range") }.getOrNull()}/" +
                 "${runCatching { mpv.getPropertyString("deband-grain") }.getOrNull()} " +
-                "sigmoidShader=${readbackShaders.contains("sigmoid.glsl")} " +
+                "sigmoidShader=${listOf("sigmoid-weak.glsl","sigmoid-mid.glsl","sigmoid-strong.glsl").firstOrNull { readbackShaders.contains(it) }} " +
                 "sigmoidProp=${runCatching { mpv.getPropertyString("sigmoid-upscaling") }.getOrNull()} " +
                 "eq=${runCatching { mpv.getPropertyString("brightness") }.getOrNull()}/" +
                 "${runCatching { mpv.getPropertyString("contrast") }.getOrNull()}/" +
@@ -1860,7 +1819,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
 
     override fun streamInfo(): StreamInfo? {
         // 主线程只读快照（代次不符=旧台信息，直接当无信息），
-        // 采样投递 mpv-io single-flight；采样里的 4K 跨槛重应用
+        // 采样投递 mpv-io single-flight；采样里的补挂/档位复核
         // 也在 mpv-io 上做，轮询永不堵主线程。
         val generation = loadGeneration
         if (samplingInFlight.compareAndSet(false, true)) {
@@ -1890,23 +1849,32 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         // 读属性失败（mpv 刚销毁等）就当没信息，别崩。
         val w = runCatching { mpv.getPropertyString("video-params/w")?.toIntOrNull() }.getOrNull() ?: 0
         val h = runCatching { mpv.getPropertyString("video-params/h")?.toIntOrNull() }.getOrNull() ?: 0
-        // 借现有信息轮询做两件事，不新增定时器：
-        // 1) 首帧门控补挂：分辨率已知的但本代加载还没挂过完整链（门控
-        //    8 秒内没等到首帧、首帧更晚才出），立刻按门控语义补挂；
-        // 2) 流中途分辨率跨过 4K 门槛（ABR 切档等）：签名里的 is4K 与
-        //    当前不符就重应用——自动路径升 4K 清链、降回非 4K 经门控
-        //    语义立刻恢复手动链；手动覆盖时按手动链重应用（4K 仍旁路
-        //    超分/Anime4K，CAS/去色带/S 形保持手动选择）。
+        // 借现有信息轮询做补挂/复核，不新增定时器：分辨率已知、且
+        // 首帧门控不在跑（门控在跑时它负责首帧判定，采样不抢）时，
+        // 签名缺失（门控超时后首帧才出/上次挂链失败）、设置或对比态
+        // 变了、或流中途分辨率档位变化使强制 2x 判定翻转（ABR 切档
+        // 720↔1080↔4K），就按手动设置重应用一次。不做任何分辨率
+        // 自动旁路：升到 4K 链原样保留（除非强制判定翻转需换文件）。
         // 签名相同则什么都不做，轮询再频繁也不重挂链。
         if (w > 0 && h > 0) {
-            val is4KNow = w >= 3840 || h >= 2160
-            val applied = lastAppliedPictureSignature
-            if (applied == null || applied.is4K != is4KNow ||
-                applied.settings != picSettings
-            ) {
-                val manual = pendingGateManualOverride ||
-                    manualPictureOverrideGeneration == loadGeneration
-                runCatching { applyPictureSettingsNow(manualOverride = manual) }
+            val gateRunning = firstFrameGateJob?.isActive == true &&
+                firstFrameGateGeneration == loadGeneration
+            if (!gateRunning) {
+                val applied = lastAppliedPictureSignature
+                val outW = view?.width?.takeIf { it > 0 }
+                    ?: appContext.resources.displayMetrics.widthPixels
+                val outH = view?.height?.takeIf { it > 0 }
+                    ?: appContext.resources.displayMetrics.heightPixels
+                val forcedNow = computeForcedRoundtrip(
+                    w, h, outW, outH,
+                    upscaleOn = picSettings.aiUpscale && !compareOriginal,
+                )
+                if (applied == null || applied.settings != picSettings ||
+                    applied.compareOriginal != compareOriginal ||
+                    applied.forcedRoundtrip != forcedNow
+                ) {
+                    runCatching { applyPictureSettingsNow() }
+                }
             }
         }
         // 帧率：video-params/fps 读不到就换 container-fps / estimated-vf-fps 再试，
@@ -2110,7 +2078,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     }
 
     companion object {
-        private const val SHADER_VERSION = "11"
+        private const val SHADER_VERSION = "13"
         /** 旧版运行时合成 IR 的标记文件（仅供 cleanupLegacySyntheticIr 清理残留）。 */
         private const val IR_SYNTHETIC_MARKER = ".synthetic-ir"
         /** 首帧门控：等首帧+分辨率最长 8 秒（和控制器首帧看门狗同步）。 */
