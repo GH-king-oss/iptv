@@ -88,8 +88,6 @@ class MainActivity : ComponentActivity() {
     private var audioPanelOpen by mutableStateOf(false)
     /** 按住对比是否正在看原片。 */
     private var pictureComparing by mutableStateOf(false)
-    /** 画质诊断文本：面板打开时从 mpv 读回实际状态，定位着色器没挂上的原因。 */
-    private var pictureDiag by mutableStateOf("")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -223,19 +221,6 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(pictureComparing) {
                 controller.setCompareOriginal(pictureComparing)
             }
-            // 画质面板打开只读诊断，不再同值重应用（2026-12-15：同值重挂
-            // 链会重复编译着色器造成顿挫；设置变化走上面的 effect 立刻应用）。
-            LaunchedEffect(picturePanelOpen) {
-                if (picturePanelOpen) {
-                    pictureDiag = controller.pictureDiagnostics()
-                }
-            }
-            // 面板开着时改设置（比如点锐度 0.3→1.0），诊断自动重读，不用再手动点“刷新诊断”。
-            LaunchedEffect(pictureSettings) {
-                if (picturePanelOpen) {
-                    pictureDiag = controller.pictureDiagnostics()
-                }
-            }
 
             // 界面大小（2026-12-10）：设置里调，0.5–1.0 倍，默认 0.8 倍；改完立刻生效。
             // 只缩放覆盖层（信息条/菜单/节目单/设置），视频层全屏不动。
@@ -368,11 +353,6 @@ class MainActivity : ComponentActivity() {
                                 settings = pictureSettings,
                                 maskStrength = maskStrength,
                                 comparing = pictureComparing,
-                                diagnostics = pictureDiag,
-                                onRefreshDiagnostics = {
-                                    controller.applyPictureSettings(pictureSettings)
-                                    pictureDiag = controller.pictureDiagnostics()
-                                },
                                 onSettingChange = { vm.setPictureSettings(it) },
                                 onHoldCompare = { pictureComparing = it },
                                 onCompareToggle = { pictureComparing = !pictureComparing },

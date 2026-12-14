@@ -75,7 +75,6 @@ class AppStore(private val context: Context) {
         private val PIC_SIGMOID = booleanPreferencesKey("pic_sigmoid")
         private val PIC_SIGMOID_LEVEL = stringPreferencesKey("pic_sigmoid_level")
         private val PIC_ANIME4K = stringPreferencesKey("pic_anime4k")
-        private val PIC_ANIME4K_MODEL = stringPreferencesKey("pic_anime4k_model")
         private val PIC_COLOR_PRESET = stringPreferencesKey("pic_color_preset")
         private val PIC_MEMC = booleanPreferencesKey("pic_memc")
         // 音效（mpv 专属）：改动即生效、自动保存；第一次打开默认全关、预设原声。
@@ -179,10 +178,6 @@ class AppStore(private val context: Context) {
         it[PIC_SIGMOID_LEVEL]?.takeIf { v -> v == "WEAK" || v == "MEDIUM" || v == "STRONG" } ?: "MEDIUM"
     }
     val picAnime4k: Flow<String> = context.dataStore.data.map { it[PIC_ANIME4K] ?: "OFF" }
-    // Anime4K 模型大小 M/L/VL，默认 M；存了非法值也兜底 M，防手改备份写坏。
-    val picAnime4kModel: Flow<String> = context.dataStore.data.map {
-        it[PIC_ANIME4K_MODEL]?.takeIf { v -> v == "M" || v == "L" || v == "VL" } ?: "M"
-    }
     val picColorPreset: Flow<String> = context.dataStore.data.map { it[PIC_COLOR_PRESET] ?: "ORIGINAL" }
     val picMemc: Flow<Boolean> = context.dataStore.data.map { it[PIC_MEMC] ?: false }
 
@@ -310,7 +305,6 @@ class AppStore(private val context: Context) {
         prefs[PIC_SIGMOID] = s.sigmoid
         prefs[PIC_SIGMOID_LEVEL] = s.sigmoidLevel
         prefs[PIC_ANIME4K] = s.anime4k
-        prefs[PIC_ANIME4K_MODEL] = s.anime4kModel
         prefs[PIC_COLOR_PRESET] = s.colorPreset
         prefs[PIC_MEMC] = s.memc
     }
@@ -327,7 +321,6 @@ class AppStore(private val context: Context) {
         this[PIC_SIGMOID] = false
         this[PIC_SIGMOID_LEVEL] = "MEDIUM"
         this[PIC_ANIME4K] = "OFF"
-        this[PIC_ANIME4K_MODEL] = "M"
         this[PIC_COLOR_PRESET] = "ORIGINAL"
         this[PIC_MEMC] = false
     }
@@ -455,6 +448,8 @@ class AppStore(private val context: Context) {
             AUDIO_TIER1_PARALLEL_PROBE_RESULT.name, AUDIO_TIER1_PARALLEL_PROBE_VERSION.name,
             "pic_defaults_v292_migrated", "pic_lowend_smooth_migrated",
             "pic_lowend_smooth_v2_migrated",
+            // 已去掉的 Anime4K 模型大小：旧存量不进新备份。
+            "pic_anime4k_model",
         )
         val o = JSONObject()
         prefs.asMap().forEach { (k, v) ->
@@ -550,9 +545,9 @@ class AppStore(private val context: Context) {
                     "pic_sigmoid_level" -> prefs[PIC_SIGMOID_LEVEL] =
                         v.takeIf { it == "WEAK" || it == "MEDIUM" || it == "STRONG" } ?: "MEDIUM"
                     "pic_anime4k" -> prefs[PIC_ANIME4K] = v
-                    // 旧备份没有模型大小字段：不写、读时兜底 M；新备份原样恢复。
-                    "pic_anime4k_model" -> prefs[PIC_ANIME4K_MODEL] =
-                        v.takeIf { it == "M" || it == "L" || it == "VL" } ?: "M"
+                    // Anime4K 模型大小开关已去掉（2026-12-15，L/VL 手机都卡）：
+                    // 旧备份带这个字段直接忽略，不写回。
+                    "pic_anime4k_model" -> Unit
                     "pic_color_preset" -> prefs[PIC_COLOR_PRESET] = v
                     "pic_memc" -> prefs[PIC_MEMC] = v.toBoolean()
                     "audio_surround" -> prefs[AUDIO_SURROUND] = v

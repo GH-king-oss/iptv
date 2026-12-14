@@ -685,10 +685,6 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             pictureResetDone.await()
-            store.picAnime4kModel.distinctUntilChanged().catch { }.collect { _pictureSettings.value = _pictureSettings.value.copy(anime4kModel = it) }
-        }
-        viewModelScope.launch {
-            pictureResetDone.await()
             store.picColorPreset.distinctUntilChanged().catch { }.collect { _pictureSettings.value = _pictureSettings.value.copy(colorPreset = it) }
         }
         viewModelScope.launch {

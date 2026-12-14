@@ -87,10 +87,6 @@ data class PictureSettings(
      *  2.5/4.2/6.5，中档即加档位前的现有效果，默认中。 */
     val sigmoidLevel: String = "MEDIUM",
     val anime4k: String = "OFF",
-    /** Anime4K 模型大小 M/L/VL（2026-12-15 用户加）：与 A/B/C 模式正交，
-     *  同一条链换 CNN 大小；每大一档计算量翻倍，L/VL 更吃 GPU。
-     *  默认 M（与加开关前一致），旧备份无此字段时读时兜底 M。 */
-    val anime4kModel: String = "M",
     val colorPreset: String = "ORIGINAL",
     val memc: Boolean = false,
 ) {

@@ -79,8 +79,6 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
      *  也不黑场遮罩——滤镜纯手动，保留链作用于新台正是用户设置；
      *  首帧门控只复核签名（设置/对比/强制 2x），同签名零写属性。 */
     @Volatile private var zapKeptChainGeneration: Long? = null
-    /** 上次完整链判定是否强制2x往返（诊断真实显示用）。 */
-    @Volatile private var lastForcedRoundtrip: Boolean = false
     /** 上次完整链的生效签名：同签名重复应用直接跳过（不重写 glsl-shaders，
      *  面板同值打开/刷新/换台同档位都不重编译着色器）。签名不含
      *  加载代次：换台保留已挂链，靠签名判定要不要改链。 */
@@ -109,7 +107,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
 
     // ---------- mpv-io 专用线程（B 包第 1 条，2026-12-15） ----------
     // 所有 mpv native 调用（属性读写/command/loadfile/画质与音效应用/
-    // streamInfo 采样/诊断读回）都投递到单线程 executor "mpv-io"，
+    // streamInfo 采样）都投递到单线程 executor "mpv-io"，
     // 主线程只发指令、收回调：着色器编译在 VO 线程持 core 锁卡住时，
     // 被堵的只是 mpv-io，按键/退出/信息栏（主线程）照常响应。
     // 仍留在主线程的只有 createView/initialize/initOptions 与
@@ -124,7 +122,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         URGENT(0),   // load / play / pause / seek / destroy
         NORMAL(1),   // 音效、比例、探测读回、看门狗检查
         PICTURE(2),  // 画质应用（latest-wins，可被 load 插队）
-        SAMPLE(3),   // streamInfo 采样 / 诊断刷新
+        SAMPLE(3),   // streamInfo 采样
     }
 
     private class IoTask(
@@ -200,9 +198,6 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     )
     private val streamInfoSnapshot = AtomicReference<StreamInfoSnapshot?>(null)
     private val samplingInFlight = AtomicBoolean(false)
-    /** 画质诊断缓存：面板打开先显示上次读回，mpv-io 刷新后更新。 */
-    @Volatile private var cachedDiagnostics: String = "正在读取画质诊断…"
-    private val diagnosticsInFlight = AtomicBoolean(false)
     /** 画质应用 latest-wins 令牌：只有最新一次应用真正执行。 */
     private val pictureApplyToken = AtomicLong(0L)
 
@@ -220,11 +215,9 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     /** 按住对比：true 时临时显示原片（全部增强关闭），松开恢复 picSettings。 */
     @Volatile private var compareOriginal: Boolean = false
     /** vo 兜底标记：仅建 view 时 initialize 抛错、改用 vo=gpu 的
-     *  view 时置 true（诊断显示用；链内容不依赖 vo，CAS 预烘焙
-     *  文件 gpu/gpu-next 通用）。不靠读回 vo 属性锁存，防瞬时误报。 */
+     *  view 时置 true（画质应用日志里带出；链内容不依赖 vo，CAS
+     *  预烘焙文件 gpu/gpu-next 通用）。不靠读回 vo 属性锁存，防误报。 */
     @Volatile private var voFallback: Boolean = false
-    /** 上次链里实际用的 CAS 文件：诊断里显示，vo=gpu 时是预烘焙文件。 */
-    private var lastCasFile: String = "?"
     /** HDR 条件配置是否已生效：切回 SDR 频道时要把参数复位回 auto。 */
     private var hdrProfileActive: Boolean = false
     private var shadersCopied: Boolean = false
@@ -240,7 +233,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             mpv.setOptionString("gpu-api", "opengl")
             mpv.setOptionString("gpu-context", "android")
             // mpv 日志：着色器编译失败只写日志不报错，靠日志定位“挂上了但没执行”。
-            // 写到 files/mpv/mpv.log，vo 模块详细级；诊断里读尾巴。
+            // 写到 files/mpv/mpv.log，vo 模块详细级，排查着色器编译失败看日志。
             appContext.filesDir.resolve("mpv").mkdirs()
             mpv.setOptionString("log-file", appContext.filesDir.resolve("mpv/mpv.log").absolutePath)
             mpv.setOptionString("msg-level", "vo=v")
@@ -373,7 +366,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
 
     override fun createView(context: Context): View {
         if (view == null) {
-            // 每次建 view 清空旧 mpv 日志，诊断读到的就是这次启动的记录。
+            // 每次建 view 清空旧 mpv 日志，日志里就是这次启动的记录。
             runCatching { context.filesDir.resolve("mpv/mpv.log").delete() }
             // gpu-next 建不起来（老电视盒驱动）就自动退回 vo=gpu + 预烘焙 CAS，
             // 不用用户动手；重试前把失败的 view 丢掉。
@@ -531,12 +524,6 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         "shaders/anime4k/Anime4K_Restore_CNN_M.glsl",
         "shaders/anime4k/Anime4K_Restore_CNN_Soft_M.glsl",
         "shaders/anime4k/Anime4K_Upscale_CNN_x2_M.glsl",
-        "shaders/anime4k/Anime4K_Restore_CNN_L.glsl",
-        "shaders/anime4k/Anime4K_Restore_CNN_Soft_L.glsl",
-        "shaders/anime4k/Anime4K_Upscale_CNN_x2_L.glsl",
-        "shaders/anime4k/Anime4K_Restore_CNN_VL.glsl",
-        "shaders/anime4k/Anime4K_Restore_CNN_Soft_VL.glsl",
-        "shaders/anime4k/Anime4K_Upscale_CNN_x2_VL.glsl",
         "shaders/anime4k/Anime4K_Upscale_CNN_x2_S.glsl",
         "shaders/anime4k/Anime4K_AutoDownscalePre_x2.glsl",
         "shaders/anime4k/Anime4K_AutoDownscalePre_x4.glsl",
@@ -585,7 +572,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
      *  分辨率已知的：取消本条流还没跑完的门控，完整链当场挂；
      *  分辨率还没知的：轻量先行，门控等分辨率已知后按新设置挂完整链
      *  （见 applyPictureSettingsNow 的未知分辨率分支）。
-     *  同值重走入口（打开面板/设置流初次发射/刷新诊断）签名相同，
+     *  同值重走入口（打开面板/设置流初次发射）签名相同，
      *  同值短路跳过、不重挂链。 */
     override fun applyPictureSettings(settings: PictureSettings) {
         picSettings = settings
@@ -1189,105 +1176,6 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         }
     }
 
-    /** 画质诊断：读回 mpv 实际持有的值 + 磁盘着色器文件，定位“设置写了但没效果”。
-     * 着色器写失败时 mpv 只记日志不报错，面板上看不到，只能靠读回来确认。 */
-    override fun pictureDiagnostics(): String {
-        // 主线程只读缓存并投递刷新：属性读回+日志文件读都在 mpv-io，
-        // 面板打开绝不等 native。首次返回“正在读取”，下次打开即最新。
-        if (diagnosticsInFlight.compareAndSet(false, true)) {
-            postIo(IoPriority.SAMPLE) {
-                try {
-                    cachedDiagnostics = buildDiagnosticsOnIo()
-                } finally {
-                    diagnosticsInFlight.set(false)
-                }
-            }
-            if (released) diagnosticsInFlight.set(false)
-        }
-        return cachedDiagnostics
-    }
-
-    private fun buildDiagnosticsOnIo(): String {
-        // 全部为 mpv 属性真实读回（非面板意图值）：读不到显示读取失败，
-        // 逐滤镜判定只由读回推导，用户据此确认滤镜到底生效没。
-        val mpv = view?.mpv
-        val sb = StringBuilder()
-        sb.append("引擎=mpv voFallback=$voFallback 对比原片=$compareOriginal\n")
-        if (mpv == null) {
-            sb.append("mpv view 为空（未建好）\n")
-        } else {
-            fun get(key: String) = runCatching { mpv.getPropertyString(key) }
-                .getOrNull()?.takeIf { it.isNotEmpty() } ?: "读取失败"
-            val shadersRaw = runCatching { mpv.getPropertyString("glsl-shaders") }
-                .getOrNull().orEmpty()
-            val shaders = shadersRaw.replace(shaderDir().absolutePath + "/", "")
-            val names = shaders.split(":", ",")
-                .map { it.substringAfterLast("/").trim() }.filter { it.isNotEmpty() }
-            fun mounted(name: String) = names.any { it == name }
-            val deband = get("deband")
-            val interp = get("interpolation")
-            sb.append("vo=${get("vo")} 源分辨率=${get("video-params/w")}x${get("video-params/h")} 输出=${view?.width}x${view?.height} forced2x=$lastForcedRoundtrip\n")
-            sb.append("glsl-shaders读回=${if (shaders.length > 300) shaders.take(300) + "…" else shaders.ifEmpty { "（空）" }}\n")
-            sb.append("CAS文件=$lastCasFile glsl-shader-opts=${get("glsl-shader-opts")}\n")
-            sb.append(
-                "判定(读回): 超分=" + when {
-                    mounted("ravu-lite-ar-r4-force.glsl") -> "挂载(强制2x)"
-                    mounted("ravu-lite-ar-r4.glsl") -> "挂载"
-                    else -> "未挂"
-                } + " Krig=" + if (mounted("KrigBilateral.glsl")) "挂载" else "未挂" +
-                " Anime4K=" + run {
-                    // 判定只看读回文件名：模式（Restore/Soft/仅Upscale）+ 模型大小。
-                    val size = listOf("VL", "L", "M").firstOrNull { sz ->
-                        mounted("Anime4K_Restore_CNN_$sz.glsl") ||
-                            mounted("Anime4K_Restore_CNN_Soft_$sz.glsl") ||
-                            mounted("Anime4K_Upscale_CNN_x2_$sz.glsl")
-                    }
-                    when {
-                        size == null -> "未挂"
-                        mounted("Anime4K_Restore_CNN_$size.glsl") -> "A·${size}挂载"
-                        mounted("Anime4K_Restore_CNN_Soft_$size.glsl") -> "B·${size}挂载"
-                        else -> "C·${size}挂载"
-                    }
-                } + " CAS=" + when {
-                    mounted("CAS_1.0.glsl") -> "1.0挂载"
-                    mounted("CAS_0.8.glsl") -> "0.8挂载"
-                    mounted("CAS_0.5.glsl") -> "0.5挂载"
-                    mounted("CAS.glsl") -> "挂载"
-                    else -> "未挂"
-                } + " S型=" + when {
-                    mounted("sigmoid-weak.glsl") -> "弱挂载"
-                    mounted("sigmoid-strong.glsl") -> "强挂载"
-                    mounted("sigmoid-mid.glsl") -> "中挂载"
-                    else -> "未挂"
-                } +
-                " 去色带=$deband 插帧=$interp\n"
-            )
-            sb.append("去色带读回: deband=$deband iterations=${get("deband-iterations")} threshold=${get("deband-threshold")} range=${get("deband-range")} grain=${get("deband-grain")}\n")
-            sb.append("S型读回: 着色器=${listOf("sigmoid-weak.glsl","sigmoid-mid.glsl","sigmoid-strong.glsl").firstOrNull { mounted(it) } ?: "无"} sigmoid-upscaling=${get("sigmoid-upscaling")}\n")
-            sb.append("均衡器读回: 亮度=${get("brightness")} 对比=${get("contrast")} 饱和=${get("saturation")} 伽马=${get("gamma")}\n")
-            sb.append("运动读回: interpolation=$interp video-sync=${get("video-sync")} tscale=${get("tscale")}\n")
-            sb.append("帧统计读回: vo-drop=${get("vo-drop-frame-count")} mistimed=${get("mistimed-frame-count")} fps=${get("estimated-vf-fps")} container-fps=${get("container-fps")}\n")
-            sb.append("缩放器=${get("scale")} cscale=${get("cscale")} dscale=${get("dscale")} vf=${get("vf")}\n")
-        }
-        val dir = shaderDir()
-        val files = runCatching { dir.listFiles()?.toList().orEmpty() }.getOrNull().orEmpty()
-        val fileNames = files.map { it.name }.toSet()
-        sb.append("着色器目录=${dir.absolutePath} 文件数=${files.size} sigmoid=${fileNames.contains("sigmoid-mid.glsl")} CAS=${fileNames.contains("CAS.glsl")}\n")
-        sb.append("面板设置(意图): 超分=${picSettings.aiUpscale} Anime4K=${picSettings.anime4k}·${picSettings.anime4kModel} 锐度=${picSettings.sharpness} 去色带=${picSettings.deband} S型=${picSettings.sigmoid}·${picSettings.sigmoidLevel} 色彩=${picSettings.colorPreset} 插帧=${picSettings.memc}\n")
-        val logFile = appContext.filesDir.resolve("mpv/mpv.log")
-        val logLines = runCatching {
-            logFile.bufferedReader().lineSequence()
-                .filter { l ->
-                    l.contains("shader", ignoreCase = true) || l.contains("glsl", ignoreCase = true) ||
-                    l.contains("error", ignoreCase = true) || l.contains("failed", ignoreCase = true)
-                }.toList().takeLast(6)
-        }.getOrNull().orEmpty()
-        sb.append("mpv日志(着色器/错误行):\n")
-        if (logLines.isEmpty()) sb.append("（无着色器相关行）")
-        else logLines.forEach { sb.append(it.take(140)).append("\n") }
-        return sb.toString()
-    }
-
     /** 真原片设置（按住对比用）：全部增强显式关死，不依赖 PictureSettings
      *  默认值将来怎么改——超分/Anime4K/去色带/降噪/S 形/插帧关、锐度 "0"
      *  （CAS 不挂）、色彩原始。松开对比按签名恢复手动链。 */
@@ -1478,37 +1366,24 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         else -> "sigmoid-mid.glsl"
     }
 
-    /** 模型大小只认 M/L/VL，非法值兜底 M（与 AppStore 读时兜底一致）。 */
-    private fun anime4kModelSize(model: String): String =
-        model.takeIf { it == "M" || it == "L" || it == "VL" } ?: "M"
-
-    private fun anime4kShaderNames(mode: String, model: String): List<String> {
-        val size = anime4kModelSize(model)
-        return when (mode) {
-            "A" -> listOf(
-                "Anime4K_Clamp_Highlights.glsl",
-                "Anime4K_Restore_CNN_$size.glsl",
-                "Anime4K_Upscale_CNN_x2_$size.glsl",
-            )
-            "B" -> listOf(
-                "Anime4K_Clamp_Highlights.glsl",
-                "Anime4K_Restore_CNN_Soft_$size.glsl",
-                "Anime4K_Upscale_CNN_x2_$size.glsl",
-            )
-            "C" -> listOf(
-                "Anime4K_Clamp_Highlights.glsl",
-                "Anime4K_Upscale_CNN_x2_$size.glsl",
-            )
-            else -> emptyList()
-        }
-    }
-
-    /** 诊断里显示的 Anime4K 链说明（配合 lastCasFile）。 */
-    private fun anime4kChainLabel(mode: String): String = when (mode) {
-        "A" -> "Clamp+Restore+Upscale"
-        "B" -> "Clamp+RestoreSoft+Upscale"
-        "C" -> "Clamp+Upscale"
-        else -> ""
+    /** Anime4K 固定 M 档（2026-12-15 用户去掉 M/L/VL 模型开关：
+     *  L/VL 手机都卡）。A/B/C 模式不变。 */
+    private fun anime4kShaderNames(mode: String): List<String> = when (mode) {
+        "A" -> listOf(
+            "Anime4K_Clamp_Highlights.glsl",
+            "Anime4K_Restore_CNN_M.glsl",
+            "Anime4K_Upscale_CNN_x2_M.glsl",
+        )
+        "B" -> listOf(
+            "Anime4K_Clamp_Highlights.glsl",
+            "Anime4K_Restore_CNN_Soft_M.glsl",
+            "Anime4K_Upscale_CNN_x2_M.glsl",
+        )
+        "C" -> listOf(
+            "Anime4K_Clamp_Highlights.glsl",
+            "Anime4K_Upscale_CNN_x2_M.glsl",
+        )
+        else -> emptyList()
     }
 
     /** 强制 2x 往返判定（唯一随分辨率档位变的量）：RAVU 原版带 WHEN
@@ -1554,7 +1429,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         // 的那条路）。不再读回 vo 属性锁存：一次瞬时读到 "gpu"（VO
         // 重配途中/内部回退名）就永久误报兜底、还翻签名逼一轮重挂链，
         // 而链内容早已不依赖 vo（CAS 预烘焙文件 gpu/gpu-next 通用）。
-        // 实际 vo 在诊断里如实读回显示。
+        // 实际 vo 在画质应用日志里带出。
         val s = if (compareOriginal) originalPictureSettings() else picSettings
         val w = knownW
         val h = knownH
@@ -1580,9 +1455,8 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         val outH = view?.height?.takeIf { it > 0 }
             ?: appContext.resources.displayMetrics.heightPixels
         val forcedRoundtrip = computeForcedRoundtrip(w, h, outW, outH, upscaleOn)
-        lastForcedRoundtrip = forcedRoundtrip
         // 同值短路：签名（设置/对比/实例代次/强制往返）与上次完整链
-        // 相同就整段跳过、零写属性——换台同档位、面板同值打开、诊断
+        // 相同就整段跳过、零写属性——换台同档位、面板同值打开、
         // 刷新、streamInfo 轮询都不重写 glsl-shaders、不重编译。
         // 分辨率档位变化使 forcedRoundtrip 翻转时签名失效、重挂一次。
         val signature = PictureChainSignature(
@@ -1646,7 +1520,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         val casDesc = if (casShader == null) "" else "CAS $casShader(OUTPUT)"
         val shaderList = buildList {
             if (anime4kOn) {
-                addAll(anime4kShaderNames(s.anime4k, s.anime4kModel).map { shaderPath(it) })
+                addAll(anime4kShaderNames(s.anime4k).map { shaderPath(it) })
             } else if (upscaleOn || forcedRoundtrip) {
                 // 强制往返用去 WHEN 版；自然放大时用原版。单独开
                 // S 形时 forcedRoundtrip 也挂这条链作放大载体。
@@ -1684,8 +1558,8 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             }
             mpv.setPropertyString("scale", "spline36")
         }
-        lastCasFile = buildList {
-            if (anime4kOn) add("Anime4K ${s.anime4k}·${anime4kModelSize(s.anime4kModel)}（${anime4kChainLabel(s.anime4k)}）")
+        val chainLabel = buildList {
+            if (anime4kOn) add("Anime4K ${s.anime4k}·M")
             else if (upscaleOn || forcedRoundtrip) add(
                 if (forcedRoundtrip) "RAVU Lite强制2x往返（${w}x${h}→${outW}x${outH}，省Krig）"
                 else "RAVU Lite + KrigBilateral"
@@ -1762,7 +1636,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         Log.i(
             "MpvEngine",
             "picture apply: upscale=${s.aiUpscale} deband=${s.deband} " +
-                "sigmoid=${s.sigmoid}·${s.sigmoidLevel} sharpness=${s.sharpness} anime4k=${s.anime4k}·${s.anime4kModel} " +
+                "sigmoid=${s.sigmoid}·${s.sigmoidLevel} sharpness=${s.sharpness} anime4k=${s.anime4k} chain=$chainLabel voFallback=$voFallback " +
                 "${w}x${h} out=${outW}x${outH} forced2x=$forcedRoundtrip " +
                 "compare=$compareOriginal " +
                 "readback glsl=${runCatching { mpv.getPropertyString("glsl-shaders") }.getOrNull()} " +
@@ -2078,7 +1952,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     }
 
     companion object {
-        private const val SHADER_VERSION = "13"
+        private const val SHADER_VERSION = "17"
         /** 旧版运行时合成 IR 的标记文件（仅供 cleanupLegacySyntheticIr 清理残留）。 */
         private const val IR_SYNTHETIC_MARKER = ".synthetic-ir"
         /** 首帧门控：等首帧+分辨率最长 8 秒（和控制器首帧看门狗同步）。 */

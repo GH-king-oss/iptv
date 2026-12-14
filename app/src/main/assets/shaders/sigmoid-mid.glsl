@@ -9,19 +9,19 @@
 // a scaling linearization transform, not a contrast curve: applied
 // literally as contrast they would crush mid-gray 0.5 to ~0.19.
 // This shader therefore uses the same logistic family with the pivot
-// at mid-gray and a strength-scaled slope (6.5 * 0.65 ~= 4.2),
-// giving a visible but clean S: 0.25->0.19, 0.5->0.5, 0.75->0.81.
+// at mid-gray and a gentler tiered slope (k=3.59; softened 2026-12-15, user:
+// color too deep), pivot at mid-gray, endpoints pinned.
 //
 // HOOK OUTPUT: runs at output resolution after any upscale/downscale
 // roundtrip; ordered before CAS (also OUTPUT) in the chain list.
 
 //!HOOK OUTPUT
 //!BIND HOOKED
-//!DESC AiTV S-curve mid (k=4.2)
+//!DESC AiTV S-curve mid (k=3.59)
 
 float sigmoid_curve(float x) {
     // Normalized logistic: endpoints pinned, pivot at 0.5.
-    float k = 4.2;
+    float k = 3.59;
     float lo = 1.0 / (1.0 + exp(k * 0.5));
     float hi = 1.0 / (1.0 + exp(-k * 0.5));
     float y = 1.0 / (1.0 + exp(-k * (x - 0.5)));
