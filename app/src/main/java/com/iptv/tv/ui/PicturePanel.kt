@@ -18,12 +18,15 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -40,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -384,6 +388,43 @@ fun PicturePanel(
                         }
                     }
                 }
+            }
+            // 诊断区（2026-12-15）：diagnostics 参数以前传进来却从没渲染，
+            // 用户找不到诊断、没法核对滤镜挂没挂上。面板底部小字等宽显示
+            // mpv 实际读回（glsl 文件名/CAS文件/去色带/S型/分辨率/日志尾巴），
+            // 不可聚焦、不占遥控行（行数不变），内容长时触屏可滚。
+            // 打开面板和每次改设置后延迟刷新一次读回（应用在 mpv-io 异步跑，
+            // 等链写完再读；同值应用会被签名短路，不重挂链）。
+            LaunchedEffect(settings) {
+                delay(600)
+                onRefreshDiagnostics()
+            }
+            Spacer(Modifier.height(10.dp))
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Color.White.copy(alpha = 0.06f), RoundedCornerShape(12.dp))
+                    .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    text = "诊断（mpv 实际读回）",
+                    color = IptvColors.Muted,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = diagnostics.ifBlank { "正在读取画质诊断…" },
+                    color = Color.White.copy(alpha = 0.85f),
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 168.dp)
+                        .verticalScroll(rememberScrollState()),
+                )
             }
         }
     }
