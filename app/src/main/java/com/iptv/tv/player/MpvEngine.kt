@@ -1244,9 +1244,9 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
                     }
                     when {
                         size == null -> "未挂"
-                        mounted("Anime4K_Restore_CNN_$size.glsl") -> "A·$size挂载"
-                        mounted("Anime4K_Restore_CNN_Soft_$size.glsl") -> "B·$size挂载"
-                        else -> "C·$size挂载"
+                        mounted("Anime4K_Restore_CNN_$size.glsl") -> "A·${size}挂载"
+                        mounted("Anime4K_Restore_CNN_Soft_$size.glsl") -> "B·${size}挂载"
+                        else -> "C·${size}挂载"
                     }
                 } + " CAS=" + when {
                     mounted("CAS_1.0.glsl") -> "1.0挂载"
