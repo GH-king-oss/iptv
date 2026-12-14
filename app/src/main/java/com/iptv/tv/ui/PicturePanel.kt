@@ -76,12 +76,17 @@ fun PicturePanel(
     val resetFlash by vm.resetFlash.collectAsState()
     fun hl(i: Int) = rowIndex == i
     // Anime4K 开自动关 AI 超分和降噪（Restore 自带降噪）；关了不自动恢复。
+    // 反过来手动开 AI 超分也自动关 Anime4K（2026-12-15 审计修复：
+    // 触控行在 Anime4K 开时置灰，但遥控行没拦，能把两个同时开着，
+    // 面板都显示开、引擎只挂 Anime4K，看着像 AI 超分没生效）。
     val animeOn = settings.anime4k != "OFF"
     fun change(s: PictureSettings) {
-        if (s.anime4k != "OFF" && s.anime4k != settings.anime4k) {
-            onSettingChange(s.copy(aiUpscale = false, denoise = "OFF"))
-        } else {
-            onSettingChange(s)
+        when {
+            s.anime4k != "OFF" && s.anime4k != settings.anime4k ->
+                onSettingChange(s.copy(aiUpscale = false, denoise = "OFF"))
+            s.aiUpscale && !settings.aiUpscale && s.anime4k != "OFF" ->
+                onSettingChange(s.copy(anime4k = "OFF"))
+            else -> onSettingChange(s)
         }
     }
     // 每行的动作（左右改值 / OK 执行）注册到 ViewModel，Activity 按下标调。

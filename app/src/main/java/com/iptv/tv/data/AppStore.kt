@@ -285,6 +285,24 @@ class AppStore(private val context: Context) {
     suspend fun setPicColorPreset(v: String) = context.dataStore.edit { it[PIC_COLOR_PRESET] = v }
     suspend fun setPicMemc(v: Boolean) = context.dataStore.edit { it[PIC_MEMC] = v }
 
+    /** 画质整组原子落盘（2026-12-15 修手动开滤镜没效果）：以前面板改一次
+     *  设置要连发 10 次独立 edit，连开超分/S形/去色带时多个写任务交错，
+     *  旧快照的晚到 edit 能把新开关覆盖回关，收集器再把 UI 状态和
+     *  已应用的链一起打回全关。一次 edit 写全部 key，整组值原子生效，
+     *  收集器只会收到完整的新状态。 */
+    suspend fun setPictureSettings(s: PictureSettings) = context.dataStore.edit { prefs ->
+        prefs[PIC_AI_UPSCALE] = s.aiUpscale
+        prefs[PIC_UPSCALE_LEVEL] = s.upscaleLevel
+        prefs[PIC_DEBAND] = s.deband
+        prefs[PIC_DEBAND_PARAMS] = s.debandParams
+        prefs[PIC_SHARPNESS] = s.sharpness
+        prefs[PIC_DENOISE] = s.denoise
+        prefs[PIC_SIGMOID] = s.sigmoid
+        prefs[PIC_ANIME4K] = s.anime4k
+        prefs[PIC_COLOR_PRESET] = s.colorPreset
+        prefs[PIC_MEMC] = s.memc
+    }
+
     /** 把全部画质 key 写成纯手动初始值（全关）。调用方必须在一次 edit 里调，
      *  保证整组值原子落盘，不会出现写一半的状态。 */
     private fun MutablePreferences.writePictureInitial() {

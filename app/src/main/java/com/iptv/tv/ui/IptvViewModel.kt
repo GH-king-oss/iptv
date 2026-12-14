@@ -275,16 +275,9 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             // Anime4K 开自动关 AI 超分和降噪（Restore 自带降噪）；关了不自动恢复，
             // 所以这里原样存 UI 传来的值，互斥逻辑在面板里做。
-            store.setPicAiUpscale(s.aiUpscale)
-            store.setPicUpscaleLevel(s.upscaleLevel)
-            store.setPicDeband(s.deband)
-            store.setPicDebandParams(s.debandParams)
-            store.setPicSharpness(s.sharpness)
-            store.setPicDenoise(s.denoise)
-            store.setPicSigmoid(s.sigmoid)
-            store.setPicAnime4k(s.anime4k)
-            store.setPicColorPreset(s.colorPreset)
-            store.setPicMemc(s.memc)
+            // 整组一次原子 edit 落盘：连开多个滤镜时旧快照的写任务交错
+            // 不再能把新开关覆盖回关（2026-12-15 手动开滤镜没效果根因之一）。
+            store.setPictureSettings(s)
         }
     }
 
@@ -641,23 +634,23 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             pictureResetDone.await()
-            store.picAiUpscale.catch { }.collect { _pictureSettings.value = _pictureSettings.value.copy(aiUpscale = it) }
+            store.picAiUpscale.distinctUntilChanged().catch { }.collect { _pictureSettings.value = _pictureSettings.value.copy(aiUpscale = it) }
         }
         viewModelScope.launch {
             pictureResetDone.await()
-            store.picUpscaleLevel.catch { }.collect { _pictureSettings.value = _pictureSettings.value.copy(upscaleLevel = it) }
+            store.picUpscaleLevel.distinctUntilChanged().catch { }.collect { _pictureSettings.value = _pictureSettings.value.copy(upscaleLevel = it) }
         }
         viewModelScope.launch {
             pictureResetDone.await()
-            store.picDeband.catch { }.collect { _pictureSettings.value = _pictureSettings.value.copy(deband = it) }
+            store.picDeband.distinctUntilChanged().catch { }.collect { _pictureSettings.value = _pictureSettings.value.copy(deband = it) }
         }
         viewModelScope.launch {
             pictureResetDone.await()
-            store.picDebandParams.catch { }.collect { _pictureSettings.value = _pictureSettings.value.copy(debandParams = it) }
+            store.picDebandParams.distinctUntilChanged().catch { }.collect { _pictureSettings.value = _pictureSettings.value.copy(debandParams = it) }
         }
         viewModelScope.launch {
             pictureResetDone.await()
-            store.picSharpness.catch { }.collect { _pictureSettings.value = _pictureSettings.value.copy(sharpness = it) }
+            store.picSharpness.distinctUntilChanged().catch { }.collect { _pictureSettings.value = _pictureSettings.value.copy(sharpness = it) }
         }
         // 画质重置（2026-12-15 纯手动）：崩溃重启无条件清回初始全关；
         // 否则一次性清回全关（旧存盘值是历次迁移写进去的，不是用户手动
@@ -676,23 +669,23 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             pictureResetDone.await()
-            store.picDenoise.catch { }.collect { _pictureSettings.value = _pictureSettings.value.copy(denoise = it) }
+            store.picDenoise.distinctUntilChanged().catch { }.collect { _pictureSettings.value = _pictureSettings.value.copy(denoise = it) }
         }
         viewModelScope.launch {
             pictureResetDone.await()
-            store.picSigmoid.catch { }.collect { _pictureSettings.value = _pictureSettings.value.copy(sigmoid = it) }
+            store.picSigmoid.distinctUntilChanged().catch { }.collect { _pictureSettings.value = _pictureSettings.value.copy(sigmoid = it) }
         }
         viewModelScope.launch {
             pictureResetDone.await()
-            store.picAnime4k.catch { }.collect { _pictureSettings.value = _pictureSettings.value.copy(anime4k = it) }
+            store.picAnime4k.distinctUntilChanged().catch { }.collect { _pictureSettings.value = _pictureSettings.value.copy(anime4k = it) }
         }
         viewModelScope.launch {
             pictureResetDone.await()
-            store.picColorPreset.catch { }.collect { _pictureSettings.value = _pictureSettings.value.copy(colorPreset = it) }
+            store.picColorPreset.distinctUntilChanged().catch { }.collect { _pictureSettings.value = _pictureSettings.value.copy(colorPreset = it) }
         }
         viewModelScope.launch {
             pictureResetDone.await()
-            store.picMemc.catch { }.collect { _pictureSettings.value = _pictureSettings.value.copy(memc = it) }
+            store.picMemc.distinctUntilChanged().catch { }.collect { _pictureSettings.value = _pictureSettings.value.copy(memc = it) }
         }
         // 音效设置：存盘值读回来（第一次打开全是默认值：全关、预设原声）。
         // 先跑一次音乐厅、人声增强的布尔→档位迁移，再开始收数。

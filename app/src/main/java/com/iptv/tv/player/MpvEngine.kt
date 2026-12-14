@@ -95,6 +95,9 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         val loadGeneration: Long,
         val engineInstanceGeneration: Long,
         val voFallback: Boolean,
+        /** 1080p 同分辨率强制往返是否生效：分辨率中途变化（720↔1080）
+         *  时该值翻转，签名随之失效、重新判定挂哪条链。 */
+        val forcedRoundtrip: Boolean,
     )
     /** 上次自动应用时是否为 4K：流中途分辨率跨过 4K 门槛时据此纠正滤镜状态。 */
     private var lastAutoPicture4k: Boolean? = null
@@ -516,6 +519,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         "shaders/FSRCNNX_x2_16-0-4-1.glsl",
         "shaders/KrigBilateral.glsl",
         "shaders/ravu-lite-ar-r4.glsl",
+        "shaders/ravu-lite-ar-r4-force.glsl",
         "shaders/ArtCNN_C4F16_DS.glsl",
         "shaders/nlmeans_weak.glsl",
         "shaders/nlmeans_medium.glsl",
@@ -539,20 +543,35 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
 
     private fun ensureShadersCopied() {
         if (shadersCopied) return
-        shadersCopied = true
         val dir = shaderDir()
         // 版本文件：着色器更新后改这个号，App 下次启动会重新拷一遍。
+        // 2026-12-15 审计修复：旧写法先置 copied=true、拷贝失败被吞、
+        // 无条件写版本文件——文件缺失/损坏后永不重拷，面板开着链却
+        // 静默不挂。现在版本对上也要核文件齐全（存在且非空），缺哪
+        // 个补拷哪个；全部齐全才置 copied 并写版本，补不齐下次应用
+        // 再试，绝不把失败状态永久记死。
         val versionFile = dir.resolve("version.txt")
-        if (versionFile.exists() && versionFile.readText().trim() == SHADER_VERSION) return
+        val versionOk = versionFile.exists() &&
+            runCatching { versionFile.readText().trim() }.getOrNull() == SHADER_VERSION
+        var complete = true
         for (asset in SHADER_ASSETS) {
             val dest = dir.resolve(asset.substringAfterLast("/"))
-            runCatching {
+            if (versionOk && dest.exists() && dest.length() > 0L) continue
+            val copied = runCatching {
                 appContext.assets.open(asset).use { input ->
                     dest.outputStream().use { output -> input.copyTo(output) }
                 }
+                dest.exists() && dest.length() > 0L
+            }.getOrDefault(false)
+            if (!copied) {
+                complete = false
+                Log.w("MpvEngine", "shader copy failed: $asset")
             }
         }
-        runCatching { versionFile.writeText(SHADER_VERSION) }
+        if (complete) {
+            shadersCopied = true
+            runCatching { versionFile.writeText(SHADER_VERSION) }
+        }
     }
 
     private fun shaderPath(name: String): String = shaderDir().resolve(name).absolutePath
@@ -590,7 +609,13 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
                 firstFrameGateJob?.cancel()
                 firstFrameGateGeneration = -1L
             }
-            applyPictureSettingsNow(manualOverride = manual)
+            // 异常绝不杀死 mpv-io 线程：应用失败记日志并清签名，
+            // 下次手动改动/轮询补挂还能重试。
+            runCatching { applyPictureSettingsNow(manualOverride = manual) }
+                .onFailure {
+                    lastAppliedPictureSignature = null
+                    Log.w("MpvEngine", "manual picture apply failed: $it")
+                }
         }
     }
 
@@ -1183,10 +1208,13 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             sb.append("mpv view 为空（未建好）\n")
         } else {
             fun get(key: String) = runCatching { mpv.getPropertyString(key) }.getOrNull() ?: "?"
-            sb.append("vo=${get("vo")} 分辨率=${get("video-params/w")}x${get("video-params/h")}\n")
+            sb.append("vo=${get("vo")} 分辨率=${get("video-params/w")}x${get("video-params/h")} 输出=${view?.width}x${view?.height}\n")
             sb.append("亮度=${get("brightness")} 对比=${get("contrast")} 饱和=${get("saturation")} 伽马=${get("gamma")}\n")
+            // 只显示文件名：全路径一条就 70+ 字符，Anime4K 三件套
+            // 会被截断看不全，用户没法核对链到底挂没挂齐。
             val shaders = get("glsl-shaders")
-            sb.append("glsl-shaders=${if (shaders.length > 220) shaders.take(220) + "…" else shaders}\n")
+                .replace(shaderDir().absolutePath + "/", "")
+            sb.append("glsl-shaders=${if (shaders.length > 300) shaders.take(300) + "…" else shaders}\n")
             sb.append("glsl-shader-opts=${get("glsl-shader-opts")}\n")
             sb.append("CAS文件=$lastCasFile\n")
             sb.append("插帧=${get("interpolation")} 去色带=${get("deband")} S型=${get("sigmoid-upscaling")}\n")
@@ -1409,9 +1437,43 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         val w = knownW
         val h = knownH
         val is4K = w >= 3840 || h >= 2160
-        // 同值短路：签名（设置/对比/4K/手动覆盖/加载与实例代次/vo 兜底）
-        // 与上次完整链相同就整段跳过——面板同值打开、诊断刷新、streamInfo
-        // 轮询都不重写 glsl-shaders、不重编译。换台已清签名，新流必重挂。
+        // 4K 自动不加载滤镜（2026-12-13 用户要求）：自动路径下 CAS/去色带/
+        // S 形也不挂，不再只旁路超分。手动路径不走这里，用户当下选择优先；
+        // 存盘设置与面板显示均不改写，换台后重新判定。
+        val skipAllFiltersFor4k = is4K && !manualOverride && !compareOriginal
+        if (!manualOverride && !compareOriginal) lastAutoPicture4k = is4K
+        val anime4kOn = s.anime4k != "OFF" && !is4K && !compareOriginal
+        val upscaleOn = s.aiUpscale && !is4K && !compareOriginal
+        val sigmoidOn = s.sigmoid && !compareOriginal && !skipAllFiltersFor4k
+        // 1080p 同分辨率强制生效（2026-12-15 用户要求：手动开超分/
+        // Anime4K/S 形，1080 下也要触发）。RAVU 原版带 WHEN 门控：
+        // 输出/输入放大倍数 <=1.414 时整链被 mpv 跳过，1080→1080
+        // 等于没开。强制版去掉 WHEN，LUMA 先超分到 2x 再由 dscale
+        // 缩回输出（超采样往返），手动开就一定做工。Anime4K 的
+        // Upscale 本来就无条件生成 2x MAIN 再缩回，不需要强制。
+        // S 形只在放大环节起作用，1x 时无放大可做：单独开 S 形时
+        // 借同一条 RAVU 往返链做放大/缩回载体，sigmoid 属性照写。
+        // 只在 RAVU 本会跳过时强制（720→1080 自然放大已触发，不
+        // 重复强制）；源上限 1920x1200，内部 2x 不超过约 3840x2400，
+        // 更大的源（如 1440p）不强制，免得弱 GPU 被内部 5K 拖死。
+        // 4K 旁路、按住对比时都不强制。vf 不动（CPU 缩放太贵且
+        // 会动宽高比/HDR 元数据），全程在 GPU 着色器空间完成，
+        // 画面比例模式（panscan/override）不受影响。
+        val outW = view?.width?.takeIf { it > 0 }
+            ?: appContext.resources.displayMetrics.widthPixels
+        val outH = view?.height?.takeIf { it > 0 }
+            ?: appContext.resources.displayMetrics.heightPixels
+        val ravuWouldSkip = !(w.toFloat() / outW < 0.707106f &&
+            h.toFloat() / outH < 0.707106f)
+        val forceFileReady = shaderDir().resolve("ravu-lite-ar-r4-force.glsl")
+            .let { it.exists() && it.length() > 0L }
+        val forcedRoundtrip = !is4K && !compareOriginal && ravuWouldSkip &&
+            w <= 1920 && h <= 1200 && forceFileReady &&
+            (upscaleOn || (sigmoidOn && !anime4kOn))
+        // 同值短路：签名（设置/对比/4K/手动覆盖/加载与实例代次/vo 兜底/
+        // 强制往返）与上次完整链相同就整段跳过——面板同值打开、诊断
+        // 刷新、streamInfo 轮询都不重写 glsl-shaders、不重编译。
+        // 分辨率中途变化使 forcedRoundtrip 翻转时签名失效、重新判定。
         val signature = PictureChainSignature(
             settings = picSettings,
             compareOriginal = compareOriginal,
@@ -1420,13 +1482,9 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             loadGeneration = loadGeneration,
             engineInstanceGeneration = engineInstanceGeneration,
             voFallback = voFallback,
+            forcedRoundtrip = forcedRoundtrip,
         )
         if (signature == lastAppliedPictureSignature) return
-        // 4K 自动不加载滤镜（2026-12-13 用户要求）：自动路径下 CAS/去色带/
-        // S 形也不挂，不再只旁路超分。手动路径不走这里，用户当下选择优先；
-        // 存盘设置与面板显示均不改写，换台后重新判定。
-        val skipAllFiltersFor4k = is4K && !manualOverride && !compareOriginal
-        if (!manualOverride && !compareOriginal) lastAutoPicture4k = is4K
 
         // 2026-12-07 #183：ArtCNN C4F16 DS 在 720x576 低分台闪退（compute shaders=0，
         // mpv vo=gpu 不支持计算着色器，一放大就崩）。改回 RAVU Lite + KrigBilateral
@@ -1443,8 +1501,6 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         //（CAS 参数上限 1.0，面板最高就是 1.0），锐度 "0" 不挂 CAS、opts 清空；
         // vo=gpu 兜底时 opts 不认，改用预烘焙文件。超分关且锐度关：
         // glsl-shaders 清空。按住对比（原片）时都不挂。
-        val anime4kOn = s.anime4k != "OFF" && !is4K && !compareOriginal
-        val upscaleOn = s.aiUpscale && !is4K && !compareOriginal
         // 锐度 "0"=CAS 关：不挂任何 CAS 着色器（vo=gpu 兜底也绝不许
         // 把 0 就近选成 CAS_0.3 这类预烘焙文件，旧陷阱已堵死）。
         val sharpAmount = if (compareOriginal || skipAllFiltersFor4k ||
@@ -1476,13 +1532,18 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         val shaderList = buildList {
             if (anime4kOn) {
                 addAll(anime4kShaderNames(s.anime4k).map { shaderPath(it) })
-            } else if (upscaleOn) {
-                add(shaderPath("ravu-lite-ar-r4.glsl"))
+            } else if (upscaleOn || forcedRoundtrip) {
+                // 强制往返用去 WHEN 版；自然放大时用原版。单独开
+                // S 形时 forcedRoundtrip 也挂这条链作放大载体。
+                add(shaderPath(
+                    if (forcedRoundtrip) "ravu-lite-ar-r4-force.glsl"
+                    else "ravu-lite-ar-r4.glsl"
+                ))
                 add(shaderPath("KrigBilateral.glsl"))
             }
             if (casShader != null) add(shaderPath(casShader))
         }
-        runCatching {
+        val chainWrite = runCatching {
             // 先写 opts 再挂着色器，首编译就用对参数；不用 CAS.glsl 时清空，
             // 免得残留参数影响以后挂上的着色器。vf 不再挂锐化，显式清掉
             // （旧版本 unsharp 的残留也一并清掉）。
@@ -1492,15 +1553,27 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
                 mpv.setPropertyString("glsl-shader-opts", "")
             }
             mpv.setPropertyString("vf", "")
-            // 整条链冒号拼接、单次写入 glsl-shaders（不再 set + change-list
-            // 逐个 append，免得 mpv 对中间状态反复重编译）；空链写空串清空。
+            // 写链恢复 #300 以前真机验证过的写法：先 set 第一个、其余
+            // change-list append（2026-12-15 回退冒号拼接单次写入——
+            // #301 手动开超分没效果，冒号拼接在 mpv 0.1.12 属性写入
+            // 路径上未经真机验证，列表解析失败会静默整链不挂）。
             // opts 已在上面先写，首编译就用对 CAS 参数。
-            mpv.setPropertyString("glsl-shaders", shaderList.joinToString(":"))
+            if (shaderList.isEmpty()) {
+                mpv.setPropertyString("glsl-shaders", "")
+            } else {
+                mpv.setPropertyString("glsl-shaders", shaderList[0])
+                for (extra in shaderList.drop(1)) {
+                    mpv.command("change-list", "glsl-shaders", "append", extra)
+                }
+            }
             mpv.setPropertyString("scale", "spline36")
         }
         lastCasFile = buildList {
             if (anime4kOn) add("Anime4K ${s.anime4k}（${anime4kChainLabel(s.anime4k)}）")
-            else if (upscaleOn) add("RAVU Lite + KrigBilateral")
+            else if (upscaleOn || forcedRoundtrip) add(
+                if (forcedRoundtrip) "RAVU Lite强制2x往返 + KrigBilateral（${w}x${h}→${outW}x${outH}）"
+                else "RAVU Lite + KrigBilateral"
+            )
             if (casDesc.isNotEmpty()) add(casDesc)
         }.joinToString(" + ").ifEmpty { "无" }
 
@@ -1522,7 +1595,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         }
         // S 形放大（关=不改默认值，只在开时写死中心 0.75/斜率 6.5）。
         runCatching {
-            if (s.sigmoid && !compareOriginal && !skipAllFiltersFor4k) {
+            if (sigmoidOn) {
                 mpv.setPropertyString("sigmoid-upscaling", "yes")
                 mpv.setPropertyString("sigmoid-center", "0.75")
                 mpv.setPropertyString("sigmoid-slope", "6.5")
@@ -1566,9 +1639,39 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
                 )
             }
         }
-        // 完整链已挂：记签名供同值短路，手动意图已被本次应用消费。
-        lastAppliedPictureSignature = signature
+        // 签名只在链写入成功后记：写入抛错还记签名，同值短路会把
+        // 这次失败永久跳过、手动再开也挂不上（2026-12-15）。
+        // mpv 写属性不抛错不等于挂上了（路径不对/列表解析失败都是
+        // 静默的）：读回 glsl-shaders 核对每个期望文件名都在，缺一
+        // 个就不记签名，下次手动/轮询补挂还能重试。
+        val readbackShaders = runCatching { mpv.getPropertyString("glsl-shaders") }
+            .getOrNull().orEmpty()
+        val expectedNames = if (skipAllFiltersFor4k) emptyList()
+            else shaderList.map { it.substringAfterLast("/") }
+        val chainMounted = expectedNames.all { readbackShaders.contains(it) }
+        if (chainWrite.isSuccess && chainMounted) {
+            lastAppliedPictureSignature = signature
+        } else {
+            lastAppliedPictureSignature = null
+            Log.w(
+                "MpvEngine",
+                "picture chain not mounted: write=${chainWrite.exceptionOrNull()} " +
+                    "expected=$expectedNames readback=$readbackShaders",
+            )
+        }
         pendingGateManualOverride = false
+        // 应用证据日志：设置/分辨率/手动与否 + mpv 实际读回，真机
+        // “开了没效果”时看这一行就知道链到底挂没挂上。
+        Log.i(
+            "MpvEngine",
+            "picture apply: upscale=${s.aiUpscale} deband=${s.deband} " +
+                "sigmoid=${s.sigmoid} sharpness=${s.sharpness} anime4k=${s.anime4k} " +
+                "${w}x${h} out=${outW}x${outH} forced2x=$forcedRoundtrip " +
+                "is4K=$is4K manual=$manualOverride compare=$compareOriginal " +
+                "readback glsl=${runCatching { mpv.getPropertyString("glsl-shaders") }.getOrNull()} " +
+                "deband=${runCatching { mpv.getPropertyString("deband") }.getOrNull()} " +
+                "sigmoid=${runCatching { mpv.getPropertyString("sigmoid-upscaling") }.getOrNull()}",
+        )
     }
 
     /** 条件配置：隔行自动去隔行，HDR 自动转 SDR；切回 SDR 时把参数复位。 */
@@ -1858,7 +1961,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     }
 
     companion object {
-        private const val SHADER_VERSION = "8"
+        private const val SHADER_VERSION = "9"
         /** 旧版运行时合成 IR 的标记文件（仅供 cleanupLegacySyntheticIr 清理残留）。 */
         private const val IR_SYNTHETIC_MARKER = ".synthetic-ir"
         /** 首帧门控：等首帧+分辨率最长 8 秒（和控制器首帧看门狗同步）。 */
