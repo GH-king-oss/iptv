@@ -239,7 +239,9 @@ fun EpgTimelineScreen(vm: IptvViewModel) {
                     state = listState,
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    items(programmes.size, key = { programmes[it].startMillis }) { index ->
+                    // 复合 key：同频道同开始时间会有多条节目（EPG 数据重复/重叠），
+                    // 只用 startMillis 作 key 会重复 key 崩溃；带频道键+标题+下标保证唯一。
+                    items(programmes.size, key = { "${programmes[it].channelKey}_${programmes[it].startMillis}_${programmes[it].title}_$it" }) { index ->
                         val p = programmes[index]
                         ProgrammeRow(p, nowMillis, null, highlighted = index == epgIndex) { vm.openProgrammeDetail(p) }
                     }
@@ -310,7 +312,9 @@ fun ProgrammeListScreen(vm: IptvViewModel) {
                     state = listState,
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    items(programmes.size, key = { programmes[it].startMillis }) { index ->
+                    // 复合 key：同频道同开始时间会有多条节目，只用 startMillis
+                    // 作 key 会重复 key 崩溃；带频道键+标题+下标保证唯一（同时间轴页）。
+                    items(programmes.size, key = { "${programmes[it].channelKey}_${programmes[it].startMillis}_${programmes[it].title}_$it" }) { index ->
                         val p = programmes[index]
                         val tag = when {
                             nowMillis in p.startMillis until p.endMillis -> "● 正在播"

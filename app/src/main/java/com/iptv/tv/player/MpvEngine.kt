@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.content.Context
 import android.util.AttributeSet
 import android.util.Log
+import android.view.SurfaceHolder
 import android.view.View
 import com.iptv.tv.audio.AudioChainBuilder
 import com.iptv.tv.audio.AudioStreamClassifier
@@ -22,6 +23,13 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.PriorityBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * mpv 引擎（可切换）：libmpv 0.1.12（io.github.abdallahmehiz:mpv-android-lib），
@@ -37,8 +45,11 @@ import kotlinx.coroutines.launch
  *
  * 画质增强（2026-12-06）：vo=gpu-next（glsl-shader-opts 只有 gpu-next 才认），
  * 老电视盒驱动建不起 gpu-next 时自动退回 vo=gpu + 预烘焙 CAS 文件，不用用户动手。
- * 着色器链固定：降噪 nlmeans → 超分 FSRCNNX/Anime4K → 锐化 CAS。
- * Anime4K 开自动关 AI 超分和降噪（Restore 自带降噪）；关 Anime4K 不自动恢复。
+ * 着色器链固定：超分（Anime4K 与 RAVU Lite+KrigBilateral 二选一）→ 锐化 CAS，
+ * 一次性冒号拼接单次写入 glsl-shaders；降噪永不加载，锐度 "0"=CAS 关。
+ * Anime4K 开自动关 AI 超分（Restore 自带降噪）；关 Anime4K 不自动恢复。
+ * 画质只按用户手动存的设置走：换台先只上轻量设置（色彩均衡器 + 插帧），
+ * 首帧已出且分辨率已知（首帧门控）立刻挂完整链，不再等稳定窗口。
  * 4K 源（w>=3840 或 h>=2160）自动识别且不加载画质滤镜：超分/Anime4K、
  * CAS、去色带、S 形放大和 vf 全部不挂，插帧关；只保留色彩预设均衡器。
  * 面板手动改设置仍立即生效（本条流内用户意图优先），换台后重新按分辨率判定；
@@ -49,23 +60,42 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
 
     private var view: MpvView? = null
     private var onError: ((String) -> Unit)? = null
-    private var aspect: AspectMode = AspectMode.ORIGINAL
+    @Volatile private var aspect: AspectMode = AspectMode.ORIGINAL
     private var eofJob: Job? = null
-    private var speedJob: Job? = null
     /** 换台看门狗：10 秒还不出画面就当播失败，报给 Controller 走自动试下一条线路。 */
     private var stallJob: Job? = null
-    private var currentSpeed = 1.0
-    /** 缓冲倍速看门狗决策（与 Media3 共用 BufferSpeedWatchdog，阈值见那边）。 */
-    private val speedWatchdog = BufferSpeedWatchdog()
-    /** 画质后置稳定看门狗（2026-12-12）：首帧出后等播放稳定再挂完整滤镜链。
-     *  稳定 = 首帧已出 + 连续出帧约 3 秒 + 音频 time-pos 在走 + 丢帧少。
-     *  只对 mpv 的新流加载起作用，手动改设置（面板）直接应用，不走这里。 */
-    private var stabilityJob: Job? = null
-    /** 这条流已经挂过完整滤镜链（看门狗已应用 / 面板手动改过），不再重复挂。 */
-    private var filtersAppliedForUrl: String? = null
-    /** 用户在本条流内手动改过画质：4K 自动不加载规则让位于当下手动选择，
-     *  换台（load 新 url）时清空，下一条流重新自动判定。 */
-    private var manualPictureOverrideUrl: String? = null
+    /** 引擎实例代次：同值短路签名的一部分，新实例绝不误判成已挂过链。 */
+    private val engineInstanceGeneration: Long = nextEngineInstanceGeneration()
+    /** 加载代次：每次 load 自增（同 URL 重载也算新流）；签名、首帧门控、
+     *  音频探测令牌都以它为准，换台即让旧签名/旧探测结论失效。 */
+    @Volatile private var loadGeneration: Long = 0L
+    /** 首帧门控任务：等首帧已出 + 分辨率已知（w>0 且 h>0）就立刻挂完整链，
+     *  不再等旧的 5 秒稳定窗口；gateGeneration 记录它服务的是哪一代加载。 */
+    private var firstFrameGateJob: Job? = null
+    private var firstFrameGateGeneration: Long = -1L
+    /** 用户在本条流内手动改过画质（记加载代次）：4K 自动不加载规则让位于
+     *  当下手动选择，换台（新一代 load）时清空，下一条流重新自动判定。 */
+    @Volatile private var manualPictureOverrideGeneration: Long? = null
+    /** 分辨率未知时面板先改了设置：轻量先行 + 记住手动意图，门控等分辨率
+     *  已知后按手动覆盖挂完整链；完整链挂上后清掉。 */
+    @Volatile private var pendingGateManualOverride: Boolean = false
+    /** 上次完整链的生效签名：同签名重复应用直接跳过（不重写 glsl-shaders，
+     *  面板同值打开/刷新不重编译着色器）；换台/新加载时清空。 */
+    private var lastAppliedPictureSignature: PictureChainSignature? = null
+    /** release 防重入：已释放（或已排队等 detach 销毁）后重复调用直接返回。 */
+    @Volatile private var released: Boolean = false
+
+    /** 完整链生效签名：设置 + 对比原片 + 是否 4K + 手动覆盖 + 加载/实例代次
+     *  （再加 voFallback：vo 退回 gpu 时 CAS 文件不同，链实际内容不一样）。 */
+    private data class PictureChainSignature(
+        val settings: PictureSettings,
+        val compareOriginal: Boolean,
+        val is4K: Boolean,
+        val manualOverride: Boolean,
+        val loadGeneration: Long,
+        val engineInstanceGeneration: Long,
+        val voFallback: Boolean,
+    )
     /** 上次自动应用时是否为 4K：流中途分辨率跨过 4K 门槛时据此纠正滤镜状态。 */
     private var lastAutoPicture4k: Boolean? = null
     /** 4K 自动不加载滤镜的日志节流：每条流只记一次。 */
@@ -73,25 +103,124 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     /** 默认 mpv 启动失败回调：首帧看门狗在控制器那层，引擎创建/加载抛错时
      *  这里不直接回调（控制器包住了 ensureEngine），只留接口给控制器转发。 */
     private var onMpvStartupTimeout: (() -> Unit)? = null
-    private var eofReportedFor: String? = null
-    private var currentUrl: String? = null
+    @Volatile private var eofReportedFor: String? = null
+    @Volatile private var currentUrl: String? = null
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
+    // ---------- mpv-io 专用线程（B 包第 1 条，2026-12-15） ----------
+    // 所有 mpv native 调用（属性读写/command/loadfile/画质与音效应用/
+    // streamInfo 采样/诊断读回）都投递到单线程 executor "mpv-io"，
+    // 主线程只发指令、收回调：着色器编译在 VO 线程持 core 锁卡住时，
+    // 被堵的只是 mpv-io，按键/退出/信息栏（主线程）照常响应。
+    // 仍留在主线程的只有 createView/initialize/initOptions 与
+    // surface attach/detach 回调（SurfaceView 要求），它们不碰
+    // 已运行实例的属性/command。优先级：load/stop/pause/play 与
+    // destroy 插队到排队的画质应用之前；画质应用 latest-wins
+    // （连点面板只执行最后一次，旧任务运行时自检令牌跳过）；
+    // streamInfo 采样 single-flight。release 不等待 executor：
+    // destroy 作为最后一条 native 任务入队，排队中的普通任务
+    // 运行时见 released 直接跳过，绝不对已销毁实例调 native。
+    private enum class IoPriority(val rank: Int) {
+        URGENT(0),   // load / play / pause / seek / destroy
+        NORMAL(1),   // 音效、比例、探测读回、看门狗检查
+        PICTURE(2),  // 画质应用（latest-wins，可被 load 插队）
+        SAMPLE(3),   // streamInfo 采样 / 诊断刷新
+    }
+
+    private class IoTask(
+        val priority: IoPriority,
+        val seq: Long,
+        val isDestroy: Boolean,
+        val body: () -> Unit,
+    ) : Runnable, Comparable<IoTask> {
+        override fun run() = body()
+        override fun compareTo(other: IoTask): Int =
+            if (priority.rank != other.priority.rank) priority.rank - other.priority.rank
+            else seq.compareTo(other.seq)
+    }
+
+    private val ioSeq = AtomicLong(0L)
+    private val ioExecutor: ThreadPoolExecutor = ThreadPoolExecutor(
+        1, 1, 0L, TimeUnit.MILLISECONDS,
+        PriorityBlockingQueue<Runnable>(),
+    ) { r ->
+        Thread(r, "mpv-io-$engineInstanceGeneration").apply { isDaemon = true }
+    }
+
+    /** 投递 mpv 调用到 mpv-io。已 release 时普通任务直接丢弃
+     *  （destroy 除外）；任务运行时再查一次 released/dead，
+     *  排队期间被 release 的任务绝不碰 native。 */
+    private fun postIo(priority: IoPriority, isDestroy: Boolean = false, body: () -> Unit) {
+        if (released && !isDestroy) return
+        runCatching {
+            ioExecutor.execute(IoTask(priority, ioSeq.incrementAndGet(), isDestroy) {
+                if (released && !isDestroy) return@IoTask
+                body()
+            })
+        }
+    }
+
+    /** 在 mpv-io 上读一个属性并异步返回（探测判定用）：主线程/协程
+     *  不阻塞等待，executor 卡住时只是这个 Future 不完成，
+     *  调用方协程取消即可脱身。 */
+    private fun mpvPropAsync(key: String): CompletableFuture<String?> {
+        val future = CompletableFuture<String?>()
+        postIo(IoPriority.NORMAL) {
+            future.complete(
+                runCatching { view?.mpv?.getPropertyString(key) }.getOrNull()
+            )
+        }
+        if (released) future.complete(null)
+        return future
+    }
+
+    /** 错误回调统一回主线程，且只认当前加载代次：旧台迟到的 error
+     *  绝不触发新台回退（不自动重试/不换线路不变量）。 */
+    private fun postErrorToMain(generation: Long, msg: String) {
+        scope.launch {
+            if (!released && generation == loadGeneration) onError?.invoke(msg)
+        }
+    }
+
+    /** load 真正执行（mpv-io 上 loadfile 已发出）回调：控制器据此
+     *  重起首帧看门狗，看门狗从实际执行时刻计时而非投递时刻。 */
+    private var onLoadExecuted: (() -> Unit)? = null
+    override fun setOnLoadExecuted(cb: (() -> Unit)?) {
+        onLoadExecuted = cb
+    }
+
+    /** streamInfo 快照：mpv-io 采样写入、信息轮询只读快照，
+     *  主线程永不读 mpv 属性。带加载代次+时间戳：换台即清空，
+     *  旧台快照绝不让新台假 PLAYING；采样被卡住的画质应用
+     *  挡住时快照变陈旧但代次仍对，轮询据时间戳可分辨。 */
+    private data class StreamInfoSnapshot(
+        val generation: Long,
+        val sampledAtMs: Long,
+        val info: StreamInfo?,
+    )
+    private val streamInfoSnapshot = AtomicReference<StreamInfoSnapshot?>(null)
+    private val samplingInFlight = AtomicBoolean(false)
+    /** 画质诊断缓存：面板打开先显示上次读回，mpv-io 刷新后更新。 */
+    @Volatile private var cachedDiagnostics: String = "正在读取画质诊断…"
+    private val diagnosticsInFlight = AtomicBoolean(false)
+    /** 画质应用 latest-wins 令牌：只有最新一次应用真正执行。 */
+    private val pictureApplyToken = AtomicLong(0L)
+
     /** 画质增强当前设置（面板改动即生效、AppStore 自动保存）。 */
-    private var picSettings: PictureSettings = PictureSettings()
+    @Volatile private var picSettings: PictureSettings = PictureSettings()
     /** 音效当前设置（面板改动即生效、AppStore 自动保存）。 */
-    private var audioSettings: AudioSettings = AudioSettings()
+    @Volatile private var audioSettings: AudioSettings = AudioSettings()
     /** 环绕输出探测：输出设备能不能真正出多声道（5.1 回音壁/音响），null=还没探出来。
      * 第一次开环绕时先按能上混假定（pan 5.1），1.5 秒后读 audio-out-params/channel-count：
      * >2 真出多声道，保持上混；=2 是立体声设备（上混会被混回立体声、白费），改成立体声加宽。
      * 读不到（还没在播）就不改，下次重应用时再探。按实例缓存，换台不重探；
      * 新建实例（切引擎/重置）重新探，换输出设备能被拾到。 */
-    private var surroundMultichannel: Boolean? = null
+    @Volatile private var surroundMultichannel: Boolean? = null
     private var surroundProbeJob: Job? = null
     /** 按住对比：true 时临时显示原片（全部增强关闭），松开恢复 picSettings。 */
-    private var compareOriginal: Boolean = false
+    @Volatile private var compareOriginal: Boolean = false
     /** vo 兜底标记：gpu-next 建不起来时退回 vo=gpu，CAS 改用预烘焙文件。 */
-    private var voFallback: Boolean = false
+    @Volatile private var voFallback: Boolean = false
     /** 上次链里实际用的 CAS 文件：诊断里显示，vo=gpu 时是预烘焙文件。 */
     private var lastCasFile: String = "?"
     /** HDR 条件配置是否已生效：切回 SDR 频道时要把参数复位回 auto。 */
@@ -133,12 +262,12 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             mpv.setOptionString("video-latency-hacks", "yes")
             mpv.setOptionString("blend-subtitles", "video")
             mpv.setOptionString("audio-pitch-correction", "yes") // 变速时声音不变调
-            // 缓冲（2026-12-06 定稿）：cache-secs=10、demuxer-max-bytes=64MiB、
-            // readahead=10 秒、network-timeout=10 秒；demuxer-max-back-bytes
-            // 保持默认——用户要暂停/时移，置 0 会断了回看。
+            // 缓冲：cache-secs=20、demuxer-readahead-secs=20（与另一引擎对齐）、
+            // demuxer-max-bytes=64MiB、network-timeout=10 秒；
+            // demuxer-max-back-bytes 保持默认——用户要暂停/时移，绝不置 0。
             mpv.setOptionString("demuxer-max-bytes", "67108864")
-            mpv.setOptionString("cache-secs", "10")
-            mpv.setOptionString("demuxer-readahead-secs", "10")
+            mpv.setOptionString("cache-secs", "20")
+            mpv.setOptionString("demuxer-readahead-secs", "20")
             mpv.setOptionString("network-timeout", "10")
             mpv.setOptionString("keep-open", "no")
             // 无后缀 HLS（如凤凰卫视 fhzw）：分片地址也没有后缀，ffmpeg 的 HLS 解复用
@@ -155,6 +284,8 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     }
 
     private var surfaceReady = false
+    /** 本引擎的 attach 监听引用：release 时先摘掉，销毁排队期间不再 flush。 */
+    private var attachListener: View.OnAttachStateChangeListener? = null
     private var pendingUrl: String? = null
     private var waiterJob: Job? = null
 
@@ -170,24 +301,11 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         waiterJob?.cancel()
         // command 是 String 变参（0.1.12 javap 实测），直接传多个字符串，别包 arrayOf。
         // 防崩溃：mpv 调用抛异常不闪退，报给控制器走重连/切引擎。
-        // 画质后置（2026-12-12）：先只上轻量设置（色彩 + 插帧），重滤镜
-        // （去色带/锐化/S 形/超分着色器）等播放稳定了再挂，首帧不被 shader 编译拖死。
-        runCatching {
-            loadfile(v, url)
-            v.mpv.setPropertyString("pause", "no")
-            v.mpv.setPropertyString("speed", "1")
-            applyPlainPictureSettings()
-            applyAudioSettingsNow()
-            scheduleStreamKindRecheck()
-        }.onFailure { e ->
-            onError?.invoke("mpv 调用失败：${e::class.java.simpleName}: ${e.message}")
-            return
-        }
-        currentSpeed = 1.0
-        startEofWatch()
-        startSpeedWatch()
-        startStallWatch(url)
-        startStabilityWatch(url)
+        // 首帧门控：先只上轻量设置（色彩 + 插帧）并清重链，完整链等首帧
+        // 已出且分辨率已知再挂，着色器编译绝不挡首帧（控制器 8 秒首帧
+        // 看门狗不会被编译误触发）。倍速看门狗已删除：load 时显式 speed=1，
+        // 不留旧的 0.92 粘住。
+        enqueueLoad(url, loadGeneration)
     }
 
     /**
@@ -207,6 +325,37 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             // 无后缀 HLS：loadfile 时直接带参数，强制 lavf 用 HLS 解复用并关掉
             // 后缀检查。参数跟着这次播放走，不依赖全局 demuxer-lavf-o 有没有生效。
             v.mpv.command("loadfile", url, "replace", "demuxer-lavf-format=hls,demuxer-lavf-o=extension_picky=0")
+        }
+    }
+
+    /** load 原子任务（mpv-io，URGENT 插队到排队的画质应用之前）：
+     *  loadfile + pause/speed + 轻量画质 + 音效一次做完，顺序不被
+     *  其它任务打断。代次不符（已被更新的换台取代）直接跳过。
+     *  首帧/换台/eof 看门狗从 load 真正执行后起算。 */
+    private fun enqueueLoad(url: String, generation: Long) {
+        postIo(IoPriority.URGENT) {
+            if (generation != loadGeneration) return@postIo
+            val v = view ?: return@postIo
+            runCatching {
+                loadfile(v, url)
+                v.mpv.setPropertyString("pause", "no")
+                v.mpv.setPropertyString("speed", "1")
+                applyPlainPictureSettings()
+                applyAudioSettingsOnIo()
+                scheduleStreamKindRecheck()
+            }.onFailure { e ->
+                postErrorToMain(
+                    generation,
+                    "mpv 调用失败：${e::class.java.simpleName}: ${e.message}",
+                )
+                return@postIo
+            }
+            scope.launch {
+                if (!released && generation == loadGeneration) onLoadExecuted?.invoke()
+            }
+            startEofWatch()
+            startStallWatch(url, generation)
+            startFirstFrameGate(url, generation)
         }
     }
 
@@ -244,7 +393,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
                 }
             }
             view = created.also {
-                it.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                val listener = object : View.OnAttachStateChangeListener {
                     override fun onViewAttachedToWindow(v: View) {
                         surfaceReady = true
                         flushPending()
@@ -253,8 +402,10 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
                     override fun onViewDetachedFromWindow(v: View) {
                         surfaceReady = false
                     }
-                })
-                applyAspect()
+                }
+                attachListener = listener
+                it.addOnAttachStateChangeListener(listener)
+                postIo(IoPriority.NORMAL) { applyAspect() }
             }
         }
         return view!!
@@ -263,13 +414,21 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     override fun load(url: String) {
         currentUrl = url
         eofReportedFor = null
-        // 新流：完整滤镜链还没挂过，稳定看门狗要重起；旧的取消，免得对新台误触发。
-        // 上一条流的手动覆盖与 4K 判定一并清空，本条流重新自动识别分辨率。
-        filtersAppliedForUrl = null
-        manualPictureOverrideUrl = null
+        // 新流（同 URL 重载也算）：加载代次自增，旧签名/手动覆盖/4K 判定/
+        // 音频探测令牌全部失效，本条流重新走首帧门控挂链、重新探音频图。
+        loadGeneration++
+        // 换台清空 streamInfo 快照：旧台信息绝不让新台假 PLAYING。
+        streamInfoSnapshot.set(null)
+        manualPictureOverrideGeneration = null
+        pendingGateManualOverride = false
+        lastAppliedPictureSignature = null
         lastAutoPicture4k = null
         logged4kNoFilterUrl = null
-        stabilityJob?.cancel()
+        firstFrameGateJob?.cancel()
+        firstFrameGateGeneration = -1L
+        // 换台作废在跑的音频探测：令牌代次不符，旧流绝不下结论。
+        tier2ProbeJob?.cancel()
+        tier1ParallelProbeJob?.cancel()
         // 手动换台优先：立刻取消上一个台的看门狗，旧的定时器不会再对新台误报。
         stallJob?.cancel()
         val v = view
@@ -280,42 +439,35 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             return
         }
         // 防崩溃：mpv 调用抛异常不闪退，报给控制器走重连/切引擎。
-        // 画质后置（2026-12-12）：先只上轻量设置（色彩 + 插帧），重滤镜
-        // 等播放稳定了再挂，首帧不被 shader 编译拖死。
-        runCatching {
-            loadfile(v, url)
-            v.mpv.setPropertyString("pause", "no")
-            v.mpv.setPropertyString("speed", "1")
-            applyPlainPictureSettings()
-            applyAudioSettingsNow()
-            scheduleStreamKindRecheck()
-        }.onFailure { e ->
-            onError?.invoke("mpv 调用失败：${e::class.java.simpleName}: ${e.message}")
-            return
-        }
-        currentSpeed = 1.0
-        startEofWatch()
-        startSpeedWatch()
-        startStallWatch(url)
-        startStabilityWatch(url)
+        // 首帧门控：先只上轻量设置（色彩 + 插帧）并清重链，完整链等首帧
+        // 已出且分辨率已知再挂；倍速看门狗已删除，load 时显式 speed=1。
+        enqueueLoad(url, loadGeneration)
     }
 
     override fun play() {
-        runCatching { view?.mpv?.setPropertyString("pause", "no") }
+        postIo(IoPriority.URGENT) {
+            runCatching { view?.mpv?.setPropertyString("pause", "no") }
+        }
     }
 
     override fun pause() {
-        runCatching { view?.mpv?.setPropertyString("pause", "yes") }
+        postIo(IoPriority.URGENT) {
+            runCatching { view?.mpv?.setPropertyString("pause", "yes") }
+        }
     }
 
     override fun seekTo(positionMs: Long) {
         // 回看：时移源上按绝对时间跳（单位秒）
-        runCatching { view?.mpv?.command("seek", (positionMs / 1000.0).toString(), "absolute") }
+        postIo(IoPriority.URGENT) {
+            runCatching {
+                view?.mpv?.command("seek", (positionMs / 1000.0).toString(), "absolute")
+            }
+        }
     }
 
     override fun setAspect(mode: AspectMode) {
         aspect = mode
-        applyAspect()
+        postIo(IoPriority.NORMAL) { applyAspect() }
     }
 
     private fun applyAspect() {
@@ -405,30 +557,46 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
 
     private fun shaderPath(name: String): String = shaderDir().resolve(name).absolutePath
 
-    /** 面板手动改设置：立刻应用，不走画质后置的等待（用户点了就要马上看到效果）。
-     * 同时取消还没跑完的稳定看门狗（新设置已经上了，不用它再挂一遍），
-     * 并记下这条流已挂过完整链，免得看门狗稍后又重复应用。 */
+    /** 面板手动改设置：立刻投递 mpv-io 应用（异步，不堵主线程），不走首帧门控的等待。
+     *  分辨率已知的：取消本条流还没跑完的门控，完整链当场挂；
+     *  分辨率还没知的：先上轻量设置并记住手动意图，门控等分辨率已知后
+     *  按手动覆盖挂完整链（见 applyPictureSettingsNow 的未知分辨率分支）。
+     *  同值重走入口（打开面板/设置流初次发射/刷新诊断）不是手动改动：
+     *  不记覆盖、不绕过 4K 规则，且签名相同会被同值短路跳过、不重挂链。 */
     override fun applyPictureSettings(settings: PictureSettings) {
-        // 只有设置值真的变了才算面板手动改动。设置流初次发射、打开面板、
-        // 刷新诊断都会同值重走这个入口，不能误记成手动覆盖而绕过 4K 规则。
         val changed = settings != picSettings
         picSettings = settings
-        stabilityJob?.cancel()
-        filtersAppliedForUrl = currentUrl
-        // 面板手动改动是用户当下意图：即使当前是 4K，也按旧行为立即应用
-        // （超分仍按原 4K 规则旁路，CAS/去色带/S 形可手动加载）；
-        // 只在本条流内有效，换台后自动 4K 不加载规则重新生效。
-        if (changed) manualPictureOverrideUrl = currentUrl
-        applyPictureSettingsNow(
-            manualOverride = changed ||
-                (currentUrl != null && manualPictureOverrideUrl == currentUrl)
-        )
+        // 面板手动改动是用户当下意图：即使当前是 4K 也立即应用（超分/
+        // Anime4K 仍按 4K 规则旁路，CAS/去色带/S 形按手动加载）；
+        // 只在本条流（本加载代次）内有效，换台后自动 4K 规则重新生效。
+        if (changed) {
+            manualPictureOverrideGeneration = loadGeneration
+            pendingGateManualOverride = true
+        }
+        val manual = changed ||
+            manualPictureOverrideGeneration == loadGeneration
+        val generation = loadGeneration
+        // mpv-io 异步应用（latest-wins）：主线程不等着色器编译，
+        // 按键/退出/信息栏在编译卡住时照常响应。分辨率已知与否
+        // 在 mpv-io 上判定：已知则完整链当场挂并取消门控；
+        // 未知则轻量先行 + 门控收尾（applyPictureSettingsNow 内处理）。
+        val token = pictureApplyToken.incrementAndGet()
+        postIo(IoPriority.PICTURE) {
+            if (token != pictureApplyToken.get()) return@postIo // 已被更新的应用取代
+            if (generation != loadGeneration) return@postIo // 已换台，旧应用作废
+            picSettings = settings
+            val (w, h) = readVideoSize()
+            if (w > 0 && h > 0) {
+                firstFrameGateJob?.cancel()
+                firstFrameGateGeneration = -1L
+            }
+            applyPictureSettingsNow(manualOverride = manual)
+        }
     }
 
     /** 只播种不应用（2026-12-13）：控制器建好新实例后、load 之前喂当前
-     *  设置。只换内部 picSettings，不挂链、不取消稳定看门狗、不标记
-     *  已挂链——load 的轻量先行和稳定后完整链自然读到这份设置，
-     *  画质后置时序一字不变，手动关掉的重链不会复活。 */
+     *  设置。只换内部 picSettings，不挂链、不动门控——load 的轻量先行和
+     *  首帧门控后的完整链自然读到这份设置，手动关掉的重链不会复活。 */
     override fun seedPictureSettings(settings: PictureSettings) {
         picSettings = settings
     }
@@ -438,18 +606,24 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     /** V1.2 音效下发状态：已解析层级（ViewModel 按渲染模式+探测+内存解析）、
      *  直播/点播分类、上次实际生效层级（判断要不要走静音切换序列）、
      *  Tier2 本实例探测状态（null=没测过，测过就不再测，结果回调 ViewModel 缓存）。 */
-    private var audioTier: AudioTier = AudioTier.TIER1
-    private var audioStreamKind: AudioStreamKind = AudioStreamKind.LIVE
+    @Volatile private var audioTier: AudioTier = AudioTier.TIER1
+    @Volatile private var audioStreamKind: AudioStreamKind = AudioStreamKind.LIVE
     private var lastAudioTierUsed: AudioTier? = null
-    private var tier2ProbePassedLocal: Boolean? = null
+    @Volatile private var tier2ProbePassedLocal: Boolean? = null
     private var tier2ProbeJob: Job? = null
     /** 殿堂级 Phase 1/2：Tier1 并联图（asplit/amix）探测状态
-     *  （null=没测过，true=已确认接受，false=已被拒、改串行回退链）。
-     *  Phase 2 起跨实例/版本持久化：同版本缓存结论由 ViewModel 经
-     *  setAudioTier1ParallelProbeCached 喂入（false 直接串行、不重探），
-     *  现场探测结果经 onAudioTier1ParallelProbe 回调 ViewModel 存盘。 */
-    private var tier1ParallelPassedLocal: Boolean? = null
+     *  （null=没测过，true=已确认接受，false=本会话内已被拒、改串行回退链）。
+     *  缓存结论只是提示：true 跳过探测，false/null 都在下次下发时现场重探，
+     *  绝不因一次缓存的 false 永久串行（见 setAudioTier1ParallelProbeCached）。
+     *  现场探测结果经 onAudioTier1ParallelProbe 回调 ViewModel（PASS 才存盘）。 */
+    @Volatile private var tier1ParallelPassedLocal: Boolean? = null
     private var tier1ParallelProbeJob: Job? = null
+    /** 音频探测代次：requestAudioReprobe 自增作废在跑探测的令牌。 */
+    @Volatile private var audioProbeGeneration: Long = 0L
+    /** 上次 requestAudioReprobe 时刻（elapsedRealtime）：1 秒内重复调用忽略。 */
+    private var lastAudioReprobeAtMs: Long = -1L
+    /** 上次实际下发的 af 串：探测令牌与重探判定用。 */
+    private var lastDispatchedAf: String = ""
     /** 老设备标志缓存（总内存 <2GB）：首次构建时读一次，之后复用。 */
     private var lowEndDeviceCached: Boolean? = null
     private var audioUnmuteJob: Job? = null
@@ -471,16 +645,37 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         onAudioTier1ParallelProbe = cb
     }
 
-    /** 同版本缓存结论喂入（殿堂级 Phase 2）：只在还没测过时采纳，绝不覆盖
-     *  本实例现场探测结论。缓存读出晚于首次下发时（已按并联图下发），
-     *  喂到 false 立刻串行重下发（只改 af/audio-delay，不重载视频），
-     *  并取消在跑的现场探测（结论已有，不必再测）。 */
+    /** 缓存结论喂入：只当提示用。true=已知通过，跳过探测；false/null=
+     *  没结论，下次下发并联图时现场重探——缓存的 false 绝不永久锁串行
+     *  （旧行为会把一次误判钉死一整个版本）。本实例已现场测出结论时
+     *  不覆盖。喂入 false 不重下发、不取消在跑探测，让现场探测定夺。 */
     override fun setAudioTier1ParallelProbeCached(passed: Boolean?) {
-        if (passed == null || tier1ParallelPassedLocal != null) return
-        tier1ParallelPassedLocal = passed
+        if (passed != true || tier1ParallelPassedLocal != null) return
+        tier1ParallelPassedLocal = true
         tier1ParallelProbeJob?.cancel()
-        Log.d("MpvEngine", "tier1 parallel probe cached=$passed (same version, no re-probe)")
-        if (!passed && view?.mpv != null) applyAudioSettingsNow()
+        Log.d("MpvEngine", "tier1 parallel probe cached=true (hint: skip probe)")
+    }
+
+    /** 调用方要求重新探测音频图（接口默认空实现，mpv 重写）：清掉 Tier2/
+     *  Tier1 并联两个本会话锁存、取消在跑探测；当前设置确实需要 Tier2
+     *  卷积或 Tier1 并联图（音乐厅生效且环绕未抢占）时立刻重下发链并
+     *  重新探测。1 秒内重复调用忽略（防面板连点/回调风暴）。只改
+     *  af/audio-delay，绝不重载视频。 */
+    override fun requestAudioReprobe() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (lastAudioReprobeAtMs >= 0 && now - lastAudioReprobeAtMs < 1_000L) return
+        lastAudioReprobeAtMs = now
+        audioProbeGeneration++
+        tier2ProbeJob?.cancel()
+        tier1ParallelProbeJob?.cancel()
+        tier2ProbePassedLocal = null
+        tier1ParallelPassedLocal = null
+        val hallEffective = audioSettings.concertHallLevel != "OFF" &&
+            audioSettings.surroundLevel == "OFF"
+        val needsProbe = hallEffective &&
+            (audioTier == AudioTier.TIER2 || audioTier == AudioTier.TIER1)
+        Log.d("MpvEngine", "requestAudioReprobe: latches cleared, needsProbe=$needsProbe")
+        if (needsProbe && view?.mpv != null) applyAudioSettingsNow()
     }
 
     override fun applyAudioSettings(settings: AudioSettings) {
@@ -515,7 +710,12 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
      * 重建的爆音。滑杆/选项的日常改动层级不变，直接下发不静音，保证跟手；
      * 全关↔Tier1 也不静音（单链增删无爆音风险，静音反而像卡顿）。
      */
+    /** 音效应用投递 mpv-io（只改 af/audio-delay，绝不重载视频）。 */
     private fun applyAudioSettingsNow() {
+        postIo(IoPriority.NORMAL) { applyAudioSettingsOnIo() }
+    }
+
+    private fun applyAudioSettingsOnIo() {
         val mpv = view?.mpv ?: return
         // 下发前先用 mpv 当前 duration/seekable 刷新分类（读不到就保留上次分类，
         // 默认 LIVE 直播安全）；分类变了上报 ViewModel（面板远场提示靠它）。
@@ -545,10 +745,13 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             }
             mpv.setPropertyString("af", result.afString)
             mpv.setPropertyString("audio-delay", result.audioDelaySec.toString())
+            lastDispatchedAf = result.afString
             if (tierSwitch) {
                 audioUnmuteJob = scope.launch {
                     delay(200)
-                    runCatching { view?.mpv?.setPropertyString("mute", "no") }
+                    postIo(IoPriority.NORMAL) {
+                        runCatching { view?.mpv?.setPropertyString("mute", "no") }
+                    }
                     audioMutedBySwitch = false
                 }
             }
@@ -563,14 +766,14 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             )
             // Tier2 链已下发且本实例还没测过：现场探测 mpv 是否真接受了 afir 图。
             if (result.tierUsed == AudioTier.TIER2 && tier2ProbePassedLocal == null) {
-                scheduleTier2Probe()
+                scheduleTier2Probe(result.afString)
             }
             // Tier1 并联图已下发且本实例还没测过：现场探测 asplit/amix 是否被接受；
             // 被拒则置回退标志重建串行链（见 scheduleTier1ParallelProbe）。
             if (result.tierUsed == AudioTier.TIER1 && result.afString.contains("asplit") &&
                 tier1ParallelPassedLocal == null
             ) {
-                scheduleTier1ParallelProbe()
+                scheduleTier1ParallelProbe(result.afString)
             }
             surroundProbeJob?.cancel()
             if (audioSettings.surroundLevel != "OFF" && surroundMultichannel == null) {
@@ -579,67 +782,147 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         }
     }
 
+    /** 音频探测判定结果：PASS/FAIL 才锁存结论；NO_VERDICT 不锁存，
+     *  下次下发或 requestAudioReprobe 时重探。 */
+    private enum class AudioProbeVerdict { PASS, FAIL, NO_VERDICT }
+
     /**
-     * Tier2 现场探测（规格 §二的工程化落地，诚实版）：
-     * 下发 afir 链后等 300ms 读回 af 属性，读回里含 afir = mpv 接受了卷积图；
-     * 读回为空/不含 afir/读不到 = 被拒，立刻按 Tier1 重建下发（绝不留静音链），
-     * 结果回调 ViewModel 缓存（同版本不再测）。IR 缺失时核心已自动降 Tier1，
-     * 根本走不到这里，也不会误记探测失败。
-     * 局限（必须真机验证）：这只能证明图被接受，不能证明输出非静音——规格 §二
-     * 的 RMS 非静音实测在这里做不到（没有音频电平回读通道）。若 afir 被接受
-     * 但实际静音（amovie 读 IR 失败等），本探测发现不了，靠用户真机听感确认；
-     * 有任何怀疑（读回异常）一律按失败降 Tier1，宁可没卷积不可没声音。
+     * 音频图探测的统一判定（Tier2 afir / Tier1 asplit+amix 共用）：
+     * 下发后约 300ms 读回 af，读回含目标滤镜立刻 PASS；读不到不急着判
+     * FAIL——约 800ms、1500ms 再读两次（慢设备上 af 属性回读会迟到，
+     * 一次读空就降级是误判主因）。三次都读不到、且播放确实已开始
+     * （time-pos 在走，或未暂停且已有 time-pos）、且判定当下设置仍需要
+     * 这一层，才判 FAIL。播放还没开始就继续等（每秒复读，最长约 6.5 秒），
+     * 等不到播放开始则 NO_VERDICT 不锁存，绝不在没播起来时误杀。
+     * 令牌 = 下发时的加载代次 + 探测代次 + af 串：换台（load）或
+     * requestAudioReprobe 后令牌失效，旧探测直接作废、不下任何结论。
+     * 局限同旧版：只能证明图被 mpv 接受，不能证明输出非静音（无电平
+     * 回读通道），靠用户真机听感确认。
      */
-    private fun scheduleTier2Probe() {
+    private suspend fun awaitAudioProbeVerdict(
+        dispatchedAf: String,
+        tokenLoadGeneration: Long,
+        tokenProbeGeneration: Long,
+        accepted: (String?) -> Boolean,
+        stillRequired: () -> Boolean,
+    ): AudioProbeVerdict {
+        fun tokenValid() = tokenLoadGeneration == loadGeneration &&
+            tokenProbeGeneration == audioProbeGeneration
+        // 属性读回走 mpv-io 异步 Future，协程不阻塞主线程等 native。
+        suspend fun prop(key: String): String? = try {
+            kotlinx.coroutines.withContext(Dispatchers.IO) {
+                mpvPropAsync(key).get(3, TimeUnit.SECONDS)
+            }
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            null
+        }
+        val startPos = prop("time-pos")?.toDoubleOrNull()
+        // 约 300 / 800 / 1500ms 三次读回，任一次读到目标滤镜立刻 PASS。
+        for (waitMs in listOf(300L, 500L, 700L)) {
+            delay(waitMs)
+            if (!tokenValid()) return AudioProbeVerdict.NO_VERDICT
+            val readback = prop("af")
+            if (accepted(readback)) return AudioProbeVerdict.PASS
+        }
+        // 三次都读不到：播放没开始不判 FAIL，继续等播放开始后复读确认。
+        repeat(5) {
+            if (!tokenValid()) return AudioProbeVerdict.NO_VERDICT
+            if (view?.mpv == null) return AudioProbeVerdict.NO_VERDICT
+            val pos = prop("time-pos")?.toDoubleOrNull()
+            val paused = prop("pause")
+            val playbackStarted = (startPos != null && pos != null && pos > startPos) ||
+                (paused == "no" && pos != null)
+            if (playbackStarted) {
+                val readback = prop("af")
+                if (accepted(readback)) return AudioProbeVerdict.PASS
+                // 已在播、多次读回都没有目标滤镜、设置仍需要这一层：真 FAIL。
+                return if (stillRequired()) AudioProbeVerdict.FAIL
+                else AudioProbeVerdict.NO_VERDICT
+            }
+            delay(1_000)
+        }
+        Log.d(
+            "MpvEngine",
+            "audio probe NO_VERDICT: playback not started, af='${dispatchedAf.take(60)}…'",
+        )
+        return AudioProbeVerdict.NO_VERDICT
+    }
+
+    /**
+     * Tier2 现场探测：下发 afir 链后按 awaitAudioProbeVerdict 判定。
+     * PASS 锁存本会话通过并回调（调用方可存盘）；FAIL 锁存本会话失败
+     * （不存盘，下个会话/重探可再试）并立刻按 Tier1 重建下发，绝不留
+     * 静音链；NO_VERDICT 不锁存。IR 缺失时核心已自动降 Tier1，走不到这里。
+     */
+    private fun scheduleTier2Probe(dispatchedAf: String) {
         tier2ProbeJob?.cancel()
+        val tokenLoad = loadGeneration
+        val tokenProbe = audioProbeGeneration
         tier2ProbeJob = scope.launch {
-            delay(300)
+            val verdict = awaitAudioProbeVerdict(
+                dispatchedAf, tokenLoad, tokenProbe,
+                accepted = { it != null && it.contains("afir") },
+                stillRequired = { audioTier == AudioTier.TIER2 },
+            )
             if (tier2ProbePassedLocal != null) return@launch
-            val mpv = view?.mpv ?: return@launch
-            val readback = runCatching { mpv.getPropertyString("af") }.getOrNull()
-            if (readback != null && readback.contains("afir")) {
-                tier2ProbePassedLocal = true
-                Log.d("MpvEngine", "tier2 probe PASS: af readback contains afir")
-                onAudioTier2Probe?.invoke(true)
-            } else {
-                tier2ProbePassedLocal = false
-                Log.d("MpvEngine", "tier2 probe FAIL: af readback='$readback', falling back to Tier1")
-                onAudioTier2Probe?.invoke(false)
-                // 立刻降 Tier1 重下发：applyAudioSettingsNow 里 wantTier 已被本地
-                // 失败标记压到 Tier1，且层级 Tier2→Tier1 会走静音切换序列防爆音。
-                applyAudioSettingsNow()
+            when (verdict) {
+                AudioProbeVerdict.PASS -> {
+                    tier2ProbePassedLocal = true
+                    Log.d("MpvEngine", "tier2 probe PASS: af readback contains afir")
+                    scope.launch { if (!released) onAudioTier2Probe?.invoke(true) }
+                }
+                AudioProbeVerdict.FAIL -> {
+                    tier2ProbePassedLocal = false
+                    Log.d("MpvEngine", "tier2 probe FAIL: no afir after re-reads, fallback Tier1")
+                    scope.launch { if (!released) onAudioTier2Probe?.invoke(false) }
+                    // 立刻降 Tier1 重下发：wantTier 已被本地失败标记压到
+                    // Tier1，层级切换走静音序列防爆音；只改 af/audio-delay。
+                    applyAudioSettingsNow()
+                }
+                AudioProbeVerdict.NO_VERDICT -> Unit // 不锁存，下次下发/重探再测
             }
         }
     }
 
     /**
-     * Tier1 并联图现场探测（殿堂级 Phase 1，与 Tier2 探测同构）：
-     * 下发 asplit/amix 并联链后等 300ms 读回 af 属性，读回含 asplit 且含
-     * amix = mpv 接受了并联图；读回为空/缺任一/读不到 = 被拒，置
-     * tier1ParallelPassedLocal=false 并立刻按串行回退链重建下发
-     * （applyAudioSettingsNow 读该标志传 tier1ParallelFallback=true），
-     * 绝不留被拒的图。局限同 Tier2 探测：只能证明图被接受，不能证明
-     * 输出电平正常，靠用户真机听感确认；有怀疑一律按失败回退串行。
+     * Tier1 并联图现场探测（与 Tier2 同构）：读回含 asplit 且含 amix
+     * 才算接受。FAIL 锁存本会话串行回退并立刻重建串行链下发
+     * （applyAudioSettingsNow 传 tier1ParallelFallback=true），绝不留
+     * 被拒的图；PASS/NO_VERDICT 语义同 Tier2。
      */
-    private fun scheduleTier1ParallelProbe() {
+    private fun scheduleTier1ParallelProbe(dispatchedAf: String) {
         tier1ParallelProbeJob?.cancel()
+        val tokenLoad = loadGeneration
+        val tokenProbe = audioProbeGeneration
         tier1ParallelProbeJob = scope.launch {
-            delay(300)
+            val verdict = awaitAudioProbeVerdict(
+                dispatchedAf, tokenLoad, tokenProbe,
+                accepted = {
+                    it != null && it.contains("asplit") && it.contains("amix")
+                },
+                stillRequired = {
+                    audioTier == AudioTier.TIER1 &&
+                        lastDispatchedAf.contains("asplit")
+                },
+            )
             if (tier1ParallelPassedLocal != null) return@launch
-            val mpv = view?.mpv ?: return@launch
-            val readback = runCatching { mpv.getPropertyString("af") }.getOrNull()
-            if (readback != null && readback.contains("asplit") && readback.contains("amix")) {
-                tier1ParallelPassedLocal = true
-                Log.d("MpvEngine", "tier1 parallel probe PASS: af readback contains asplit/amix")
-                onAudioTier1ParallelProbe?.invoke(true)
-            } else {
-                tier1ParallelPassedLocal = false
-                Log.d(
-                    "MpvEngine",
-                    "tier1 parallel probe FAIL: af readback='$readback', falling back to serial chain",
-                )
-                onAudioTier1ParallelProbe?.invoke(false)
-                applyAudioSettingsNow()
+            when (verdict) {
+                AudioProbeVerdict.PASS -> {
+                    tier1ParallelPassedLocal = true
+                    Log.d("MpvEngine", "tier1 parallel probe PASS: asplit/amix readback ok")
+                    scope.launch { if (!released) onAudioTier1ParallelProbe?.invoke(true) }
+                }
+                AudioProbeVerdict.FAIL -> {
+                    tier1ParallelPassedLocal = false
+                    Log.d(
+                        "MpvEngine",
+                        "tier1 parallel probe FAIL: no asplit/amix after re-reads, serial fallback",
+                    )
+                    scope.launch { if (!released) onAudioTier1ParallelProbe?.invoke(false) }
+                    applyAudioSettingsNow()
+                }
+                AudioProbeVerdict.NO_VERDICT -> Unit // 不锁存，下次下发/重探再测
             }
         }
     }
@@ -811,19 +1094,23 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         val kind = AudioStreamClassifier.classify(null, duration, seekable)
         if (kind != audioStreamKind) {
             audioStreamKind = kind
-            onAudioStreamKind?.invoke(kind)
+            scope.launch { if (!released) onAudioStreamKind?.invoke(kind) }
         }
     }
 
     /** 换台后补读分类：duration/seekable 常在 loadfile 后才有值，2 秒后补一次；
      *  分类变了重下发音效链（只改 af/audio-delay，不碰视频）。 */
     private fun scheduleStreamKindRecheck() {
+        val generation = loadGeneration
         scope.launch {
             delay(2_000)
-            val mpv = view?.mpv ?: return@launch
-            val before = audioStreamKind
-            refreshStreamKind()
-            if (audioStreamKind != before) applyAudioSettingsNow()
+            if (generation != loadGeneration) return@launch
+            postIo(IoPriority.NORMAL) {
+                if (generation != loadGeneration) return@postIo
+                val before = audioStreamKind
+                refreshStreamKind()
+                if (audioStreamKind != before) applyAudioSettingsOnIo()
+            }
         }
     }
 
@@ -836,15 +1123,20 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         surroundProbeJob = scope.launch {
             delay(1500)
             if (audioSettings.surroundLevel == "OFF" || surroundMultichannel != null) return@launch
-            val mpv = view?.mpv ?: return@launch
-            val outChannels = runCatching {
-                mpv.getPropertyString("audio-out-params/channel-count")?.toIntOrNull()
-            }.getOrNull() ?: 0
-            if (outChannels > 2) {
-                surroundMultichannel = true
-            } else if (outChannels == 2) {
-                surroundMultichannel = false
-                applyAudioSettingsNow()
+            postIo(IoPriority.NORMAL) {
+                if (audioSettings.surroundLevel == "OFF" ||
+                    surroundMultichannel != null
+                ) return@postIo
+                val outChannels = runCatching {
+                    view?.mpv?.getPropertyString("audio-out-params/channel-count")
+                        ?.toIntOrNull()
+                }.getOrNull() ?: 0
+                if (outChannels > 2) {
+                    surroundMultichannel = true
+                } else if (outChannels == 2) {
+                    surroundMultichannel = false
+                    applyAudioSettingsOnIo()
+                }
             }
             // 读不到（0/空）：不改，下次重应用时再探。
         }
@@ -854,14 +1146,36 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         compareOriginal = showOriginal
         // 松开对比时恢复到进入对比前的语义：本条流手动改过就恢复手动链，
         // 否则恢复自动判定（4K 仍不加载滤镜），不借对比开关绕过 4K 规则。
-        applyPictureSettingsNow(
-            manualOverride = currentUrl != null && manualPictureOverrideUrl == currentUrl
-        )
+        // 签名含 compareOriginal：按下切真原片、松开恢复手动链，互不短路。
+        val manual = manualPictureOverrideGeneration == loadGeneration
+        val generation = loadGeneration
+        val token = pictureApplyToken.incrementAndGet()
+        postIo(IoPriority.PICTURE) {
+            if (token != pictureApplyToken.get()) return@postIo
+            if (generation != loadGeneration) return@postIo
+            applyPictureSettingsNow(manualOverride = manual)
+        }
     }
 
     /** 画质诊断：读回 mpv 实际持有的值 + 磁盘着色器文件，定位“设置写了但没效果”。
      * 着色器写失败时 mpv 只记日志不报错，面板上看不到，只能靠读回来确认。 */
     override fun pictureDiagnostics(): String {
+        // 主线程只读缓存并投递刷新：属性读回+日志文件读都在 mpv-io，
+        // 面板打开绝不等 native。首次返回“正在读取”，下次打开即最新。
+        if (diagnosticsInFlight.compareAndSet(false, true)) {
+            postIo(IoPriority.SAMPLE) {
+                try {
+                    cachedDiagnostics = buildDiagnosticsOnIo()
+                } finally {
+                    diagnosticsInFlight.set(false)
+                }
+            }
+            if (released) diagnosticsInFlight.set(false)
+        }
+        return cachedDiagnostics
+    }
+
+    private fun buildDiagnosticsOnIo(): String {
         val mpv = view?.mpv
         val sb = StringBuilder()
         sb.append("引擎=mpv voFallback=$voFallback 对比原片=$compareOriginal\n")
@@ -899,15 +1213,39 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         return sb.toString()
     }
 
+    /** 真原片设置（按住对比用）：全部增强显式关死，不依赖 PictureSettings
+     *  默认值将来怎么改——超分/Anime4K/去色带/降噪/S 形/插帧关、锐度 "0"
+     *  （CAS 不挂）、色彩原始。松开对比按签名恢复手动链。 */
+    private fun originalPictureSettings(): PictureSettings = PictureSettings(
+        aiUpscale = false,
+        deband = "OFF",
+        sharpness = "0",
+        denoise = "OFF",
+        sigmoid = false,
+        anime4k = "OFF",
+        colorPreset = "ORIGINAL",
+        memc = false,
+    )
+
+    /** 读当前分辨率：读不到给 0。w>0 且 h>0 才算分辨率已知（首帧已出）。 */
+    private fun readVideoSize(): Pair<Int, Int> {
+        val mpv = view?.mpv ?: return 0 to 0
+        val w = runCatching { mpv.getPropertyString("video-params/w")?.toIntOrNull() }
+            .getOrNull() ?: 0
+        val h = runCatching { mpv.getPropertyString("video-params/h")?.toIntOrNull() }
+            .getOrNull() ?: 0
+        return w to h
+    }
+
     /**
-     * 画质后置的轻量先行版（2026-12-12）：只上不编译 shader 的设置——
-     * 色彩预设（均衡器四项）和运动补偿开关。去色带 / 锐化 CAS / S 形放大 /
-     * 超分着色器都不碰，vf 和 glsl-shaders 保持空，首帧最快出来。
-     * 完整链等稳定看门狗确认播放稳定后再由 applyPictureSettingsNow() 一次挂上。
+     * 首帧门控的轻量先行版：只上不编译 shader 的设置——色彩预设
+     * （均衡器四项）和运动补偿开关，并显式清掉重链（vf/glsl-shaders/
+     * opts/去色带/S 形）。完整链等首帧门控确认首帧已出且分辨率已知后
+     * 由 applyPictureSettingsNow() 一次挂上，编译绝不挡首帧。
      */
     private fun applyPlainPictureSettings() {
         val mpv = view?.mpv ?: return
-        val s = if (compareOriginal) PictureSettings() else picSettings
+        val s = if (compareOriginal) originalPictureSettings() else picSettings
         // 色彩预设：mpv 原生均衡器，不编译 shader，随时可上。
         runCatching {
             val p = PictureSettings.COLOR_PRESETS[s.colorPreset] ?: PictureSettings.COLOR_PRESETS["ORIGINAL"]!!
@@ -918,8 +1256,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         }
         // 运动补偿开关：只是 interpolation 属性，不编译 shader。
         runCatching {
-            val w = runCatching { mpv.getPropertyString("video-params/w")?.toIntOrNull() }.getOrNull() ?: 0
-            val h = runCatching { mpv.getPropertyString("video-params/h")?.toIntOrNull() }.getOrNull() ?: 0
+            val (w, h) = readVideoSize()
             val is4K = w >= 3840 || h >= 2160
             mpv.setPropertyString("interpolation", if (s.memc && !is4K && !compareOriginal) "yes" else "no")
         }
@@ -934,62 +1271,58 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     }
 
     /**
-     * 画质后置稳定看门狗（2026-12-12）：首帧出后等播放稳定，再一次性挂完整滤镜链。
-     * 稳定判定（只用能稳定读到的信号）：
-     *  1. 首帧已出：video-params/w > 0；
-     *  2. 首帧后连续 5 秒（STABILITY_WINDOW_MS）；
-     *  3. 音频在走：窗口前后 time-pos 增大了；
-     *  4. 丢帧少：vo-drop-frame-count 在窗口内增长不超过 10 帧；读不到这个属性
-     *     时跳过这一项（老设备 / vo=gpu 下可能没有），不因为读不到就不挂滤镜。
-     * 稳定后静默挂一次完整链，不弹任何提示（2026-12-12：画质提示全去掉）。
-     * 挂链抛错 → 清链退回普通 mpv，同样不弹提示，不回 Media3。
-     * 每条流只挂一次（filtersAppliedForUrl）；换台 / 手动改设置会重置或取消它。
+     * 首帧门控（替代旧 5 秒稳定等待）：轮询 video-params，首帧已出且
+     * 分辨率已知（w>0 且 h>0）立刻挂完整链——不再等稳定窗口、不看
+     * time-pos/丢帧。自动路径在首帧前绝不挂链：着色器编译只在首帧后
+     * 开始，控制器 8 秒首帧看门狗不会被编译拖住误触发。
+     * 门控最长等 8 秒（与控制器首帧看门狗同步）：等不到就收手，控制器
+     * 走启动失败回退；万一首帧更晚才出，streamInfo 轮询会补挂（见那边）。
+     * 同一代加载已有门控在跑时不重启（手动改设置在分辨率未知时靠它收尾）。
+     * 挂链抛错 → 清链退回普通 mpv 并清签名（可由手动/streamInfo 重试），
+     * 不弹提示、不回 Media3。
      */
-    private fun startStabilityWatch(url: String) {
-        stabilityJob?.cancel()
-        stabilityJob = scope.launch {
-            val mpv = view?.mpv ?: return@launch
-            // 等首帧：video-params/w 出来才算有画面；最长等 8 秒（和控制器首帧看门狗
-            // 同步），等不到就收手——控制器会走启动失败回退，这里不用重复报。
-            var firstFrameAt = -1L
-            var startTimePos: Double? = null
-            var startDropCount: Long? = null
+    private fun startFirstFrameGate(url: String, generation: Long) {
+        if (firstFrameGateJob?.isActive == true &&
+            firstFrameGateGeneration == generation
+        ) return
+        firstFrameGateJob?.cancel()
+        firstFrameGateGeneration = generation
+        val gateDone = AtomicBoolean(false)
+        val checkInFlight = AtomicBoolean(false)
+        firstFrameGateJob = scope.launch {
             val deadline = System.currentTimeMillis() + FIRST_FRAME_WAIT_MS
-            while (System.currentTimeMillis() < deadline) {
-                if (currentUrl != url) return@launch
-                val w = runCatching { mpv.getPropertyString("video-params/w")?.toIntOrNull() }.getOrNull() ?: 0
-                if (w > 0) {
-                    firstFrameAt = System.currentTimeMillis()
-                    startTimePos = runCatching { mpv.getPropertyString("time-pos")?.toDoubleOrNull() }.getOrNull()
-                    startDropCount = runCatching { mpv.getPropertyString("vo-drop-frame-count")?.toLongOrNull() }.getOrNull()
-                    break
+            while (System.currentTimeMillis() < deadline && !gateDone.get()) {
+                if (currentUrl != url || loadGeneration != generation) return@launch
+                // 分辨率读回+挂链都在 mpv-io；single-flight 防检查任务
+                // 在卡住的应用后面排队堆积。
+                if (checkInFlight.compareAndSet(false, true)) {
+                    postIo(IoPriority.NORMAL) {
+                        try {
+                            if (currentUrl != url || loadGeneration != generation) {
+                                gateDone.set(true)
+                                return@postIo
+                            }
+                            val (w, h) = readVideoSize()
+                            if (w > 0 && h > 0) {
+                                val manual = pendingGateManualOverride ||
+                                    manualPictureOverrideGeneration == generation
+                                val applied = runCatching {
+                                    applyPictureSettingsNow(manualOverride = manual)
+                                }.isSuccess
+                                if (!applied) {
+                                    clearFilterChain()
+                                    lastAppliedPictureSignature = null
+                                }
+                                gateDone.set(true)
+                            }
+                        } finally {
+                            checkInFlight.set(false)
+                        }
+                    }
+                    if (released) checkInFlight.set(false)
                 }
-                delay(500)
+                delay(FIRST_FRAME_POLL_MS)
             }
-            if (firstFrameAt < 0) return@launch
-            // 首帧后等一个稳定窗口，期间继续确认流没断（换台了就收手）。
-            delay(STABILITY_WINDOW_MS)
-            if (currentUrl != url) return@launch
-            if (filtersAppliedForUrl == url) return@launch
-            // 音频在走：窗口后 time-pos 比窗口前大了。
-            val endTimePos = runCatching { mpv.getPropertyString("time-pos")?.toDoubleOrNull() }.getOrNull()
-            val audioAdvancing = startTimePos != null && endTimePos != null && endTimePos > startTimePos
-            // 丢帧少：窗口内 vo-drop-frame-count 增长不超过 10；读不到就跳过这一项。
-            val endDropCount = runCatching { mpv.getPropertyString("vo-drop-frame-count")?.toLongOrNull() }.getOrNull()
-            val dropsOk = if (startDropCount != null && endDropCount != null) {
-                (endDropCount - startDropCount) <= MAX_DROPS_IN_WINDOW
-            } else true
-            // 音频没在走（暂停 / 死流）就不挂滤镜：留着普通 mpv，别在卡住的流上再折腾。
-            if (!audioAdvancing || !dropsOk) return@launch
-            if (currentUrl != url) return@launch
-            if (filtersAppliedForUrl == url) return@launch
-            // 稳定了：静默挂一次完整链，不弹提示。
-            val applied = runCatching { applyPictureSettingsNow(manualOverride = false) }.isSuccess
-            if (!applied) {
-                clearFilterChain()
-                return@launch
-            }
-            filtersAppliedForUrl = url
         }
     }
 
@@ -1043,16 +1376,28 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     }
 
     /**
-     * 把当前画质设置应用到 mpv。链顺序固定：降噪 → 超分 → 锐化 CAS。
-     * 按住对比时临时用全关设置。自动应用（manualOverride=false）识别到
-     * 4K（w>=3840 或 h>=2160）时不加载任何画质滤镜：glsl-shaders、
-     * glsl-shader-opts、vf 清空，去色带/S 形/插帧关；色彩预设均衡器保留。
-     * 面板手动应用（manualOverride=true）保持旧行为并立即生效，只覆盖本条流。
-     * video-params 刚换台时还读不到：轻量先行已清链，稳定看门狗在播放
-     * 稳定后按实际分辨率自动判定（隔行/HDR/4K）。
+     * 把当前画质设置应用到 mpv（主线程同步）。链顺序固定：
+     * 超分（Anime4K 与 RAVU Lite+KrigBilateral 二选一）→ 锐化 CAS，
+     * 降噪永不加载。按住对比时临时用真原片全关设置。
+     * 分辨率未知（首帧未出）时只上轻量设置并确保首帧门控在跑，完整链
+     * 等门控在首帧+分辨率已知后挂——自动路径绝不在首帧前编译着色器。
+     * 自动应用（manualOverride=false）识别到 4K（w>=3840 或 h>=2160）时
+     * 不加载任何画质滤镜：glsl-shaders/opts/vf 清空，去色带/S 形/插帧/
+     * 去隔行关；色彩预设与 HDR 条件配置保留。面板手动应用
+     * （manualOverride=true）是本条流覆盖：CAS/去色带/S 形按手动加载，
+     * 超分/Anime4K 在 4K 仍旁路；换台后覆盖失效、自动规则恢复。
+     * 同值短路：生效签名与上次相同直接跳过，不重写 glsl-shaders。
      */
     private fun applyPictureSettingsNow(manualOverride: Boolean = false) {
         val mpv = view?.mpv ?: return
+        val (knownW, knownH) = readVideoSize()
+        if (knownW <= 0 || knownH <= 0) {
+            // 首帧未出/分辨率未知：轻量先行 + 门控收尾（手动意图已由
+            // pendingGateManualOverride 记住，门控挂链时按手动覆盖）。
+            applyPlainPictureSettings()
+            currentUrl?.let { startFirstFrameGate(it, loadGeneration) }
+            return
+        }
         ensureShadersCopied()
         // mpv 内部可能悄悄退回 vo=gpu（gpu-next 建不起来），app 的 voFallback
         // 只在建 view 失败时才置 true，察觉不到。每次应用设置前读回真实 vo 校准。
@@ -1060,11 +1405,23 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             val actualVo = runCatching { mpv.getPropertyString("vo") }.getOrNull()
             if (actualVo == "gpu") voFallback = true
         }
-        val s = if (compareOriginal) PictureSettings() else picSettings
-        // 4K 判定：读不到分辨率（还没出画面）先按非 4K 处理，延时刷新会纠正。
-        val w = runCatching { mpv.getPropertyString("video-params/w")?.toIntOrNull() }.getOrNull() ?: 0
-        val h = runCatching { mpv.getPropertyString("video-params/h")?.toIntOrNull() }.getOrNull() ?: 0
+        val s = if (compareOriginal) originalPictureSettings() else picSettings
+        val w = knownW
+        val h = knownH
         val is4K = w >= 3840 || h >= 2160
+        // 同值短路：签名（设置/对比/4K/手动覆盖/加载与实例代次/vo 兜底）
+        // 与上次完整链相同就整段跳过——面板同值打开、诊断刷新、streamInfo
+        // 轮询都不重写 glsl-shaders、不重编译。换台已清签名，新流必重挂。
+        val signature = PictureChainSignature(
+            settings = picSettings,
+            compareOriginal = compareOriginal,
+            is4K = is4K,
+            manualOverride = manualOverride,
+            loadGeneration = loadGeneration,
+            engineInstanceGeneration = engineInstanceGeneration,
+            voFallback = voFallback,
+        )
+        if (signature == lastAppliedPictureSignature) return
         // 4K 自动不加载滤镜（2026-12-13 用户要求）：自动路径下 CAS/去色带/
         // S 形也不挂，不再只旁路超分。手动路径不走这里，用户当下选择优先；
         // 存盘设置与面板显示均不改写，换台后重新判定。
@@ -1083,23 +1440,32 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         // 2026-12-12：锐度改用 CAS 着色器，替代内置 unsharp（vf 不再挂锐化）。
         // 链顺序：超分（Anime4K 或 RAVU Lite + KrigBilateral）→ 锐化 CAS。
         // CAS 强度：vo=gpu-next 时用 CAS.glsl + glsl-shader-opts 调 Sharpness
-        //（CAS 参数上限 1.0，面板最高就是 1.0）；vo=gpu 兜底时
-        // glsl-shader-opts 不认，改用预烘焙文件（强度写死在文件里，取最近一档）。
-        // 超分关且锐度关：glsl-shaders 清空。按住对比（原片）时都不挂。
+        //（CAS 参数上限 1.0，面板最高就是 1.0），锐度 "0" 不挂 CAS、opts 清空；
+        // vo=gpu 兜底时 opts 不认，改用预烘焙文件。超分关且锐度关：
+        // glsl-shaders 清空。按住对比（原片）时都不挂。
         val anime4kOn = s.anime4k != "OFF" && !is4K && !compareOriginal
         val upscaleOn = s.aiUpscale && !is4K && !compareOriginal
-        val sharpAmount = if (compareOriginal || skipAllFiltersFor4k) null
-            else s.sharpness.toFloatOrNull()?.takeIf { it > 0f }
+        // 锐度 "0"=CAS 关：不挂任何 CAS 着色器（vo=gpu 兜底也绝不许
+        // 把 0 就近选成 CAS_0.3 这类预烘焙文件，旧陷阱已堵死）。
+        val sharpAmount = if (compareOriginal || skipAllFiltersFor4k ||
+            s.sharpness.trim() == "0"
+        ) null else s.sharpness.toFloatOrNull()?.takeIf { it > 0f }
         val casStrength = sharpAmount?.coerceIn(0f, 1f)
-        // CAS 着色器文件：gpu-next 用可调的 CAS.glsl，vo=gpu 兜底用预烘焙文件。
+        // CAS 着色器文件：gpu-next 用可调的 CAS.glsl + opts；vo=gpu 兜底
+        // opts 不认，按档位选预烘焙文件（"0.5"/"0.8"/"1.0" 精确对应，
+        // 旧存量中间值就近取这三档，永不选 0.3）。
         val casShader: String? = when {
             sharpAmount == null -> null
-            voFallback -> listOf(
-                "CAS_0.3.glsl" to 0.3f,
-                "CAS_0.5.glsl" to 0.5f,
-                "CAS_0.8.glsl" to 0.8f,
-                "CAS_1.0.glsl" to 1.0f,
-            ).minByOrNull { kotlin.math.abs(it.second - sharpAmount) }!!.first
+            voFallback -> when (s.sharpness.trim()) {
+                "0.5" -> "CAS_0.5.glsl"
+                "0.8" -> "CAS_0.8.glsl"
+                "1.0" -> "CAS_1.0.glsl"
+                else -> listOf(
+                    "CAS_0.5.glsl" to 0.5f,
+                    "CAS_0.8.glsl" to 0.8f,
+                    "CAS_1.0.glsl" to 1.0f,
+                ).minByOrNull { kotlin.math.abs(it.second - sharpAmount) }!!.first
+            }
             else -> "CAS.glsl"
         }
         val casDesc = when {
@@ -1126,14 +1492,10 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
                 mpv.setPropertyString("glsl-shader-opts", "")
             }
             mpv.setPropertyString("vf", "")
-            if (shaderList.isEmpty()) {
-                mpv.setPropertyString("glsl-shaders", "")
-            } else {
-                mpv.setPropertyString("glsl-shaders", shaderList[0])
-                for (extra in shaderList.drop(1)) {
-                    mpv.command("change-list", "glsl-shaders", "append", extra)
-                }
-            }
+            // 整条链冒号拼接、单次写入 glsl-shaders（不再 set + change-list
+            // 逐个 append，免得 mpv 对中间状态反复重编译）；空链写空串清空。
+            // opts 已在上面先写，首编译就用对 CAS 参数。
+            mpv.setPropertyString("glsl-shaders", shaderList.joinToString(":"))
             mpv.setPropertyString("scale", "spline36")
         }
         lastCasFile = buildList {
@@ -1204,6 +1566,9 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
                 )
             }
         }
+        // 完整链已挂：记签名供同值短路，手动意图已被本次应用消费。
+        lastAppliedPictureSignature = signature
+        pendingGateManualOverride = false
     }
 
     /** 条件配置：隔行自动去隔行，HDR 自动转 SDR；切回 SDR 时把参数复位。 */
@@ -1242,26 +1607,54 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     }
 
     override fun streamInfo(): StreamInfo? {
+        // 主线程只读快照（代次不符=旧台信息，直接当无信息），
+        // 采样投递 mpv-io single-flight；采样里的 4K 跨槛重应用
+        // 也在 mpv-io 上做，轮询永不堵主线程。
+        val generation = loadGeneration
+        if (samplingInFlight.compareAndSet(false, true)) {
+            postIo(IoPriority.SAMPLE) {
+                try {
+                    if (generation == loadGeneration) {
+                        streamInfoSnapshot.set(
+                            StreamInfoSnapshot(
+                                generation = generation,
+                                sampledAtMs = System.currentTimeMillis(),
+                                info = sampleStreamInfoOnIo(),
+                            )
+                        )
+                    }
+                } finally {
+                    samplingInFlight.set(false)
+                }
+            }
+            if (released) samplingInFlight.set(false)
+        }
+        val snap = streamInfoSnapshot.get() ?: return null
+        return if (snap.generation == generation) snap.info else null
+    }
+
+    private fun sampleStreamInfoOnIo(): StreamInfo? {
         val mpv = view?.mpv ?: return null
         // 读属性失败（mpv 刚销毁等）就当没信息，别崩。
         val w = runCatching { mpv.getPropertyString("video-params/w")?.toIntOrNull() }.getOrNull() ?: 0
         val h = runCatching { mpv.getPropertyString("video-params/h")?.toIntOrNull() }.getOrNull() ?: 0
-        // 流中途分辨率跨过 4K 门槛（ABR 切档等）：借现有信息轮询的分辨率
-        // 读数纠正，不新增定时器。只在自动链已应用、且用户本条流没手动
-        // 覆盖时处理：升到 4K 立即清滤镜；降回非 4K 不立刻挂重链，重置
-        // 稳定看门狗，仍等播放稳定 5 秒后按原后置流程恢复。
-        val is4KNow = w >= 3840 || h >= 2160
-        val lastAuto4k = lastAutoPicture4k
-        if ((w > 0 || h > 0) && lastAuto4k != null && is4KNow != lastAuto4k &&
-            filtersAppliedForUrl != null && filtersAppliedForUrl == currentUrl &&
-            manualPictureOverrideUrl != currentUrl && !compareOriginal
-        ) {
-            if (is4KNow) {
-                runCatching { applyPictureSettingsNow(manualOverride = false) }
-            } else {
-                lastAutoPicture4k = false
-                filtersAppliedForUrl = null
-                currentUrl?.let { startStabilityWatch(it) }
+        // 借现有信息轮询做两件事，不新增定时器：
+        // 1) 首帧门控补挂：分辨率已知的但本代加载还没挂过完整链（门控
+        //    8 秒内没等到首帧、首帧更晚才出），立刻按门控语义补挂；
+        // 2) 流中途分辨率跨过 4K 门槛（ABR 切档等）：签名里的 is4K 与
+        //    当前不符就重应用——自动路径升 4K 清链、降回非 4K 经门控
+        //    语义立刻恢复手动链；手动覆盖时按手动链重应用（4K 仍旁路
+        //    超分/Anime4K，CAS/去色带/S 形保持手动选择）。
+        // 签名相同则什么都不做，轮询再频繁也不重挂链。
+        if (w > 0 && h > 0) {
+            val is4KNow = w >= 3840 || h >= 2160
+            val applied = lastAppliedPictureSignature
+            if (applied == null || applied.loadGeneration != loadGeneration ||
+                applied.is4K != is4KNow
+            ) {
+                val manual = pendingGateManualOverride ||
+                    manualPictureOverrideGeneration == loadGeneration
+                runCatching { applyPictureSettingsNow(manualOverride = manual) }
             }
         }
         // 帧率：video-params/fps 读不到就换 container-fps / estimated-vf-fps 再试，
@@ -1291,23 +1684,53 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
      * mpv 只在异常/eof 时报错，连上但一直不给画面的死台不会触发任何错误，App 会
      * 一直停在加载中、换台也没反应——靠这个看门狗把“死等”变成“报错+自动换线”。
      * 手动换台会取消旧的看门狗（load() 里 cancel + 按 currentUrl 比对），用户操作优先。 */
-    private fun startStallWatch(url: String) {
+    private fun startStallWatch(url: String, generation: Long) {
         stallJob?.cancel()
+        val checkInFlight = AtomicBoolean(false)
+        val pictureSeen = AtomicBoolean(false)
         stallJob = scope.launch {
             repeat(10) {
                 delay(1_000)
-                if (currentUrl != url) return@launch
-                val mpv = view?.mpv ?: return@launch
-                // 用户暂停了就不算卡（time-pos 不走是正常的）。
-                val paused = runCatching { mpv.getPropertyString("pause") }.getOrNull()
-                if (paused != "no") return@launch
-                val pos = runCatching { mpv.getPropertyString("time-pos")?.toDoubleOrNull() }.getOrNull()
-                if (pos != null) return@launch
-                val eof = runCatching { mpv.getPropertyString("eof-reached") }.getOrNull()
-                if (eof == "yes") return@launch
+                if (currentUrl != url || loadGeneration != generation) return@launch
+                if (pictureSeen.get()) return@launch
+                if (checkInFlight.compareAndSet(false, true)) {
+                    postIo(IoPriority.NORMAL) {
+                        try {
+                            if (currentUrl != url || loadGeneration != generation) {
+                                return@postIo
+                            }
+                            val mpv = view?.mpv ?: return@postIo
+                            val paused = runCatching {
+                                mpv.getPropertyString("pause")
+                            }.getOrNull()
+                            if (paused != "no") {
+                                pictureSeen.set(true)
+                                return@postIo
+                            }
+                            val pos = runCatching {
+                                mpv.getPropertyString("time-pos")?.toDoubleOrNull()
+                            }.getOrNull()
+                            if (pos != null) {
+                                pictureSeen.set(true)
+                                return@postIo
+                            }
+                            val eof = runCatching {
+                                mpv.getPropertyString("eof-reached")
+                            }.getOrNull()
+                            if (eof == "yes") pictureSeen.set(true)
+                        } finally {
+                            checkInFlight.set(false)
+                        }
+                    }
+                    if (released) checkInFlight.set(false)
+                }
             }
-            if (currentUrl == url) {
-                onError?.invoke("mpv 换台超时：10 秒不出画面")
+            // 给最后一次检查留一轮回读时间再下结论。
+            delay(1_000)
+            if (currentUrl == url && loadGeneration == generation &&
+                !pictureSeen.get()
+            ) {
+                postErrorToMain(generation, "mpv 换台超时：10 秒不出画面")
             }
         }
     }
@@ -1315,68 +1738,115 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     /** 播完/断流时 mpv 置 eof-reached=yes；每秒看一次，报给 Controller 做自动重连。 */
     private fun startEofWatch() {
         eofJob?.cancel()
+        val checkInFlight = AtomicBoolean(false)
         eofJob = scope.launch {
             while (true) {
                 delay(1_000)
                 val url = currentUrl ?: break
+                val generation = loadGeneration
                 if (eofReportedFor == url) continue
-                // 读属性失败（mpv 已销毁等）就跳过这轮，不让协程崩掉。
-                val eof = runCatching { view?.mpv?.getPropertyString("eof-reached") }.getOrNull()
-                if (eof == "yes") {
-                    eofReportedFor = url
-                    onError?.invoke("mpv 播完了或断流了")
+                if (checkInFlight.compareAndSet(false, true)) {
+                    postIo(IoPriority.NORMAL) {
+                        try {
+                            if (currentUrl != url || loadGeneration != generation) {
+                                return@postIo
+                            }
+                            val eof = runCatching {
+                                view?.mpv?.getPropertyString("eof-reached")
+                            }.getOrNull()
+                            if (eof == "yes" && eofReportedFor != url) {
+                                eofReportedFor = url
+                                postErrorToMain(generation, "mpv 播完了或断流了")
+                            }
+                        } finally {
+                            checkInFlight.set(false)
+                        }
+                    }
+                    if (released) checkInFlight.set(false)
                 }
             }
         }
     }
 
     /**
-     * 缓冲不够时 0.92 倍速边播边攒（声音变速不变调），攒够了回到正常速度。
-     * 决策走 BufferSpeedWatchdog（2026-12-13 加固）：8 秒启动宽限、恢复线
-     * >3 秒、0.92 最长 12/20 秒、恢复后 8 秒冷却——直播缓冲悬在 2–5 秒
-     * 也不会整场慢动作。每次 load/flush 后重起看门狗并重置宽限期。
-     * 只在真正变速时打一条日志（引擎/缓冲/新速度），最小变速间隔限流。
+     * 释放引擎。native 销毁顺序（防切引擎/重置时 native 崩溃）：
+     * 绝不在 View 还挂在窗口上时销毁 mpv native——旧 View 还贴着窗口时
+     * 先 destroy，之后 surfaceDestroyed 再回调 detachSurface 就会对着
+     * 已销毁句柄操作（native 层，Kotlin 抓不住）。
+     * 顺序：先停全部看门狗/门控/探测并摘掉本引擎的 attach 监听；
+     * View 已 detach 的立刻销毁；还 attached 的把销毁推迟到
+     * onDetachedFromWindow（控制器先 bump viewEpoch 让 Compose 移除
+     * AndroidView、再调 release，detach 随即发生），detach 后先摘
+     * surface 回调再 stop + view.destroy()。重复 release 直接返回。
+     * 注意：BaseMPVView 0.1.12 的 destroy() 内部是否先摘 SurfaceHolder
+     * 回调，本机无 AAR 可核（沿用旧注释的说法）；这里能保证的是
+     * 「attached 时不销毁、detach 后才销毁」这一层顺序。
      */
-    private fun startSpeedWatch() {
-        speedJob?.cancel()
-        speedWatchdog.reset(android.os.SystemClock.elapsedRealtime())
-        speedJob = scope.launch {
-            while (true) {
-                delay(500)
-                // 读属性失败就跳过这轮，不让协程崩掉。
-                val mpv = view?.mpv ?: continue
-                val paused = runCatching { mpv.getPropertyString("pause") }.getOrNull()
-                if (paused != "no") continue
-                val cached = runCatching { mpv.getPropertyString("demuxer-cache-duration") }
-                    .getOrNull()?.toDoubleOrNull() ?: continue
-                val newSpeed = speedWatchdog.onSample(
-                    android.os.SystemClock.elapsedRealtime(), cached
-                )
-                if (newSpeed != null) {
-                    currentSpeed = newSpeed
-                    Log.d("SpeedWatchdog", "mpv buffer=${cached}s speed->$newSpeed")
-                    runCatching {
-                        mpv.setPropertyString("speed", if (newSpeed == 0.92) "0.92" else "1")
-                    }
-                }
+    override fun release() {
+        if (released) return
+        released = true
+        eofJob?.cancel()
+        stallJob?.cancel()
+        waiterJob?.cancel()
+        firstFrameGateJob?.cancel()
+        tier2ProbeJob?.cancel()
+        tier1ParallelProbeJob?.cancel()
+        surroundProbeJob?.cancel()
+        audioUnmuteJob?.cancel()
+        val v = view
+        view = null
+        pendingUrl = null
+        surfaceReady = false
+        if (v == null) {
+            ioExecutor.shutdown()
+            scope.cancel()
+            return
+        }
+        // 先摘本引擎的 attach 监听，销毁排队期间不再 flushPending。
+        attachListener?.let { v.removeOnAttachStateChangeListener(it) }
+        attachListener = null
+        if (!v.isAttachedToWindow) {
+            destroyMpvView(v)
+            scope.cancel()
+            return
+        }
+        // 还挂在窗口上：等 detach 后再销毁 native，绝不抢先。
+        v.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(view: View) {}
+            override fun onViewDetachedFromWindow(view: View) {
+                view.removeOnAttachStateChangeListener(this)
+                destroyMpvView(v)
+                scope.cancel()
+            }
+        })
+        // 兜底：若 detach 回调已错过（调用 release 时正 detach 中），
+        // post 到下一帧复查，未 attached 就直接销毁，不让 native 泄漏。
+        v.post {
+            if (!v.isAttachedToWindow) {
+                destroyMpvView(v)
+                scope.cancel()
             }
         }
     }
 
-    override fun release() {
-        eofJob?.cancel()
-        speedJob?.cancel()
-        stallJob?.cancel()
-        waiterJob?.cancel()
-        stabilityJob?.cancel()
-        // 必须用 view 自带的 destroy()：它先把 SurfaceHolder 回调摘掉、再销毁 mpv 实例。
-        // 直接调 view.mpv.destroy() 会闪退：view 还贴在窗口上，之后 surfaceDestroyed
-        // 会再调一次 detachSurface，native 层对着已销毁的句柄操作就崩了。
-        runCatching { view?.mpv?.command("stop") }
-        runCatching { view?.destroy() }
-        view = null
-        // 引擎丢弃后协程也一并取消，不留后台任务（连换 90 次也不涨）。
-        scope.cancel()
+    /** 真正销毁 mpv View（只在已 detach 时调用）：destroy 作为最后
+     *  一条 native 任务投递 mpv-io（URGENT 插队到排队的画质应用
+     *  之前，排队普通任务见 released 自行跳过），release 不等待——
+     *  画质应用卡住时 destroy 排在其后，按键/退出不受影响。
+     *  先摘 surface 回调，再 stop 拉流、view.destroy() 销毁 native，
+     *  最后关 executor（本实例线程不泄漏）。防重复销毁。 */
+    private var mpvViewDestroyed: Boolean = false
+    private fun destroyMpvView(v: MpvView) {
+        if (mpvViewDestroyed) return
+        mpvViewDestroyed = true
+        postIo(IoPriority.URGENT, isDestroy = true) {
+            runCatching {
+                (v as? SurfaceHolder.Callback)?.let { v.holder.removeCallback(it) }
+            }
+            runCatching { v.mpv.command("stop") }
+            runCatching { v.destroy() }
+            ioExecutor.shutdown()
+        }
     }
 
     override fun setOnError(onError: (String) -> Unit) {
@@ -1391,12 +1861,13 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         private const val SHADER_VERSION = "8"
         /** 旧版运行时合成 IR 的标记文件（仅供 cleanupLegacySyntheticIr 清理残留）。 */
         private const val IR_SYNTHETIC_MARKER = ".synthetic-ir"
-        /** 稳定看门狗：等首帧最长 8 秒（和控制器首帧看门狗同步）。 */
+        /** 首帧门控：等首帧+分辨率最长 8 秒（和控制器首帧看门狗同步）。 */
         private const val FIRST_FRAME_WAIT_MS = 8_000L
-        /** 稳定看门狗：首帧后连续出帧的稳定窗口，5 秒。 */
-        private const val STABILITY_WINDOW_MS = 5_000L
-        /** 稳定看门狗：稳定窗口内允许的丢帧数上限（vo-drop-frame-count 增长）。 */
-        private const val MAX_DROPS_IN_WINDOW = 10L
+        /** 首帧门控轮询间隔：首帧一出就挂链，不等稳定窗口。 */
+        private const val FIRST_FRAME_POLL_MS = 150L
+        /** 引擎实例代次计数（主线程创建实例，普通自增即可）。 */
+        private var engineInstanceCounter: Long = 0L
+        private fun nextEngineInstanceGeneration(): Long = ++engineInstanceCounter
         private val KNOWN_SUFFIXES = listOf(
             ".m3u8", ".mp4", ".mpd", ".ts", ".flv", ".mkv",
             ".webm", ".mov", ".m4v", ".avi", ".mp3", ".aac",

@@ -95,11 +95,21 @@ fun PicturePanel(
         } else stdLabel
         key to display
     }
-    val closest = PictureSettings.closestSharpnessOption(settings.sharpness)
+    // 锐度选项含 "0"（关）：存量是 0 就勾「关」那片（"0"/"0.0" 都算关，
+    // 不靠 closest 的就近匹配，避免 0 被就近勾到 0.5 上）；其余值照旧勾最接近的。
+    val closest = if (settings.sharpness.toFloatOrNull() == 0f && "0" in PictureSettings.SHARPNESS_OPTIONS) {
+        "0"
+    } else {
+        PictureSettings.closestSharpnessOption(settings.sharpness)
+    }
     val sharpOptions = PictureSettings.SHARPNESS_OPTIONS.map { opt ->
-        // 2026-12-12：锐度 "0"（关）选项已去掉；AppStore 读时就把老存档 "0" 映射成 "0.5"，
-        // 这里不会再出现 "0"，不再显示"关"。
-        val display = if (opt == closest && settings.sharpness != opt) settings.sharpness else opt
+        // "0" 显示「关」，其余显示数值本身；分组值（0.85 等）勾最接近的选项、
+        // 显示真实数，和以前一样。存量恰为 0 时「关」片就显示「关」，不显示 "0"。
+        val display = when {
+            opt == "0" && !(opt == closest && (settings.sharpness.toFloatOrNull() ?: 0f) > 0f) -> "关"
+            opt == closest && settings.sharpness != opt -> settings.sharpness
+            else -> opt
+        }
         opt to display
     }
     fun cycleOption(options: List<Pair<String, String>>, current: String, delta: Int, onSelect: (String) -> Unit) {
@@ -298,7 +308,7 @@ fun PicturePanel(
                         )
                     }
                     item {
-                        // 锐度：面板显示的就是 CAS Sharpness 数值（0.5/0.8/1.0），不再暗地换算；
+                        // 锐度：关/0.5/0.8/1.0，数值就是 CAS Sharpness，不再暗地换算；
                         // 分组值勾最接近的选项、显示真实数（0.85 勾 0.8、显示 0.85）。
                         OptionRow(
                             label = "锐度",

@@ -31,6 +31,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import androidx.compose.ui.platform.LocalContext
 import com.iptv.tv.data.AspectMode
 import com.iptv.tv.data.Channel
 import com.iptv.tv.data.Programme
@@ -72,7 +74,10 @@ fun ChannelLogo(logo: String?, name: String) {
         // 统一尺寸：不管原图多大，都按 300×180（5:3）的比例显示在 110×66dp 的框里，
         // ContentScale.Fit 保证不变形；原图太大/太小都不会再忽大忽小。
         AsyncImage(
-            model = logo,
+            // 解码尺寸锁 300x180（与显示框一致）：内置台标本就是 300x180
+            // 原图、风险低；网络台标原图再大也只解小图，2GB 电视防 OOM。
+            model = ImageRequest.Builder(LocalContext.current)
+                .data(logo).size(300, 180).build(),
             contentDescription = name,
             contentScale = ContentScale.Fit,
             modifier = Modifier.size(110.dp, 66.dp),

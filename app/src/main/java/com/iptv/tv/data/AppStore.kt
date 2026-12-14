@@ -1,7 +1,10 @@
 package com.iptv.tv.data
 
 import android.content.Context
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
@@ -14,7 +17,11 @@ import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
 
-private val Context.dataStore by preferencesDataStore(name = "iptv_settings")
+// corruptionHandler：设置文件损坏时自愈为空设置（走各读时兜底），不再每次启动都崩、陷入崩溃循环。
+private val Context.dataStore by preferencesDataStore(
+    name = "iptv_settings",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+)
 
 /**
  * 持久化：上次频道、收藏、源列表、EPG 设置、播放设置、预约。
@@ -60,18 +67,10 @@ class AppStore(private val context: Context) {
         private val PIC_SHARPNESS = stringPreferencesKey("pic_sharpness")
         private val PIC_SHARPNESS_MIGRATED = booleanPreferencesKey("pic_sharpness_migrated")
         private val PIC_AI_DEFAULT_MIGRATED = booleanPreferencesKey("pic_ai_default_migrated")
-        // #292 默认值一次性迁移标记（2026-12-12）：旧两个迁移标记已不再使用，留着只为备份兼容。
-        private val PIC_DEFAULTS_V292_MIGRATED = booleanPreferencesKey("pic_defaults_v292_migrated")
-        // 低配流畅优先一次性迁移标记（2026-12-13）：跑过就永不再改画质，
-        // 之后手动改动永远优先。备份导出会带上它但导入不认（和 v292 标记同待遇），
-        // 换设备导入后按新设备重新判定一次，不把别的设备的结论带过来。
-        private val PIC_LOWEND_SMOOTH_MIGRATED = booleanPreferencesKey("pic_lowend_smooth_migrated")
-        // 低配流畅优先迁移 v2 标记（2026-12-13 判定修正）：#298 用总内存
-        // <2GB 判定低配，2GB 档电视（如 MiTV3S）totalMem 上报 ≥2.0GiB
-        // 被误判高配，旧标记已置位但轻量值没写。v2 配合放宽到 <3GB 的
-        // 画质判定换新标记重跑一次；旧标记保留只为备份兼容（同 v292
-        // 待遇：导出带上、导入不认，换设备按新设备重新判定）。
-        private val PIC_LOWEND_SMOOTH_V2_MIGRATED = booleanPreferencesKey("pic_lowend_smooth_v2_migrated")
+        // 画质纯手动一次性重置标记：跑过就永不再自动改画质，之后手动改动永远优先。
+        // 不进备份导出、导入也不认（见 exportBackup/importBackup）：换设备/导入旧备份
+        // 不能跳过或重触发重置，导入的画质值按手动选择直接生效。
+        private val PIC_MANUAL_RESET_V1 = booleanPreferencesKey("pic_manual_reset_v1")
         private val PIC_DENOISE = stringPreferencesKey("pic_denoise")
         private val PIC_SIGMOID = booleanPreferencesKey("pic_sigmoid")
         private val PIC_ANIME4K = stringPreferencesKey("pic_anime4k")
@@ -99,11 +98,11 @@ class AppStore(private val context: Context) {
         private val AUDIO_VOLUME_GAIN_DB = intPreferencesKey("audio_volume_gain_db")
         // Tier2 可用性探测缓存（规格 §二）：结果 + 版本指纹（设备型号/播放器版本/
         // FFmpeg 版本拼成的字符串，由 Phase 2 定义格式）；版本对不上就重测，
-        // 避免每次启动重复跑非静音实机测试。探测缓存不进备份导入（换设备必须重测）。
+        // 避免每次启动重复跑非静音实机测试。探测缓存不进备份导出/导入（换设备必须重测）。
         private val AUDIO_TIER2_PROBE_RESULT = stringPreferencesKey("audio_tier2_probe_result")
         private val AUDIO_TIER2_PROBE_VERSION = stringPreferencesKey("audio_tier2_probe_version")
         // Tier1 并联图（asplit/amix）探测缓存（殿堂级 Phase 2）：与 Tier2 同模式，
-        // 结果 + 版本指纹（App versionName）；版本对不上就重测。同样不进备份导入。
+        // 结果 + 版本指纹（App versionName）；版本对不上就重测。同样不进备份导出/导入。
         private val AUDIO_TIER1_PARALLEL_PROBE_RESULT = stringPreferencesKey("audio_tier1_parallel_probe_result")
         private val AUDIO_TIER1_PARALLEL_PROBE_VERSION = stringPreferencesKey("audio_tier1_parallel_probe_version")
     }
@@ -162,20 +161,17 @@ class AppStore(private val context: Context) {
     // 台标来源：folder = APK 里 assets/logos 文件夹（默认），source = 直播源自带 tvg-logo。
     val logoSource: Flow<String> = context.dataStore.data.map { it[LOGO_SOURCE] ?: "folder" }
 
-    // 画质增强设置（mpv 专属）。2026-12-12：兜底默认值与 Models.kt 代码默认值同步，
-    // 新装机与“恢复默认”一致：AI 超分开、S 形放大开、去色带中（真人参数 4/52/16/14）、锐度 1.0。
-    val picAiUpscale: Flow<Boolean> = context.dataStore.data.map { it[PIC_AI_UPSCALE] ?: true }
+    // 画质增强设置（mpv 专属，纯手动）：兜底与 Models.kt 初始值同步，全部关——
+    // AI 超分关、去色带关（参数留真人那套 4/52/16/14）、锐度 "0"、降噪关、S 形关。
+    val picAiUpscale: Flow<Boolean> = context.dataStore.data.map { it[PIC_AI_UPSCALE] ?: false }
     val picUpscaleLevel: Flow<String> = context.dataStore.data.map { it[PIC_UPSCALE_LEVEL] ?: "LIGHT" }
-    val picDeband: Flow<String> = context.dataStore.data.map { it[PIC_DEBAND] ?: "MEDIUM" }
+    val picDeband: Flow<String> = context.dataStore.data.map { it[PIC_DEBAND] ?: "OFF" }
     val picDebandParams: Flow<String> = context.dataStore.data.map { it[PIC_DEBAND_PARAMS] ?: "4/52/16/14" }
-    // 锐度默认 1.0（2026-12-12：去掉 "0" 关选项；真人组默认值 0.85，取最近的可选项 0.8）；老存档里的 "0" 读出来也按 1.0，
-    // 读时迁移，不用等一次性迁移标记（那次迁移早跑完了，改它没用）。
-    val picSharpness: Flow<String> = context.dataStore.data.map {
-        val v = it[PIC_SHARPNESS]
-        if (v == null || v == "0") "1.0" else v
-    }
-    val picDenoise: Flow<String> = context.dataStore.data.map { it[PIC_DENOISE] ?: "MEDIUM" }
-    val picSigmoid: Flow<Boolean> = context.dataStore.data.map { it[PIC_SIGMOID] ?: true }
+    // 锐度存什么读什么，没存过按 "0"（CAS 关）；旧的 "0"→"1.0" 读时迁移已删，
+    // "0" 现在就是关，不再被改写成开启。
+    val picSharpness: Flow<String> = context.dataStore.data.map { it[PIC_SHARPNESS] ?: "0" }
+    val picDenoise: Flow<String> = context.dataStore.data.map { it[PIC_DENOISE] ?: "OFF" }
+    val picSigmoid: Flow<Boolean> = context.dataStore.data.map { it[PIC_SIGMOID] ?: false }
     val picAnime4k: Flow<String> = context.dataStore.data.map { it[PIC_ANIME4K] ?: "OFF" }
     val picColorPreset: Flow<String> = context.dataStore.data.map { it[PIC_COLOR_PRESET] ?: "ORIGINAL" }
     val picMemc: Flow<Boolean> = context.dataStore.data.map { it[PIC_MEMC] ?: false }
@@ -222,26 +218,38 @@ class AppStore(private val context: Context) {
 
     suspend fun epgApiSources(): List<EpgApiSource> {
         val json = context.dataStore.data.first()[EPG_API_SOURCES] ?: return defaultEpgApis()
-        val arr = JSONArray(json)
-        return List(arr.length()) { i ->
-            val o = arr.getJSONObject(i)
-            EpgApiSource(o.getString("id"), o.getString("name"), o.getString("url"))
-        }
+        // 存坏了就回默认（空），单条坏了只丢那条，不抛异常拖垮启动。
+        return runCatching {
+            val arr = JSONArray(json)
+            List(arr.length()) { i -> arr.optJSONObject(i) }.mapNotNull { o ->
+                o?.let { EpgApiSource(it.optString("id"), it.optString("name"), it.optString("url")) }
+            }
+        }.getOrElse { defaultEpgApis() }
     }
 
     suspend fun epgIdMap(): Map<String, String> {
         val json = context.dataStore.data.first()[EPG_ID_MAP] ?: return mapOf("湖南卫视" to "39")
-        val o = JSONObject(json)
-        return o.keys().asSequence().associateWith { o.getString(it) }
+        // 存坏了就回默认映射，不抛异常。
+        return runCatching {
+            val o = JSONObject(json)
+            o.keys().asSequence().associateWith { o.optString(it) }
+        }.getOrElse { mapOf("湖南卫视" to "39") }
     }
 
     suspend fun reservations(): List<Reservation> {
         val json = context.dataStore.data.first()[RESERVATIONS] ?: return emptyList()
-        val arr = JSONArray(json)
-        return List(arr.length()) { i ->
-            val o = arr.getJSONObject(i)
-            Reservation(o.getString("channelId"), o.getString("channelName"), o.getString("title"), o.getLong("start"))
-        }
+        // 存坏了就回空，单条坏了只丢那条，不抛异常拖垮启动。
+        return runCatching {
+            val arr = JSONArray(json)
+            List(arr.length()) { i -> arr.optJSONObject(i) }.mapNotNull { o ->
+                o?.let {
+                    Reservation(
+                        it.optString("channelId"), it.optString("channelName"),
+                        it.optString("title"), it.optLong("start"),
+                    )
+                }
+            }
+        }.getOrElse { emptyList() }
     }
 
     suspend fun setLastChannel(id: String) = context.dataStore.edit { it[LAST_CHANNEL] = id }
@@ -270,8 +278,6 @@ class AppStore(private val context: Context) {
     val picSharpnessMigrated: Flow<Boolean> = context.dataStore.data.map { it[PIC_SHARPNESS_MIGRATED] ?: false }
     suspend fun setPicAiDefaultMigrated() = context.dataStore.edit { it[PIC_AI_DEFAULT_MIGRATED] = true }
     val picAiDefaultMigrated: Flow<Boolean> = context.dataStore.data.map { it[PIC_AI_DEFAULT_MIGRATED] ?: false }
-    suspend fun setPicDefaultsV292Migrated() = context.dataStore.edit { it[PIC_DEFAULTS_V292_MIGRATED] = true }
-    val picDefaultsV292Migrated: Flow<Boolean> = context.dataStore.data.map { it[PIC_DEFAULTS_V292_MIGRATED] ?: false }
     suspend fun setPicSharpness(v: String) = context.dataStore.edit { it[PIC_SHARPNESS] = v }
     suspend fun setPicDenoise(v: String) = context.dataStore.edit { it[PIC_DENOISE] = v }
     suspend fun setPicSigmoid(v: Boolean) = context.dataStore.edit { it[PIC_SIGMOID] = v }
@@ -279,46 +285,46 @@ class AppStore(private val context: Context) {
     suspend fun setPicColorPreset(v: String) = context.dataStore.edit { it[PIC_COLOR_PRESET] = v }
     suspend fun setPicMemc(v: Boolean) = context.dataStore.edit { it[PIC_MEMC] = v }
 
+    /** 把全部画质 key 写成纯手动初始值（全关）。调用方必须在一次 edit 里调，
+     *  保证整组值原子落盘，不会出现写一半的状态。 */
+    private fun MutablePreferences.writePictureInitial() {
+        this[PIC_AI_UPSCALE] = false
+        this[PIC_UPSCALE_LEVEL] = "LIGHT"
+        this[PIC_DEBAND] = "OFF"
+        this[PIC_DEBAND_PARAMS] = "4/52/16/14"
+        this[PIC_SHARPNESS] = "0"
+        this[PIC_DENOISE] = "OFF"
+        this[PIC_SIGMOID] = false
+        this[PIC_ANIME4K] = "OFF"
+        this[PIC_COLOR_PRESET] = "ORIGINAL"
+        this[PIC_MEMC] = false
+    }
+
     /**
-     * 画质默认一次性迁移（2026-12-13，低配流畅优先；v2 判定修正）：
-     * 设备是否画质低配由 ViewModel 判定后传入（总内存 <3GB，与音效
-     * AUTO 的 <2GB 判定故意解耦，见 IptvViewModel.isPictureLowEndDevice），
-     * 本类不读 ActivityManager。全部判断+写入在一次 edit 里原子完成，
-     * 和 #292 迁移合并成一条路，迁移之间不会打架：
-     * - v2 已跑过（pic_lowend_smooth_v2_migrated=true）：什么都不写，
-     *   手动改动永远优先。注意门控只看 v2 标记：#298 误判高配时置的
-     *   旧标记 pic_lowend_smooth_migrated 不再挡路，修正后的迁移能在
-     *   那些设备上真正跑一次。
-     * - 低配（新装或老装都一样）：写流畅优先值——超分关/去色带关/S 形关/
-     *   Anime4K 关/锐度 1.0；色彩/运动补偿/超分类别/去色带参数/降噪保留原值
-     *   （没存过就走读时兜底）。同时把 v292 与旧低配标记置 true，#292 的
-     *   重默认永不再把低配设备写回去（新装低配也不会先重后轻）。
-     * - 高配且 v292 没跑过（新装或 #292 之前的老装）：照旧写 #292 重默认，
-     *   行为和原来一字不差。
-     * - 高配且 v292 已跑过：画质一个字不写，只补标记。
+     * 画质纯手动一次性重置：标记没置过才在同一次 edit 里把全部画质写回
+     * 初始全关并置标记（原子完成，中途崩了下次启动会重跑），返回是否真重置了；
+     * 标记已置过什么都不写、返回 false，之后手动改动永远优先。
      */
-    suspend fun migratePictureDefaultsForDevice(lowEndDevice: Boolean) {
+    suspend fun resetPictureToInitialOnce(): Boolean {
+        var didReset = false
         context.dataStore.edit { prefs ->
-            if (prefs[PIC_LOWEND_SMOOTH_V2_MIGRATED] == true) return@edit
-            if (lowEndDevice) {
-                prefs[PIC_AI_UPSCALE] = false
-                prefs[PIC_DEBAND] = "OFF"
-                prefs[PIC_SIGMOID] = false
-                prefs[PIC_ANIME4K] = "OFF"
-                prefs[PIC_SHARPNESS] = "1.0"
-            } else if (prefs[PIC_DEFAULTS_V292_MIGRATED] != true) {
-                prefs[PIC_AI_UPSCALE] = true
-                prefs[PIC_UPSCALE_LEVEL] = "LIGHT"
-                prefs[PIC_DEBAND] = "MEDIUM"
-                prefs[PIC_DEBAND_PARAMS] = "4/52/16/14"
-                prefs[PIC_SHARPNESS] = "1.0"
-                prefs[PIC_SIGMOID] = true
-            }
-            prefs[PIC_DEFAULTS_V292_MIGRATED] = true
-            prefs[PIC_LOWEND_SMOOTH_MIGRATED] = true
-            prefs[PIC_LOWEND_SMOOTH_V2_MIGRATED] = true
+            didReset = false
+            if (prefs[PIC_MANUAL_RESET_V1] == true) return@edit
+            prefs.writePictureInitial()
+            prefs[PIC_MANUAL_RESET_V1] = true
+            didReset = true
+        }
+        return didReset
+    }
+
+    /** 无条件重置画质为初始全关并置标记（崩溃重启路径用，不看标记）。 */
+    suspend fun resetPictureToInitial() {
+        context.dataStore.edit { prefs ->
+            prefs.writePictureInitial()
+            prefs[PIC_MANUAL_RESET_V1] = true
         }
     }
+
     suspend fun setAudioSurround(v: String) = context.dataStore.edit { it[AUDIO_SURROUND] = v }
     suspend fun setAudioConcertHall(v: String) = context.dataStore.edit { it[AUDIO_CONCERT_HALL_LEVEL] = v }
     /** 音乐厅布尔开关 → 档位一次性迁移：旧版 true 变成 "MEDIUM"（原来唯一的强度），
@@ -405,11 +411,22 @@ class AppStore(private val context: Context) {
         context.dataStore.edit { it[RESERVATIONS] = arr.toString() }
     }
 
-    /** 设置备份：导出全部设置为一个 JSON 文本；导入时按原样恢复。 */
+    /** 设置备份：导出全部设置为一个 JSON 文本；导入时按原样恢复。
+     *  不导出的：画质重置标记（换设备不能靠备份跳过重置）、音效探测缓存
+     *  （换设备必须重测）、已删除的旧画质迁移标记（存量文件里可能还留着，
+     *  不再往外传）。 */
     suspend fun exportBackup(): String {
         val prefs = context.dataStore.data.first()
+        val excluded = setOf(
+            PIC_MANUAL_RESET_V1.name,
+            AUDIO_TIER2_PROBE_RESULT.name, AUDIO_TIER2_PROBE_VERSION.name,
+            AUDIO_TIER1_PARALLEL_PROBE_RESULT.name, AUDIO_TIER1_PARALLEL_PROBE_VERSION.name,
+            "pic_defaults_v292_migrated", "pic_lowend_smooth_migrated",
+            "pic_lowend_smooth_v2_migrated",
+        )
         val o = JSONObject()
         prefs.asMap().forEach { (k, v) ->
+            if (k.name in excluded) return@forEach
             // 收藏是 Set<String>：写成真正的 JSON 数组，别用 toString() 的
             // "[id1, id2]" 形式，那个导入时解析不了。
             if (k.name == "favorites" && v is Set<*>) {
@@ -425,9 +442,20 @@ class AppStore(private val context: Context) {
 
     suspend fun importBackup(json: String) {
         val o = JSONObject(json)
+        // 先校验内部 JSON 字段的形状，校验不过直接抛、一个字都不写，
+        // 由调用方提示用户；不能写一半才发现备份是坏的。
+        validateBackupInternalJson(o)
         context.dataStore.edit { prefs ->
             o.keys().forEach { key ->
-                val v = o.getString(key)
+                // 不能用 o.getString(key)：favorites 导出的是 JSONArray，
+                // getString 对数组/对象直接抛 JSONException，自己的备份
+                // 导出来就导不回去（有收藏时必现）。统一转文本再分发。
+                val v = when (val raw = o.opt(key)) {
+                    is String -> raw
+                    is JSONArray, is JSONObject -> raw.toString()
+                    null, JSONObject.NULL -> return@forEach
+                    else -> raw.toString()
+                }
                 when (key) {
                     "last_channel_id" -> prefs[LAST_CHANNEL] = v
                     "engine" -> prefs[ENGINE] = v
@@ -461,10 +489,11 @@ class AppStore(private val context: Context) {
                     "active_epg_id" -> prefs[ACTIVE_EPG_ID] = v
                     "show_channel_numbers" -> prefs[SHOW_CHANNEL_NUMBERS] = v.toBoolean()
                     "show_logo" -> prefs[SHOW_LOGO] = v.toBoolean()
-                    "mask_strength" -> prefs[MASK_STRENGTH] = v.toIntOrNull() ?: 70
-                    "focus_highlight_alpha" -> prefs[FOCUS_HIGHLIGHT_ALPHA] = v.toIntOrNull() ?: 8
-                    "unfocused_highlight_scale" -> prefs[UNFOCUSED_HIGHLIGHT_SCALE] = v.toIntOrNull() ?: 10
-                    "ui_scale_percent" -> prefs[UI_SCALE_PERCENT] = v.toIntOrNull() ?: 75
+                    // 数值型导入一律 clamp 到各自滑杆范围，防手改备份写出越界值。
+                    "mask_strength" -> prefs[MASK_STRENGTH] = (v.toIntOrNull() ?: 70).coerceIn(0, 100)
+                    "focus_highlight_alpha" -> prefs[FOCUS_HIGHLIGHT_ALPHA] = (v.toIntOrNull() ?: 8).coerceIn(0, 30)
+                    "unfocused_highlight_scale" -> prefs[UNFOCUSED_HIGHLIGHT_SCALE] = (v.toIntOrNull() ?: 10).coerceIn(5, 30)
+                    "ui_scale_percent" -> prefs[UI_SCALE_PERCENT] = (v.toIntOrNull() ?: 75).coerceIn(50, 100)
                     "logo_source" -> prefs[LOGO_SOURCE] = v
                     "epg_last_update" -> prefs[EPG_LAST_UPDATE] = v.toLongOrNull() ?: 0L
                     "pic_deband_params" -> prefs[PIC_DEBAND_PARAMS] = v
@@ -472,9 +501,16 @@ class AppStore(private val context: Context) {
                     "pic_ai_default_migrated" -> prefs[PIC_AI_DEFAULT_MIGRATED] = v.toBoolean()
                     "audio_concert_hall_migrated" -> prefs[AUDIO_CONCERT_HALL_MIGRATED] = v.toBoolean()
                     "audio_vocal_migrated" -> prefs[AUDIO_VOCAL_MIGRATED] = v.toBoolean()
+                    // 画质重置标记与旧迁移标记导入一律不认：导入旧备份不能跳过
+                    // 或重触发一次性重置；下面导入的画质值按手动选择直接生效。
+                    "pic_manual_reset_v1",
+                    "pic_defaults_v292_migrated",
+                    "pic_lowend_smooth_migrated",
+                    "pic_lowend_smooth_v2_migrated" -> Unit
                     "pic_ai_upscale" -> prefs[PIC_AI_UPSCALE] = v.toBoolean()
                     "pic_upscale_level" -> prefs[PIC_UPSCALE_LEVEL] = v
                     "pic_deband" -> prefs[PIC_DEBAND] = v
+                    // "0" 就是 CAS 关，原样导入，不再改写成开启值。
                     "pic_sharpness" -> prefs[PIC_SHARPNESS] = v
                     "pic_denoise" -> prefs[PIC_DENOISE] = v
                     "pic_sigmoid" -> prefs[PIC_SIGMOID] = v.toBoolean()
@@ -501,8 +537,12 @@ class AppStore(private val context: Context) {
                     "audio_vocal_boost_level" -> prefs[AUDIO_VOCAL_BOOST] = v
                     "audio_volume_leveling" -> prefs[AUDIO_VOLUME_LEVELING] = v.toBoolean()
                     "audio_preset" -> prefs[AUDIO_PRESET] = v
-                    // V1.2 三个新 key。Tier2/Tier1 并联探测缓存故意不导入：备份可能来自
-                    // 另一台设备，探测结论不能跨设备复用，导入后必须重测。
+                    // Tier2/Tier1 并联探测缓存故意不导入：备份可能来自另一台设备，
+                    // 探测结论不能跨设备复用，导入后必须重测。
+                    "audio_tier2_probe_result", "audio_tier2_probe_version",
+                    "audio_tier1_parallel_probe_result",
+                    "audio_tier1_parallel_probe_version" -> Unit
+                    // V1.2 三个新 key。
                     "audio_render_mode" -> prefs[AUDIO_RENDER_MODE] = v
                     "audio_space_level" -> prefs[AUDIO_SPACE_LEVEL] = v
                     "audio_volume_gain_db" -> prefs[AUDIO_VOLUME_GAIN_DB] =
@@ -524,15 +564,72 @@ class AppStore(private val context: Context) {
         return arr.toString()
     }
 
-    private fun decodeSources(json: String): List<SourceEntry> {
-        val arr = JSONArray(json)
-        return List(arr.length()) { i ->
-            val o = arr.getJSONObject(i)
-            SourceEntry(
-                o.getString("id"), o.getString("name"), o.getString("url"),
-                SourceKind.valueOf(o.optString("kind", "PLAYLIST")),
-                o.optInt("channelCount", 0), o.optBoolean("enabled", true),
-            )
+    /**
+     * 备份导入前校验：内部 JSON 字段（源列表/EPG 接口/ID 映射/预约）只要
+     * 出现就必须能解析且形状对（数组里是对象、必填字符串字段齐、预约
+     * start 是数字、源 kind 是合法枚举）；任一不对抛 IllegalArgumentException，
+     * 调用方据此提示且不写任何设置。字段缺席不算错（旧备份可能没有）。
+     */
+    private fun validateBackupInternalJson(o: JSONObject) {
+        fun bad(key: String): Nothing =
+            throw IllegalArgumentException("备份里的 $key 格式不对，未导入任何设置")
+        // 备份里这些字段是 JSON 文本字符串；手写备份也可能直接嵌数组/对象，
+        // 两种都认，其余类型算坏。
+        fun text(key: String): String? {
+            if (!o.has(key) || o.isNull(key)) return null
+            return when (val v = o.opt(key)) {
+                is String -> v
+                is JSONArray, is JSONObject -> v.toString()
+                else -> bad(key)
+            }
         }
+        fun arrayOfObjects(key: String): List<JSONObject>? {
+            val t = text(key) ?: return null
+            val arr = runCatching { JSONArray(t) }.getOrElse { bad(key) }
+            return List(arr.length()) { i -> arr.optJSONObject(i) ?: bad(key) }
+        }
+        fun requireStrings(key: String, obj: JSONObject, vararg fields: String) {
+            for (f in fields) if (obj.opt(f) !is String) bad(key)
+        }
+        for (key in listOf("playlist_sources_json", "epg_sources_json")) {
+            arrayOfObjects(key)?.forEach { src ->
+                requireStrings(key, src, "id", "name", "url")
+                val kind = src.opt("kind")
+                if (kind != null && (kind !is String ||
+                        runCatching { SourceKind.valueOf(kind) }.isFailure)) bad(key)
+                val count = src.opt("channelCount")
+                if (count != null && count !is Number) bad(key)
+                val enabled = src.opt("enabled")
+                if (enabled != null && enabled !is Boolean) bad(key)
+            }
+        }
+        arrayOfObjects("epg_api_sources_json")?.forEach { api ->
+            requireStrings("epg_api_sources_json", api, "id", "name", "url")
+        }
+        text("epg_id_map_json")?.let { t ->
+            val map = runCatching { JSONObject(t) }.getOrElse { bad("epg_id_map_json") }
+            map.keys().forEach { k -> if (map.opt(k) !is String) bad("epg_id_map_json") }
+        }
+        arrayOfObjects("reservations_json")?.forEach { r ->
+            requireStrings("reservations_json", r, "channelId", "channelName", "title")
+            if (r.opt("start") !is Number) bad("reservations_json")
+        }
+    }
+
+    private fun decodeSources(json: String): List<SourceEntry> {
+        // 存坏了就回空，单条坏了只丢那条；kind 不认识回落 PLAYLIST，不抛异常。
+        return runCatching {
+            val arr = JSONArray(json)
+            List(arr.length()) { i -> arr.optJSONObject(i) }.mapNotNull { o ->
+                o?.let {
+                    SourceEntry(
+                        it.optString("id"), it.optString("name"), it.optString("url"),
+                        runCatching { SourceKind.valueOf(it.optString("kind", "PLAYLIST")) }
+                            .getOrDefault(SourceKind.PLAYLIST),
+                        it.optInt("channelCount", 0), it.optBoolean("enabled", true),
+                    )
+                }
+            }
+        }.getOrElse { emptyList() }
     }
 }

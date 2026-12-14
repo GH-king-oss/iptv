@@ -70,37 +70,24 @@ enum class AspectMode(val label: String) {
  * 超分类别 LIGHT=真人、MEDIUM=动漫、EXTREME=怀旧（2026-12-08 #222 改名）；
  * 超分实际是 RAVU Lite + KrigBilateral（FSRCNNX 链已停用）。
  * 去色带/降噪 OFF/WEAK/MEDIUM/STRONG；Anime4K OFF/A/B/C；色彩预设见 COLOR_PRESETS。
+ * 画质增强改为纯手动：初始值全部关（含 CAS 锐度 "0"），不按设备自动开任何
+ * 滤镜；只有用户在面板里手动打开的才生效（一次性重置见 AppStore）。
  */
 data class PictureSettings(
-    // 2026-12-12：默认 AI 超分开、S 形放大开（与 AppStore 兜底同步，新装机与“恢复默认”一致）。
-    val aiUpscale: Boolean = true,
+    // 纯手动初始值：全部关（与 AppStore 读时兜底同步，新装机、一次性重置与“恢复默认”一致）。
+    val aiUpscale: Boolean = false,
     val upscaleLevel: String = "LIGHT",
-    val deband: String = "MEDIUM",
-    /** 去色带实际生效的 4 个参数，格式 "it/th/range/grain"（2026-12-08 #222：超分组各自带一套，手动点弱/中/强用 DEBAND_PARAMS；面板按 threshold 匹配显示）。默认用真人那套 4/52/16/14。 */
+    val deband: String = "OFF",
+    /** 去色带实际生效的 4 个参数，格式 "it/th/range/grain"（2026-12-08 #222：超分组各自带一套，手动点弱/中/强用 DEBAND_PARAMS；面板按 threshold 匹配显示）。初始用真人那套 4/52/16/14（去色带关时不生效）。 */
     val debandParams: String = "4/52/16/14",
-    val sharpness: String = "1.0",
-    val denoise: String = "MEDIUM",
-    val sigmoid: Boolean = true,
+    val sharpness: String = "0",
+    val denoise: String = "OFF",
+    val sigmoid: Boolean = false,
     val anime4k: String = "OFF",
     val colorPreset: String = "ORIGINAL",
     val memc: Boolean = false,
 ) {
     companion object {
-        /**
-         * 低配设备（总内存 <2GB）流畅优先默认（2026-12-13）：AI 超分关、去色带关、
-         * S 形放大关、Anime4K 关，只留 CAS 锐度 1.0（单着色器、便宜）；
-         * 色彩/运动补偿与其余字段保持普通默认。判定由 ViewModel 做（读
-         * ActivityManager），本类不碰 Android API，只提供这组纯数据默认值。
-         * 高配设备默认仍是 PictureSettings() 本身（超分开/去色带中/S 形开）。
-         */
-        fun lowEndDefaults(): PictureSettings = PictureSettings(
-            aiUpscale = false,
-            deband = "OFF",
-            sharpness = "1.0",
-            sigmoid = false,
-            anime4k = "OFF",
-        )
-
         /** mpv 均衡器：亮度/对比度/饱和度/伽马。 */
         val COLOR_PRESETS: Map<String, List<Int>> = mapOf(
             "ORIGINAL" to listOf(0, 0, 0, 0),
@@ -129,8 +116,8 @@ data class PictureSettings(
             "EXTREME" to (listOf(4, 58, 16, 12) to "0.75"), // 怀旧
         )
         /** 锐度选项：面板显示的就是 CAS Sharpness 数值，不再暗地换算（2026-12-08 #222；2026-12-12 起锐度走 CAS 着色器，不再是 unsharp；CAS 上限 1.0，选项最高就是 1.0）。
-         *  2026-12-12：去掉 "0"（关）选项，锐度默认开，最低 0.5；1.2/1.5 与 1.0 同效，删掉只留三档。 */
-        val SHARPNESS_OPTIONS: List<String> = listOf("0.5", "0.8", "1.0")
+         *  纯手动后恢复 "0"（CAS 关，初始值），共四档：关/0.5/0.8/1.0；1.2/1.5 与 1.0 同效，不设更高档。 */
+        val SHARPNESS_OPTIONS: List<String> = listOf("0", "0.5", "0.8", "1.0")
 
         /** 把 "it/th/range/grain" 解析成 4 个数，解析失败返回 null。 */
         fun parseDebandParams(s: String): List<Int>? {
@@ -148,10 +135,14 @@ data class PictureSettings(
             return dist.minByOrNull { it.value }?.key ?: "MEDIUM"
         }
 
-        /** 锐度找最接近的选项（0.85→0.8，1.2/1.5→1.0，0.75→0.8）。 */
+        /** 锐度找最接近的选项：解析失败或 ≤0 一律 "0"（CAS 关，绝不把 "0" 映射成 0.5）；
+         *  正数只在 0.5/0.8/1.0 里找最近（0.85→0.8，0.75→0.8，>1→1.0）。 */
         fun closestSharpnessOption(value: String): String {
-            val v = value.toFloatOrNull() ?: return "0.8"
-            return SHARPNESS_OPTIONS.minByOrNull { kotlin.math.abs(it.toFloat() - v) } ?: "0.8"
+            val v = value.toFloatOrNull() ?: return "0"
+            if (v.isNaN() || v <= 0f) return "0"
+            if (v >= 1f) return "1.0"
+            return SHARPNESS_OPTIONS.drop(1)
+                .minByOrNull { kotlin.math.abs(it.toFloat() - v) } ?: "0"
         }
     }
 }

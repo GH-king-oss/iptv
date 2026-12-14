@@ -48,100 +48,6 @@ data class StreamInfo(
 enum class PlayerState { IDLE, LOADING, PLAYING, BUFFERING, ERROR }
 
 /**
- * 缓冲倍速看门狗的纯决策逻辑（2026-12-13 加固，Media3/mpv 共用同一份，
- * 免得两边阈值漂移）：缓冲不够时 0.92 倍速边播边攒，攒够回 1.0。
- * 旧逻辑（<2 秒降速、>5 秒才恢复）有个陷阱：直播缓冲常年悬在 2–5 秒，
- * 起播头几帧缓冲必然 <2 秒，一降速就永远等不到 >5 秒，整场慢动作。
- * 新规则保证 0.92 绝不无限期粘住：
- * - 启动宽限：load 后 8 秒内不降速，除非缓冲先到过健康线（>=3 秒）又掉下去
- *   （那是真在耗缓冲，不是起播假象）。
- * - 降速要连续 2 个采样（约 1 秒）都 <2 秒，单点抖动不触发。
- * - 恢复线从 >5 秒降到 >3 秒（直播缓冲的正常悬停区就能恢复）。
- * - 时间兜底：0.92 最长 12 秒（缓冲 >=1 秒、没在塌陷时到点恢复），
- *   缓冲再差也硬上限 20 秒到点恢复——连续慢动作最多 20 秒。
- * - 防抖：两次变速至少间隔 4 秒；恢复后 8 秒内不许再降速，
- *   所以任何两次慢动作之间必有至少 8 秒正常速度，不会来回抽。
- * 引擎每 500ms 喂一个采样（缓冲秒数），返回非 null 就是要切到的速度；
- * 日志由引擎在真正变速时打（天然被最小间隔限流，不刷屏）。
- */
-class BufferSpeedWatchdog {
-    private var speed = 1.0
-    private var loadAtMs = 0L
-    private var started = false
-    private var seenHealthyBuffer = false
-    private var lowStreak = 0
-    private var slowSinceMs = -1L
-    private var lastChangeAtMs = -1L
-    private var lastRestoreAtMs = -1L
-
-    /** 每次 load 新流时重置：速度回 1.0、宽限期重新计时。 */
-    fun reset(nowMs: Long) {
-        speed = 1.0
-        loadAtMs = nowMs
-        started = true
-        seenHealthyBuffer = false
-        lowStreak = 0
-        slowSinceMs = -1L
-        lastChangeAtMs = -1L
-        lastRestoreAtMs = -1L
-    }
-
-    /** 喂一个采样；返回要切到的新速度（0.92 / 1.0），不切返回 null。 */
-    fun onSample(nowMs: Long, bufferSec: Double): Double? {
-        if (!started) reset(nowMs)
-        if (bufferSec >= RESTORE_BUFFER_SEC) seenHealthyBuffer = true
-        if (speed == SLOW_SPEED) {
-            val slowForMs = nowMs - slowSinceMs
-            val holdOk = nowMs - lastChangeAtMs >= MIN_HOLD_MS
-            val shouldRestore = holdOk && (
-                bufferSec > RESTORE_BUFFER_SEC ||
-                    (slowForMs >= MAX_SLOW_MS && bufferSec >= MIN_BUFFER_TO_RESTORE_SEC) ||
-                    slowForMs >= HARD_MAX_SLOW_MS
-                )
-            if (!shouldRestore) return null
-            speed = 1.0
-            slowSinceMs = -1L
-            lastChangeAtMs = nowMs
-            lastRestoreAtMs = nowMs
-            lowStreak = 0
-            return 1.0
-        }
-        lowStreak = if (bufferSec < ENGAGE_BUFFER_SEC) lowStreak + 1 else 0
-        val inStartupGrace = nowMs - loadAtMs < STARTUP_GRACE_MS && !seenHealthyBuffer
-        val cooldownOk = lastRestoreAtMs < 0 || nowMs - lastRestoreAtMs >= REENGAGE_COOLDOWN_MS
-        val holdOk = lastChangeAtMs < 0 || nowMs - lastChangeAtMs >= MIN_HOLD_MS
-        if (inStartupGrace || !cooldownOk || !holdOk || lowStreak < LOW_STREAK_SAMPLES) return null
-        speed = SLOW_SPEED
-        slowSinceMs = nowMs
-        lastChangeAtMs = nowMs
-        lowStreak = 0
-        return SLOW_SPEED
-    }
-
-    companion object {
-        const val SLOW_SPEED = 0.92
-        /** 缓冲低于这个秒数算不够（连续 2 个采样才降速）。 */
-        const val ENGAGE_BUFFER_SEC = 2.0
-        /** 缓冲高于这个秒数恢复正常速度（旧值 5.0，直播悬停区够不着）。 */
-        const val RESTORE_BUFFER_SEC = 3.0
-        /** 12 秒到点恢复时缓冲至少要有这么多（没在塌陷才恢复）。 */
-        const val MIN_BUFFER_TO_RESTORE_SEC = 1.0
-        /** load 后宽限期：缓冲没到过健康线之前不降速。 */
-        const val STARTUP_GRACE_MS = 8_000L
-        /** 0.92 常规上限：缓冲没塌陷时到点恢复。 */
-        const val MAX_SLOW_MS = 12_000L
-        /** 0.92 硬上限：缓冲再差也到点恢复，绝不无限慢动作。 */
-        const val HARD_MAX_SLOW_MS = 20_000L
-        /** 两次变速的最小间隔。 */
-        const val MIN_HOLD_MS = 4_000L
-        /** 恢复后多久内不许再降速。 */
-        const val REENGAGE_COOLDOWN_MS = 8_000L
-        /** 降速需要的连续低缓冲采样数（采样间隔 500ms，约 1 秒）。 */
-        const val LOW_STREAK_SAMPLES = 2
-    }
-}
-
-/**
  * 播放器引擎边界：Media3 与 mpv 都实现这个接口，UI 不直接碰引擎。
  * 哪个引擎效果好由用户在设置里切换（Media3 默认、可切 mpv，都是最新版内核）。
  */
@@ -194,6 +100,11 @@ interface PlayerEngine {
      *  本次未改 Media3Engine（不在暂存文件集内、且音效只走 mpv），默认 null=未知，
      *  分类器按直播安全处理。mpv 路径同样传 null，只靠 duration/seekable。 */
     fun currentStreamIsLive(): Boolean? = null
+    /** 切离本引擎时调用：默认暂停；Media3 重写为停播清缓冲（64MB 缓冲不常驻，
+     *  2GB 电视双引擎缓冲合计不能超内存），实例保留复用，下次 load 重新 prepare。 */
+    fun suspendForSwitch() { pause() }
+    /** 音效重新探测（手动选极客时）：清引擎内探测闩锁并重探。默认空实现。 */
+    fun requestAudioReprobe() {}
     /** 按住对比：true 显示原片（全部增强临时关闭），false 恢复当前增强设置。 */
     fun setCompareOriginal(showOriginal: Boolean) {}
     /** 画质诊断：读回 mpv 实际状态 + 磁盘着色器文件，供面板显示排查。 */
@@ -202,6 +113,9 @@ interface PlayerEngine {
     fun setOnError(onError: (String) -> Unit)
     /** 默认 mpv 启动失败回调（2026-12-12）：首帧超时 / 创建抛错时用，Media3 默认空实现。 */
     fun setOnMpvStartupTimeout(cb: (() -> Unit)?) {}
+    /** load 真正执行回调（mpv 异步投递 mpv-io 后 loadfile 已发出）：
+     *  控制器据此重起首帧看门狗，从实际执行时刻计时。默认空实现。 */
+    fun setOnLoadExecuted(cb: (() -> Unit)?) {}
 }
 
 /**
@@ -313,6 +227,16 @@ class PlayerController(
                     it.setOnError { msg -> onEngineError(msg) }
                     // 启动失败回调只对 mpv 有意义，Media3 拿默认空实现。
                     it.setOnMpvStartupTimeout { onMpvStartupTimeout?.invoke() }
+                    // load 在 mpv-io 上真正执行后重起首帧看门狗：
+                    // 投递排队时间不算进 8 秒首帧预算。
+                    it.setOnLoadExecuted {
+                        val url = currentUrl
+                        if (url != null && currentKind == EngineKind.MPV &&
+                            _state.value == PlayerState.LOADING
+                        ) {
+                            startFirstFrameWatchdog(url)
+                        }
+                    }
                     it.setOnAudioStreamKind { kind -> onAudioStreamKind?.invoke(kind) }
                     it.setOnAudioTier2Probe { ok -> onAudioTier2Probe?.invoke(ok) }
                     it.setOnAudioTier1ParallelProbe { ok -> onAudioTier1ParallelProbe?.invoke(ok) }
@@ -377,7 +301,8 @@ class PlayerController(
         if (currentKind == EngineKind.MPV) {
             resetMpvEngine()
         } else {
-            runCatching { engine?.pause() }
+            // 切离 Media3：停播清缓冲（实例留着复用），不让 64MB 缓冲常驻。
+            runCatching { engine?.suspendForSwitch() }
         }
         engine = null
         cachedView = null
@@ -411,12 +336,16 @@ class PlayerController(
      * mpv 卡死、报错换台时也走这里。 */
     fun resetMpvEngine() {
         if (currentKind != EngineKind.MPV) return
-        runCatching { mpvEngine?.release() }
+        val old = mpvEngine
         mpvEngine = null
         engine = null
         cachedView = null
         mpvStuck = false
+        // 先换 view 世代：Compose 先把旧 AndroidView 从窗口摘掉，
+        // 再 release 销毁 native（引擎内还会等 onDetachedFromWindow
+        // 才真销毁），绝不在 View 还挂着时销毁 native（闪退暴露面）。
         _viewEpoch.value += 1
+        runCatching { old?.release() }
     }
 
     /** 换台：切引擎初始化还没好时不直接加载，先记下最后选的台，等切好再播；
@@ -545,6 +474,11 @@ class PlayerController(
     fun setAudioTier1ParallelProbeCached(passed: Boolean?) {
         audioTier1ParallelProbeCached = passed
         runCatching { engine?.setAudioTier1ParallelProbeCached(passed) }
+    }
+
+    /** 手动选极客：转给当前引擎清闩锁重探（Media3 忽略，只存偏好）。 */
+    fun requestAudioReprobe() {
+        runCatching { engine?.requestAudioReprobe() }
     }
 
     /** 当前流是否直播（只读，分类器输入）；引擎没实现/读不到返回 null。 */

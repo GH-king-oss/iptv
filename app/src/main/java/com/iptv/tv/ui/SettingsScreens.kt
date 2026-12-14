@@ -1,9 +1,16 @@
 package com.iptv.tv.ui
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.content.Context
 import android.net.Uri
+import android.content.ActivityNotFoundException
+import android.opengl.EGL14
+import android.opengl.EGLConfig
+import android.opengl.GLES20
 import android.os.Build
+import android.os.Environment
+import android.os.StatFs
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -27,7 +34,9 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.Composable
@@ -95,6 +104,39 @@ private fun copyPlaylistFromUri(context: Context, uri: Uri): Pair<String, String
         val displayName = name.substringBeforeLast(".").ifBlank { "本地直播源" }
         displayName to out.absolutePath
     }.getOrNull()
+}
+
+private fun backupFileName(): String {
+    val ts = java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US)
+        .format(java.util.Date())
+    return "iptv-backup-$ts.json"
+}
+
+/** 电视没有系统文件选择器（DocumentsUI）时的导出兜底：写到 App 外部目录
+ *  Android/data/<包名>/files/backup/，免权限（任何 API 级别都不需要存储
+ *  权限），用户可用文件管理器/U盘拷走。返回写好的文件，失败返回 null。 */
+private fun writeBackupFallback(context: Context, json: String): File? =
+    runCatching {
+        val base = context.getExternalFilesDir(null) ?: context.filesDir
+        val dir = File(base, "backup").apply { mkdirs() }
+        File(dir, backupFileName()).apply { writeText(json) }
+    }.getOrNull()
+
+/** 导入兜底：找已知位置里最新的备份 json（App 外部 backup 目录优先，
+ *  其次 Download 目录——无权限时读不到就跳过，不报错）。 */
+private fun newestBackupFile(context: Context): File? {
+    val dirs = listOfNotNull(
+        context.getExternalFilesDir(null)?.let { File(it, "backup") },
+        runCatching {
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        }.getOrNull(),
+    )
+    return dirs.flatMap { dir ->
+        runCatching {
+            dir.listFiles { f -> f.isFile && f.name.lowercase().endsWith(".json") }
+                ?.toList() ?: emptyList()
+        }.getOrElse { emptyList() }
+    }.maxByOrNull { it.lastModified() }
 }
 
 @Composable
@@ -277,6 +319,129 @@ private fun formatSize(bytes: Long): String = when {
     else -> "$bytes B"
 }
 
+/** 内存/存储容量：GB 一位小数，太小退 MB。 */
+private fun formatCapacity(bytes: Long): String = when {
+    bytes >= 1024L * 1024 * 1024 -> "%.1f GB".format(bytes / 1024.0 / 1024.0 / 1024.0)
+    bytes >= 1024 * 1024 -> "%.0f MB".format(bytes / 1024.0 / 1024.0)
+    else -> formatSize(bytes)
+}
+
+/** Build 字段经常是 "unknown"/空，拼串时剔掉，全剔完显示未知。 */
+private fun joinKnown(parts: List<String?>, sep: String = " · "): String =
+    parts.mapNotNull { it?.trim()?.takeIf { s -> s.isNotEmpty() && s != "unknown" } }
+        .joinToString(sep)
+        .ifBlank { "未知" }
+
+/** 关于本机静态行（GPU 除外，异步读）：打开页面时算一次，不进重组。
+ *  全部免权限，安卓 6（API 23）可读；读不到的项显示未知。 */
+private fun deviceInfoLines(context: Context): List<Pair<String, String>> {
+    val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+    val mem = ActivityManager.MemoryInfo().also { am?.getMemoryInfo(it) }
+    val ram = if (mem.totalMem > 0) {
+        "总 ${formatCapacity(mem.totalMem)} · 可用 ${formatCapacity(mem.availMem)}"
+    } else "未知"
+    val storage = runCatching {
+        val stat = StatFs(Environment.getDataDirectory().path)
+        "总 ${formatCapacity(stat.totalBytes)} · 可用 ${formatCapacity(stat.availableBytes)}"
+    }.getOrDefault("未知")
+    val soc = if (Build.VERSION.SDK_INT >= 31) {
+        joinKnown(listOf(Build.SOC_MANUFACTURER, Build.SOC_MODEL), " ")
+    } else null
+    val cpu = joinKnown(
+        listOf(
+            soc?.takeIf { it != "未知" } ?: Build.HARDWARE,
+            "${Runtime.getRuntime().availableProcessors()} 核",
+            Build.SUPPORTED_ABIS.firstOrNull(),
+        ),
+    )
+    return listOf(
+        "设备型号" to joinKnown(listOf(Build.MANUFACTURER, Build.MODEL), " "),
+        "系统" to "Android ${Build.VERSION.RELEASE}（API ${Build.VERSION.SDK_INT}）",
+        "运行内存" to ram,
+        "存储空间" to storage,
+        "CPU" to cpu,
+    )
+}
+
+/** GPU 渲染器/厂商字符串缓存：进程内只读一次。 */
+private object GpuInfoCache {
+    @Volatile var value: String? = null
+}
+
+/** 离屏 EGL 上下文读 GL_RENDERER/VENDOR（1×1 pbuffer，不碰窗口和
+ *  mpv/Media3 的渲染）。在后台线程调；任何一步失败返回带 OpenGL ES
+ *  版本的兜底串，绝不抛。 */
+private fun readGpuInfo(context: Context): String {
+    GpuInfoCache.value?.let { return it }
+    val esVersion = runCatching {
+        (context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)
+            ?.deviceConfigurationInfo?.glEsVersion
+    }.getOrNull()
+    val result = runCatching {
+        val display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+        check(display != EGL14.EGL_NO_DISPLAY)
+        val version = IntArray(2)
+        check(EGL14.eglInitialize(display, version, 0, version, 1))
+        try {
+            val configAttribs = intArrayOf(
+                EGL14.EGL_RED_SIZE, 8,
+                EGL14.EGL_GREEN_SIZE, 8,
+                EGL14.EGL_BLUE_SIZE, 8,
+                EGL14.EGL_ALPHA_SIZE, 8,
+                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
+                EGL14.EGL_NONE,
+            )
+            val configs = arrayOfNulls<EGLConfig>(1)
+            val numConfigs = IntArray(1)
+            check(
+                EGL14.eglChooseConfig(
+                    display, configAttribs, 0, configs, 0, 1, numConfigs, 0,
+                ) && numConfigs[0] > 0,
+            )
+            val config = configs[0] ?: error("no EGL config")
+            val surface = EGL14.eglCreatePbufferSurface(
+                display, config,
+                intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE), 0,
+            )
+            check(surface != EGL14.EGL_NO_SURFACE)
+            try {
+                val eglContext = EGL14.eglCreateContext(
+                    display, config, EGL14.EGL_NO_CONTEXT,
+                    intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0,
+                )
+                check(eglContext != EGL14.EGL_NO_CONTEXT)
+                try {
+                    check(EGL14.eglMakeCurrent(display, surface, surface, eglContext))
+                    val renderer = GLES20.glGetString(GLES20.GL_RENDERER)
+                    val vendor = GLES20.glGetString(GLES20.GL_VENDOR)
+                    joinKnown(
+                        listOf(
+                            renderer,
+                            vendor?.takeIf { renderer == null || !renderer.contains(it) },
+                            esVersion?.let { "OpenGL ES $it" },
+                        ),
+                    )
+                } finally {
+                    EGL14.eglMakeCurrent(
+                        display, EGL14.EGL_NO_SURFACE,
+                        EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT,
+                    )
+                    EGL14.eglDestroyContext(display, eglContext)
+                }
+            } finally {
+                EGL14.eglDestroySurface(display, surface)
+            }
+        } finally {
+            EGL14.eglTerminate(display)
+        }
+    }.getOrElse {
+        esVersion?.let { v -> "未知 · OpenGL ES $v" } ?: "未知"
+    }
+    GpuInfoCache.value = result
+    return result
+}
+
 /** 4. 设置页：左栏分类 + 右侧面板（与定稿图一致）。 */
 @Composable
 fun SettingsScreen(vm: IptvViewModel) {
@@ -387,14 +552,27 @@ fun SettingsScreen(vm: IptvViewModel) {
                                 size = cacheSize(context.cacheDir) + cacheSize(epgDir)
                             }
                         }
-                        "关于本机" -> {
+                        "关于本机" -> Column(
+                            Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                        ) {
                             Text(text = "关于本机", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                            Spacer(Modifier.height(16.dp))
+                            Spacer(Modifier.height(12.dp))
                             AboutLine("App 版本", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
                             AboutLine("播放器", "mpv 0.1.12（默认）/ Media3 1.11.1")
-                            AboutLine("设备", "${Build.MANUFACTURER} ${Build.MODEL}")
-                            AboutLine("系统", "Android ${Build.VERSION.RELEASE}（API ${Build.VERSION.SDK_INT}）")
-                            Spacer(Modifier.height(20.dp))
+                            // 设备信息打开页面算一次（内存/存储可用量随打开刷新）；
+                            // GPU 走离屏 EGL 后台读、进程内缓存，不堵界面。
+                            val deviceLines = remember(context) { deviceInfoLines(context) }
+                            deviceLines.forEach { (k, v) -> AboutLine(k, v) }
+                            var gpuInfo by remember { mutableStateOf(GpuInfoCache.value ?: "读取中…") }
+                            LaunchedEffect(Unit) {
+                                if (GpuInfoCache.value == null) {
+                                    gpuInfo = withContext(Dispatchers.Default) {
+                                        readGpuInfo(context)
+                                    }
+                                }
+                            }
+                            AboutLine("GPU", gpuInfo)
+                            Spacer(Modifier.height(14.dp))
                             Text(text = "设置备份", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.height(8.dp))
                             val scope = androidx.compose.runtime.rememberCoroutineScope()
@@ -402,25 +580,116 @@ fun SettingsScreen(vm: IptvViewModel) {
                             // dispatch 里拦住透传到底下行的方向键/OK。
                             val showImport by vm.settingsDialogOpen.collectAsState()
                             val rowIndex by vm.settingsRowIndex.collectAsState()
+                            // 备份导出/导入走文件（SAF），不再用分享文本/粘贴 JSON：
+                            // 电视上分享面板没有接收 App、遥控也粘贴不了，等于
+                            // 备份还原都用不了。SAF 免存储权限；电视没有系统
+                            // 文件选择器时兜底写/读 App 外部 backup 目录。
+                            var pendingExportJson by remember { mutableStateOf<String?>(null) }
+                            val exportLauncher = rememberLauncherForActivityResult(
+                                ActivityResultContracts.CreateDocument("application/json"),
+                            ) { uri ->
+                                val json = pendingExportJson
+                                pendingExportJson = null
+                                if (uri == null || json == null) {
+                                    if (json != null) vm.showStatus("已取消导出")
+                                    return@rememberLauncherForActivityResult
+                                }
+                                scope.launch(Dispatchers.IO) {
+                                    val ok = runCatching {
+                                        context.contentResolver.openOutputStream(uri)
+                                            ?.use { it.write(json.toByteArray()) }
+                                            ?: error("打不开目标文件")
+                                    }.isSuccess
+                                    withContext(Dispatchers.Main) {
+                                        vm.showStatus(
+                                            if (ok) "备份已导出" else "导出失败，换个位置再试",
+                                        )
+                                    }
+                                }
+                            }
+                            fun doExport() {
+                                scope.launch {
+                                    val json = runCatching { vm.exportBackup() }.getOrElse {
+                                        vm.showStatus("导出失败：${it.message ?: "未知错误"}")
+                                        return@launch
+                                    }
+                                    pendingExportJson = json
+                                    try {
+                                        exportLauncher.launch(backupFileName())
+                                    } catch (e: ActivityNotFoundException) {
+                                        // 电视无 DocumentsUI：写兜底目录并报路径。
+                                        pendingExportJson = null
+                                        val file = withContext(Dispatchers.IO) {
+                                            writeBackupFallback(context, json)
+                                        }
+                                        vm.showStatus(
+                                            if (file != null) "备份已导出到 ${file.absolutePath}"
+                                            else "导出失败：写不了文件",
+                                        )
+                                    }
+                                }
+                            }
+                            fun doImportJson(json: String, sourceName: String) {
+                                scope.launch {
+                                    val ok = runCatching { vm.importBackup(json) }.isSuccess
+                                    vm.showStatus(
+                                        if (ok) "备份已还原（$sourceName）"
+                                        else "导入失败，备份格式不正确",
+                                    )
+                                }
+                            }
+                            val importLauncher = rememberLauncherForActivityResult(
+                                ActivityResultContracts.OpenDocument(),
+                            ) { uri ->
+                                if (uri == null) return@rememberLauncherForActivityResult
+                                scope.launch(Dispatchers.IO) {
+                                    val json = runCatching {
+                                        context.contentResolver.openInputStream(uri)
+                                            ?.bufferedReader()?.use { it.readText() }
+                                    }.getOrNull()
+                                    withContext(Dispatchers.Main) {
+                                        if (json.isNullOrBlank()) {
+                                            vm.showStatus("导入失败：读不到这个文件")
+                                        } else {
+                                            doImportJson(json, "所选文件")
+                                        }
+                                    }
+                                }
+                            }
+                            fun doImport() {
+                                try {
+                                    importLauncher.launch(
+                                        arrayOf("application/json", "text/plain", "*/*"),
+                                    )
+                                } catch (e: ActivityNotFoundException) {
+                                    // 电视无 DocumentsUI：自动找已知位置最新备份；
+                                    // 找不到才开粘贴弹窗（手机可用）。
+                                    scope.launch(Dispatchers.IO) {
+                                        val file = newestBackupFile(context)
+                                        val json = file?.let {
+                                            runCatching { it.readText() }.getOrNull()
+                                        }
+                                        withContext(Dispatchers.Main) {
+                                            if (file != null && !json.isNullOrBlank()) {
+                                                doImportJson(json, file.name)
+                                            } else {
+                                                vm.showStatus("没找到备份文件，把备份 json 放到 Download 或 App 的 backup 目录再试")
+                                                vm.setSettingsDialogOpen(true)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             SideEffect {
                                 vm.setSettingsRows(
                                     listOf(
                                         IptvViewModel.PanelRowAction(
-                                            onActivate = {
-                                                scope.launch {
-                                                    val json = vm.exportBackup()
-                                                    val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                                                        type = "text/plain"
-                                                        putExtra(android.content.Intent.EXTRA_TEXT, json)
-                                                    }
-                                                    context.startActivity(android.content.Intent.createChooser(send, "导出设置备份"))
-                                                }
-                                            },
+                                            onActivate = { doExport() },
                                             // 导出是操作行：左右不重复触发，只有 OK 才执行。
                                             onCycle = {},
                                         ),
                                         IptvViewModel.PanelRowAction(
-                                            onActivate = { vm.setSettingsDialogOpen(true) },
+                                            onActivate = { doImport() },
                                             // 导入是操作行：左右不重复打开弹窗，只有 OK 才执行。
                                             onCycle = {},
                                         ),
@@ -433,17 +702,8 @@ fun SettingsScreen(vm: IptvViewModel) {
                                 )
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                RowButton("导出设置备份", highlighted = panelFocused && rowIndex == 0) {
-                                    scope.launch {
-                                        val json = vm.exportBackup()
-                                        val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-                                            type = "text/plain"
-                                            putExtra(android.content.Intent.EXTRA_TEXT, json)
-                                        }
-                                        context.startActivity(android.content.Intent.createChooser(send, "导出设置备份"))
-                                    }
-                                }
-                                RowButton("导入设置备份", highlighted = panelFocused && rowIndex == 1) { vm.setSettingsDialogOpen(true) }
+                                RowButton("导出设置备份", highlighted = panelFocused && rowIndex == 0) { doExport() }
+                                RowButton("导入设置备份", highlighted = panelFocused && rowIndex == 1) { doImport() }
                             }
                             if (showImport) {
                                 ImportBackupDialog(
@@ -901,7 +1161,9 @@ fun SourcesScreen(vm: IptvViewModel) {
                     state = listState,
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    items(list.size, key = { list[it].id }) { index ->
+                    // 复合 key：导入备份会带进重复的源 id，只用 id 作 key 会
+                    // 重复 key 崩溃；带 url+下标保证唯一，显示和操作不变。
+                    items(list.size, key = { "${list[it].id}_${list[it].url}_$it" }) { index ->
                         val src = list[index]
                         SourceRow(
                             src = src,
@@ -1145,7 +1407,9 @@ fun EpgSettingsScreen(vm: IptvViewModel) {
                 item {
                     Text(text = "节目单来源", color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 }
-                items(epgSources.size, key = { epgSources[it].id }) { index ->
+                // 复合 key：同源管理页，导入的重复源 id 只用 id 作 key 会崩溃，
+                // 带 url+下标保证唯一。
+                items(epgSources.size, key = { "${epgSources[it].id}_${epgSources[it].url}_$it" }) { index ->
                     val src = epgSources[index]
                     SourceRow(src, isActive = epgSources.firstOrNull()?.id == src.id, highlighted = hl(index), onActivate = {
                         vm.saveEpgSources(listOf(src) + epgSources.filter { it.id != src.id })

@@ -122,6 +122,8 @@ class MainActivity : ComponentActivity() {
         // ViewModel 切引擎前问一句控制器是不是正在切（正在切就这次不执行，状态不改）。
         // 切完立刻放开，没有 15 秒定时锁，随意切换。
         vm.isEngineSwitching = { controller.isSwitching }
+        // 手动选极客：引擎清探测闩锁重新探测（Media3 忽略，只存偏好）。
+        vm.onAudioReprobeRequest = { controller.requestAudioReprobe() }
         // 默认 mpv 兜底回调（2026-12-12）：首帧 8 秒超时或 mpv 创建失败时，
         // ViewModel 弹“mpv 启动失败，已切回 Media3”并切回 Media3。
         controller.onMpvStartupTimeout = { vm.onMpvStartupFailed() }
@@ -183,6 +185,16 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(engine, viewEpoch) {
                 controller.seedPictureSettings(pictureSettings)
             }
+            // 存盘引擎偏好同步到控制器（启动时控制器写死 mpv，存的是
+            // Media3 也要照存盘走；崩溃重启 ViewModel 已定初始 mpv，
+            // 这里一并同步）。同引擎重复调用被控制器拒绝，无副作用；
+            // 手动切引擎走 onEngineChange 先行，这里再调一次同样被拒。
+            LaunchedEffect(engine) {
+                controller.switchEngine(
+                    if (engine == Engine.MEDIA3) PlayerController.EngineKind.MEDIA3
+                    else PlayerController.EngineKind.MPV
+                )
+            }
             // 流信息轮询可见性（2026-12-13 周期隔离）：信息条/菜单/节目单/
             // 设置/画质音效面板任一可见时 1 秒采样；全屏干净播放时控制器
             // 降到 5 秒且量化去重，根 Compose 不再每秒被唤醒。报错时信息条
@@ -211,11 +223,10 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(pictureComparing) {
                 controller.setCompareOriginal(pictureComparing)
             }
-            // 画质面板打开时先重应用当前设置再读诊断，面板里点“刷新诊断”同理：
-            // 就算中间哪次同步漏了，打开/刷新就纠正过来，诊断显示的一定是最新的。
+            // 画质面板打开只读诊断，不再同值重应用（2026-12-15：同值重挂
+            // 链会重复编译着色器造成顿挫；设置变化走上面的 effect 立刻应用）。
             LaunchedEffect(picturePanelOpen) {
                 if (picturePanelOpen) {
-                    controller.applyPictureSettings(pictureSettings)
                     pictureDiag = controller.pictureDiagnostics()
                 }
             }
@@ -237,7 +248,13 @@ class MainActivity : ComponentActivity() {
             // 再换引擎试一圈（Media3↔mpv 本轮只换一次）；两个引擎都试过就停在错误提示，不来回切换。
             LaunchedEffect(playerState) {
                 when (playerState) {
-                    com.iptv.tv.player.PlayerState.PLAYING -> vm.onLinePlaying()
+                    com.iptv.tv.player.PlayerState.PLAYING -> {
+                        vm.onLinePlaying()
+                        // 起稳判定：出首帧后持续 PLAYING 10 秒，连续崩溃
+                        // 计数清零（状态一变 LaunchedEffect 取消重跑）。
+                        kotlinx.coroutines.delay(10_000)
+                        vm.onStablePlayback()
+                    }
                     com.iptv.tv.player.PlayerState.ERROR -> {
                         // 2026-12-10 用户定：不要自动换线路，出错直接停，等用户自己手动切台，节约时间。
                         // 切引擎兜底（双播放器）先不动。

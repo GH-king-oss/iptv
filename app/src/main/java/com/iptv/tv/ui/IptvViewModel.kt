@@ -34,6 +34,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -71,10 +72,12 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         .build()
 
     /**
-     * mpv 崩溃兜底标记（SharedPreferences，同步写，崩溃时来不及写 DataStore 也能留住）：
-     * 切到 mpv 就置 true；正常退出（MainActivity.onDestroy 且 isFinishing）才清掉。
-     * 下次启动发现“上次用 mpv 且没正常退出”= 上次在 mpv 上崩了，强制回 Media3，
-     * 不然每次启动都拿 mpv 去撞同一块石头，App 永远启动不了。
+     * mpv 崩溃标记（SharedPreferences，同步写，崩溃时来不及写 DataStore 也能留住）：
+     * mpv 正常播放开始（换台/出画面）就置 true；正常退出/退后台才清掉。
+     * 下次启动发现标记还在 = 上次异常退出：按用户定（2026-12-15）重启进
+     * 初始 mpv 播放器（画质回初始全关），不强制 Media3；只有连续多次
+     * 崩溃重启都没起稳（见 launch_crash_count）才兜底切 Media3 防死循环。
+     * 存盘引擎偏好永不被崩溃/回退处理改写。
      */
     private val crashPrefs = app.getSharedPreferences("iptv_crash_guard", Context.MODE_PRIVATE)
     private fun isMpvCrashMarkerSet(): Boolean =
@@ -83,11 +86,10 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         runCatching { crashPrefs.edit().putBoolean("mpv_active", active).commit() }
 
     /**
-     * 启动崩溃计数（跟 mpv 标记分开，专防“启动就崩、连 App 都进不来”）：
-     * 每次启动先 +1（同步写）；起稳了（播出来，或退到后台正常退出）就清零。
-     * 连着 2 次启动都没起稳就死了，下次进来不管存的是什么引擎、标记什么样，
-     * 直接强制 Media3，保证一定能进 App。mpv 启动崩是拦不住的（native 崩没法 catch），
-     * 只能靠这个次数兜底，不然标记清了、引擎还是 mpv，就死循环了。
+     * 连续崩溃重启计数（防死循环的最后一道）：带崩溃标记启动一次 +1；
+     * 起稳（出首帧后持续 PLAYING 10 秒，MainActivity 调 onStablePlayback）
+     * 或正常退出/退后台就清零。连着 3 次崩溃重启都没起稳，这次启动才
+     * 兜底切 Media3 并提示；正常崩溃重启走初始 mpv（画质全关）。
      */
     private fun getLaunchCrashCount(): Int =
         runCatching { crashPrefs.getInt("launch_crash_count", 0) }.getOrDefault(0)
@@ -95,8 +97,15 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         runCatching { crashPrefs.edit().putInt("launch_crash_count", n).commit() }
     fun resetLaunchCrashCount() = setLaunchCrashCount(0)
 
-    /** 正常退出时调：mpv 没崩，把标记清掉，下次启动照常用 mpv。 */
-    fun onCleanExit() = setMpvCrashMarker(false)
+    /** 正常退出/退后台时调：mpv 没崩，清标记和连续崩溃计数。 */
+    fun onCleanExit() {
+        setMpvCrashMarker(false)
+        resetLaunchCrashCount()
+    }
+
+    /** 起稳了（出首帧后持续播放 10 秒）：连续崩溃计数清零。
+     *  崩溃标记不动——mpv 还在播，之后崩了仍要能识别异常退出。 */
+    fun onStablePlayback() = resetLaunchCrashCount()
 
     /** Activity 注入：真的去播（channel, 线路下标）。 */
     var onPlayRequest: ((Channel, Int) -> Unit)? = null
@@ -106,6 +115,8 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
      * 没有原来 15 秒定时锁。 */
     var isEngineSwitching: (() -> Boolean)? = null
     var onAspectChange: ((AspectMode) -> Unit)? = null
+    /** Activity 注入：手动选极客时让引擎清探测闩锁重新探测。 */
+    var onAudioReprobeRequest: (() -> Unit)? = null
 
     private val _channels = MutableStateFlow<List<Channel>>(emptyList())
     val channels: StateFlow<List<Channel>> = _channels.asStateFlow()
@@ -233,10 +244,9 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     val logoSource: StateFlow<String> = _logoSource.asStateFlow()
     fun setLogoSource(v: String) = viewModelScope.launch { store.setLogoSource(v) }
 
-    /** 设备总内存（GB，ActivityManager 一次读出缓存）：两个性能判定共用
-     *  这一个读数，但界线不同、互不影响（见下）。读不到返回 0（按低配
-     *  处理，宁可保守）。放在画质设置之前定义：初始画质默认就要用它，
-     *  低配开机第一帧就是流畅优先，不先闪一遍重链。 */
+    /** 设备总内存（GB，ActivityManager 一次读出缓存）：只供音效 AUTO
+     *  层级判定（>=2GB 才 Tier2）与 EQ 缩减用。画质已改纯手动、不再按
+     *  设备自动识别（2026-12-15），这个读数与画质无关。读不到返回 0。 */
     private val deviceRamGb: Double = runCatching {
         val am = app.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         val info = ActivityManager.MemoryInfo()
@@ -244,37 +254,20 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         info.totalMem / (1024.0 * 1024.0 * 1024.0)
     }.getOrDefault(0.0)
 
-    /** 画质低配判定（总内存 <3GB）：画质默认流畅优先。界线比音效的
-     *  <2GB 宽，是因为 2GB 档电视（如小米 MiTV3S）totalMem 上报可
-     *  ≥2.0GiB，#298 用 <2.0 把它误判成高配、轻量迁移没跑、重链
-     *  还开着（真机实证）。<3.0 把 2GB 档电视全覆盖，手机（12/16GB）
-     *  不受影响。
-     *  音效判定不跟着放宽：AUTO 层级仍是 deviceRamGb >= 2.0 才 Tier2
-     *  （见 resolvedAudioTier），EQ 缩减与 MpvEngine.isLowEndDevice 也
-     *  仍是 <2GB——Tier2 卷积已在该电视真机确认可用，AUTO 不能退回
-     *  锁 Tier1。两个信号故意解耦，勿合并。 */
-    private val isPictureLowEndDevice: Boolean = deviceRamGb < 3.0
+    /** 画质初始值（2026-12-15 用户定：纯手动，默认所有滤镜全关含 CAS，
+     *  不做设备自动识别）：新装、恢复默认、崩溃重启都用这份全关初始值；
+     *  要增强用户手动开，手动选择存盘保持、换台重启都在。 */
+    fun defaultPictureSettings(): PictureSettings = PictureSettings()
 
-    init {
-        // 启动打一条判定日志，方便以后真机诊断低配分类（只打一次）。
-        Log.i(
-            "IptvViewModel",
-            "pictureLowEnd=$isPictureLowEndDevice " +
-                "(totalMem=${(deviceRamGb * 1024).toInt()}MB, audioTierGate2GB=${deviceRamGb >= 2.0})"
-        )
-    }
-
-    /** 本机画质默认：低配流畅优先（超分/去色带/S 形/Anime4K 关、CAS 1.0），
-     *  高配保持 #294 重默认。面板“恢复默认”也用这份，低配恢复不会又变重。 */
-    fun defaultPictureSettings(): PictureSettings =
-        if (isPictureLowEndDevice) PictureSettings.lowEndDefaults() else PictureSettings()
-
-    /** 画质默认一次性迁移完成信号：迁移跑完前不开始收画质存盘值，
-     *  免得新装低配先收到读时兜底的重默认、闪挂一遍重链再被迁移改轻。 */
-    private val pictureMigrationDone = CompletableDeferred<Unit>()
+    /** 画质重置完成信号：重置（更新清回全关 / 崩溃重启清回全关）落盘前
+     *  不开始收画质存盘值，免得旧重链在重置完成前先挂上。初始值本身
+     *  就是全关，门控期间画面是原始 mpv。 */
+    private val pictureResetDone = CompletableDeferred<Unit>()
+    /** 本次启动是否崩溃重启（init 里判定）：决定重置走一次性还是无条件。 */
+    private var crashRestartPending = false
 
     /** 画质增强设置（mpv 专属）：面板改动即生效，写回 AppStore 自动保存。
-     *  初始值按本机默认（低配轻、高配重），存盘值迁移后由收集器回填。 */
+     *  初始值全关，存盘的手动选择在重置门控放行后由收集器回填。 */
     private val _pictureSettings = MutableStateFlow(defaultPictureSettings())
     val pictureSettings: StateFlow<PictureSettings> = _pictureSettings.asStateFlow()
     fun setPictureSettings(s: PictureSettings) {
@@ -312,8 +305,9 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
      *  版本对不上（升级过）视为没测过，下次用到 Tier2 时重测。 */
     private val _audioTier2ProbeResult = MutableStateFlow<String?>(null)
     private val _audioTier2ProbeVersion = MutableStateFlow<String?>(null)
-    /** Tier2 已确认失败（同版本缓存 FAIL）：面板据此把“极客”小片变灰。
-     *  没测过/版本过期/通过都是 false（极客可点，现场探测兜底）。 */
+    /** 极客永远不变灰（2026-12-15 用户定）：此标志恒 false，仅保留兼容
+     *  面板参数。探测 FAIL 只记会话级（tier2SessionFailed），不落盘、
+     *  不锁极客，手动选极客随时重新探测。 */
     private val _audioTier2ProbeFailed = MutableStateFlow(false)
     val audioTier2ProbeFailed: StateFlow<Boolean> = _audioTier2ProbeFailed.asStateFlow()
     /** Tier1 并联图（asplit/amix）探测缓存（殿堂级 Phase 2，与 Tier2 同模式）：
@@ -328,52 +322,59 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         @Suppress("DEPRECATION")
         app.packageManager.getPackageInfo(app.packageName, 0).versionName
     }.getOrNull() ?: "unknown"
-    /** 探测结论：true=通过，false=失败，null=没测过/版本过期（用到时现场测）。 */
+    /** Tier2 本会话探测失败（不落盘）：AUTO 本会话不再重试防刷屏；
+     *  手动选极客清掉它并重新探测。旧版本落盘的 FAIL 一律忽略——
+     *  一次误判永久锁兼容就是这么来的（2026-12-15 修）。 */
+    private var tier2SessionFailed = false
+    private var tier1ParallelSessionFailed = false
+    /** 探测结论：true=通过（落盘 PASS 或本会话通过），false=本会话失败，
+     *  null=没测过（用到时现场测）。落盘 FAIL 不认。 */
     private fun tier2ProbePassed(): Boolean? {
+        if (tier2SessionFailed) return false
         if (_audioTier2ProbeVersion.value != appVersionName) return null
-        return when (_audioTier2ProbeResult.value) {
-            "PASS" -> true
-            "FAIL" -> false
-            else -> null
-        }
+        return if (_audioTier2ProbeResult.value == "PASS") true else null
     }
-    /** 缓存（结果/版本任一）变化后刷新面板用的失败标志。 */
     private fun refreshTier2ProbeFailed() {
-        _audioTier2ProbeFailed.value = tier2ProbePassed() == false
+        _audioTier2ProbeFailed.value = false
     }
-    /** Tier1 并联探测结论（同版本才算数，规则同 tier2ProbePassed）。 */
+    /** Tier1 并联探测结论（规则同 Tier2：PASS 落盘，FAIL 只记会话）。 */
     private fun tier1ParallelProbePassed(): Boolean? {
-        if (_audioTier1ParallelProbeVersion.value != appVersionName) return null
-        return when (_audioTier1ParallelProbeResult.value) {
-            "PASS" -> true
-            "FAIL" -> false
-            else -> null
-        }
+        if (_audioTier1ParallelProbeVersion.value == appVersionName &&
+            _audioTier1ParallelProbeResult.value == "PASS"
+        ) return true
+        return null
     }
     private fun refreshTier1ParallelProbePassed() {
         _audioTier1ParallelProbePassed.value = tier1ParallelProbePassed()
     }
-    /** mpv Tier1 并联图探测完回调：缓存结果（同版本不再探）。不弹提示——
-     *  并联/串行是内部实现，用户无感知；失败时引擎已自动串行回退重下发。 */
+    /** mpv Tier1 并联图探测完回调：PASS 落盘，FAIL 只记会话（引擎内
+     *  闩锁本会话串行回退，下次启动/手动选极客重探）。不弹提示。 */
     fun onAudioTier1ParallelProbeResult(passed: Boolean) {
-        _audioTier1ParallelProbeResult.value = if (passed) "PASS" else "FAIL"
-        _audioTier1ParallelProbeVersion.value = appVersionName
-        refreshTier1ParallelProbePassed()
-        viewModelScope.launch {
-            store.setAudioTier1ParallelProbe(if (passed) "PASS" else "FAIL", appVersionName)
+        if (passed) {
+            tier1ParallelSessionFailed = false
+            _audioTier1ParallelProbeResult.value = "PASS"
+            _audioTier1ParallelProbeVersion.value = appVersionName
+            refreshTier1ParallelProbePassed()
+            viewModelScope.launch { store.setAudioTier1ParallelProbe("PASS", appVersionName) }
+        } else {
+            tier1ParallelSessionFailed = true
         }
     }
-    /** mpv 探测完回调：缓存结果；失败且用户选的是极客/自动时提示一次
-     *  （探测只在没缓存时跑，天然不会刷屏）。用户的渲染模式选择不被改写。 */
+    /** mpv Tier2 探测完回调：PASS 落盘；FAIL 只记会话并提示一次，
+     *  不落盘、不锁极客（手动再选极客重新探测）。用户选择不被改写。 */
     fun onAudioTier2ProbeResult(passed: Boolean) {
-        _audioTier2ProbeResult.value = if (passed) "PASS" else "FAIL"
-        _audioTier2ProbeVersion.value = appVersionName
-        refreshTier2ProbeFailed()
-        viewModelScope.launch {
-            store.setAudioTier2Probe(if (passed) "PASS" else "FAIL", appVersionName)
-        }
-        if (!passed && _audioSettings.value.renderMode != "COMPAT") {
-            showStatus("当前设备不支持极客模式，已使用兼容模式")
+        if (passed) {
+            tier2SessionFailed = false
+            _audioTier2ProbeResult.value = "PASS"
+            _audioTier2ProbeVersion.value = appVersionName
+            refreshTier2ProbeFailed()
+            viewModelScope.launch { store.setAudioTier2Probe("PASS", appVersionName) }
+        } else {
+            val firstFailThisSession = !tier2SessionFailed
+            tier2SessionFailed = true
+            if (firstFailThisSession && _audioSettings.value.renderMode != "COMPAT") {
+                showStatus("当前设备不支持极客模式，已使用兼容模式")
+            }
         }
     }
 
@@ -406,13 +407,13 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         } else clamped
         val prev = _audioSettings.value
         _audioSettings.value = norm
-        // 提示只在“这次选择”触发时弹一次，不随每次改动刷屏：
-        // 选了极客/自动但已知用不上 Tier2（探测失败，或自动且内存不够）。
-        // 直播/未知场景选远场仍允许，核心会限制混响尾音防口型延迟（不弹提示）。
-        if (norm.renderMode != prev.renderMode && norm.renderMode != "COMPAT" &&
-            resolvedAudioTier(norm) == AudioTier.TIER1
-        ) {
-            showStatus("当前设备不支持极客模式，已使用兼容模式")
+        // 手动选极客（2026-12-15）：永远可选、不变灰；清会话失败标记并
+        // 让引擎清闩锁重新探测，真不支持才在探测结论出来时提示，
+        // 选择当下不预先弹“不支持”。Media3 状态下引擎忽略重探，只存偏好。
+        if (norm.renderMode == "GEEK" && prev.renderMode != "GEEK") {
+            tier2SessionFailed = false
+            tier1ParallelSessionFailed = false
+            onAudioReprobeRequest?.invoke()
         }
         viewModelScope.launch {
             store.setAudioSurround(norm.surroundLevel)
@@ -502,16 +503,26 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
     }
-    /** 后台预取源台标：节目单加载完，把各台的 tvg-logo 图先下载进 Coil 缓存，打开菜单时直接读缓存秒显示。 */
+    /** 后台预取源台标：把各台 tvg-logo 先下载进 Coil 缓存，打开菜单秒显示。
+     *  限流（2026-12-15，2GB 电视防 OOM）：台标关着不预取；解码尺寸锁
+     *  300x180（与 ChannelLogo 显示框一致，几千像素原图也只解小图）；
+     *  最多预取 300 张、每批 4 张并发，队列有界不无限堆。 */
     private fun prefetchSourceLogos(channels: List<Channel>) {
         if (_logoSource.value != "source") return
+        if (!_showLogo.value) return
         val app = getApplication<Application>()
         val loader = Coil.imageLoader(app)
         viewModelScope.launch(Dispatchers.IO) {
-            channels.mapNotNull { it.logo }.distinct().forEach { url ->
-                runCatching {
-                    loader.enqueue(ImageRequest.Builder(app).data(url).build())
+            val urls = channels.mapNotNull { it.logo }.distinct().take(300)
+            for (batch in urls.chunked(4)) {
+                batch.forEach { url ->
+                    runCatching {
+                        loader.enqueue(
+                            ImageRequest.Builder(app).data(url).size(300, 180).build()
+                        )
+                    }
                 }
+                kotlinx.coroutines.delay(200)
             }
         }
     }
@@ -541,236 +552,235 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     init {
         // 台标表启动时同步建好（只是列 APK 里 assets/logos 的文件名，很快），界面画出来之前就绪，台标秒显示。
         rebuildAssetLogoMap()
-        // 崩溃标记只在启动第一次读到引擎时检查；之后用户主动切 mpv 是正常操作，
-        // 不能再触发回退——不然一点“切 mpv”就被当成“上次崩了”弹回去，永远切不过去。
-        // 启动崩溃计数：这次启动先 +1（同步写，启动就崩也留得住）；连着 2 次没起稳
-        // 就死了，下次不管存的什么引擎、标记什么样，直接强制 Media3，保证一定能进。
-        val launchCrashes = getLaunchCrashCount()
-        val forceMedia3OnLaunch = launchCrashes >= 2
+        // 崩溃重启判定（2026-12-15 用户定）：标记还在 = 上次异常退出。
+        // 正常路径：进初始 mpv（画质清回全关，见下面重置门控）+ 提示，
+        // 不强制 Media3、不改存盘引擎偏好。防死循环：连续崩溃重启计数
+        // 到 3 次还没起稳（出首帧+持续播放 10 秒清零），这次才兜底
+        // Media3。判定只在启动做一次，之后手动切引擎是正常操作。
+        val crashedLastTime = isMpvCrashMarkerSet()
+        val crashRestarts = if (crashedLastTime) getLaunchCrashCount() + 1 else 0
+        val forceMedia3OnLaunch = crashedLastTime && crashRestarts >= 3
+        crashRestartPending = crashedLastTime
         if (forceMedia3OnLaunch) {
             setLaunchCrashCount(0)
-        } else {
-            setLaunchCrashCount(launchCrashes + 1)
-        }
-        // 起稳了就清零：5 秒后还没死，说明启动过去了（黑屏闪退都不到 1 秒）。
-        // 正常退到后台、播出来，也都清零（见 onStop 和 onLinePlaying）。
-        viewModelScope.launch {
-            kotlinx.coroutines.delay(5_000)
-            resetLaunchCrashCount()
+            setMpvCrashMarker(false)
+        } else if (crashedLastTime) {
+            setLaunchCrashCount(crashRestarts)
         }
         var firstEngineLoad = true
         viewModelScope.launch {
-            store.engine.collect { saved ->
+            store.engine.catch { }.collect { saved ->
                 if (firstEngineLoad) {
                     firstEngineLoad = false
-                    // 连着 2 次启动失败：强制回 Media3，别管存的什么引擎。
-                    if (forceMedia3OnLaunch) {
-                        fallbackEngineToMedia3()
-                        showStatus("连续启动失败，已切回 Media3")
-                        return@collect
-                    }
-                    // 上次在 mpv 上崩过：强制回 Media3，别让 App 启动就撞墙。
-                    // 不走 setEngine（它有切引擎 guard，拦住了回退就悄悄失败，
-                    // 标记不清、引擎还是 mpv，启动再撞一次），直接写回、清标记、切引擎。
-                    if (saved == Engine.MPV && isMpvCrashMarkerSet()) {
-                        fallbackEngineToMedia3()
-                        showStatus("mpv 异常退出，已切回 Media3")
-                        return@collect
+                    when {
+                        forceMedia3OnLaunch -> {
+                            _engine.value = Engine.MEDIA3
+                            clampFocusedButton()
+                            onEngineChange?.invoke(Engine.MEDIA3)
+                            showStatus("连续异常退出，已切回 Media3")
+                            return@collect
+                        }
+                        crashedLastTime -> {
+                            // 初始 mpv：不管存盘偏好是什么，这次先用 mpv 原始画面；
+                            // 存盘偏好不改写，下次正常启动照旧尊重它。
+                            _engine.value = Engine.MPV
+                            clampFocusedButton()
+                            onEngineChange?.invoke(Engine.MPV)
+                            showStatus("上次异常退出，已用原始画面播放")
+                            return@collect
+                        }
                     }
                 }
                 _engine.value = saved
             }
         }
         viewModelScope.launch {
-            store.aspect.collect { _aspect.value = it }
+            store.aspect.catch { }.collect { _aspect.value = it }
         }
         viewModelScope.launch {
-            store.autoResume.collect { _autoResume.value = it }
+            store.autoResume.catch { }.collect { _autoResume.value = it }
         }
         viewModelScope.launch {
-            store.digitSwitch.collect { _digitSwitch.value = it }
+            store.digitSwitch.catch { }.collect { _digitSwitch.value = it }
         }
         viewModelScope.launch {
-            store.autoReconnect.collect { _autoReconnect.value = it }
+            store.autoReconnect.catch { }.collect { _autoReconnect.value = it }
         }
         viewModelScope.launch {
-            store.backToPrev.collect { _backToPrev.value = it }
+            store.backToPrev.catch { }.collect { _backToPrev.value = it }
         }
         viewModelScope.launch {
-            store.favorites.collect { fav ->
+            store.favorites.catch { }.collect { fav ->
                 _favorites.value = fav
                 rebuildGroups()
             }
         }
         viewModelScope.launch {
-            store.epgLastUpdate.collect { _epgLastUpdate.value = it }
+            store.epgLastUpdate.catch { }.collect { _epgLastUpdate.value = it }
         }
         viewModelScope.launch {
-            store.epgRetentionDays.collect { _epgRetentionDays.value = it }
+            store.epgRetentionDays.catch { }.collect { _epgRetentionDays.value = it }
         }
         viewModelScope.launch {
-            store.showLogo.collect { _showLogo.value = it }
+            store.showLogo.catch { }.collect { _showLogo.value = it }
         }
         viewModelScope.launch {
-            store.maskStrength.collect { _maskStrength.value = it }
+            store.maskStrength.catch { }.collect { _maskStrength.value = it }
         }
         viewModelScope.launch {
-            store.focusHighlightAlpha.collect { _focusHighlightAlpha.value = it }
+            store.focusHighlightAlpha.catch { }.collect { _focusHighlightAlpha.value = it }
         }
         viewModelScope.launch {
-            store.unfocusedHighlightScale.collect { _unfocusedHighlightScale.value = it }
+            store.unfocusedHighlightScale.catch { }.collect { _unfocusedHighlightScale.value = it }
         }
         viewModelScope.launch {
-            store.uiScalePercent.collect { _uiScalePercent.value = it }
+            store.uiScalePercent.catch { }.collect { _uiScalePercent.value = it }
         }
         viewModelScope.launch {
-            store.logoSource.collect { _logoSource.value = it }
+            store.logoSource.catch { }.collect { _logoSource.value = it }
         }
         viewModelScope.launch {
-            pictureMigrationDone.await()
-            store.picAiUpscale.collect { _pictureSettings.value = _pictureSettings.value.copy(aiUpscale = it) }
+            pictureResetDone.await()
+            store.picAiUpscale.catch { }.collect { _pictureSettings.value = _pictureSettings.value.copy(aiUpscale = it) }
         }
         viewModelScope.launch {
-            pictureMigrationDone.await()
-            store.picUpscaleLevel.collect { _pictureSettings.value = _pictureSettings.value.copy(upscaleLevel = it) }
+            pictureResetDone.await()
+            store.picUpscaleLevel.catch { }.collect { _pictureSettings.value = _pictureSettings.value.copy(upscaleLevel = it) }
         }
         viewModelScope.launch {
-            pictureMigrationDone.await()
-            store.picDeband.collect { _pictureSettings.value = _pictureSettings.value.copy(deband = it) }
+            pictureResetDone.await()
+            store.picDeband.catch { }.collect { _pictureSettings.value = _pictureSettings.value.copy(deband = it) }
         }
         viewModelScope.launch {
-            pictureMigrationDone.await()
-            store.picDebandParams.collect { _pictureSettings.value = _pictureSettings.value.copy(debandParams = it) }
+            pictureResetDone.await()
+            store.picDebandParams.catch { }.collect { _pictureSettings.value = _pictureSettings.value.copy(debandParams = it) }
         }
         viewModelScope.launch {
-            pictureMigrationDone.await()
-            store.picSharpness.collect { _pictureSettings.value = _pictureSettings.value.copy(sharpness = it) }
+            pictureResetDone.await()
+            store.picSharpness.catch { }.collect { _pictureSettings.value = _pictureSettings.value.copy(sharpness = it) }
         }
-        // 画质默认一次性迁移（2026-12-13 低配流畅优先，合并 #292 迁移）：
-        // 画质低配（<3GB，见 isPictureLowEndDevice）写流畅优先值
-        // （超分/去色带/S 形/Anime4K 关、锐度 1.0，色彩/插帧等保留），
-        // 新装低配和被 #292 写重的老装低配都只跑这一次，之后手动改动
-        // 永远优先、永不复写；高配照旧 #292 重默认（没跑过才写，跑过
-        // 一个字不动）。#298 的 <2GB 判定把 2GB 档电视误判高配、旧标记
-        // 已置位，所以这次换 v2 新标记重跑一次（AppStore 内说明）。
-        // 判定在这里，写入逻辑在 AppStore.migratePictureDefaultsForDevice
-        // 一次原子 edit 里，标记同批置位，不会先重后轻打架。
-        // 收藏/源/滑动条/音效不动。迁移完成才放行上面的画质收集器
-        // （pictureMigrationDone），面板打开看到的就是迁移后的实际存盘值。
+        // 画质重置（2026-12-15 纯手动）：崩溃重启无条件清回初始全关；
+        // 否则一次性清回全关（旧存盘值是历次迁移写进去的，不是用户手动
+        // 选择，更新后不要又是以前设置），标记置位后永不再清，手动选择
+        // 保持。重置在 AppStore 一次原子 edit 里完成；完成前画质收集器
+        // 被 pictureResetDone 门控，旧重链不会先挂上。收藏/源/音效不动。
         viewModelScope.launch {
             try {
-                store.migratePictureDefaultsForDevice(isPictureLowEndDevice)
+                if (crashRestartPending) store.resetPictureToInitial()
+                else store.resetPictureToInitialOnce()
+            } catch (e: Exception) {
+                Log.w("IptvViewModel", "picture reset failed: ${e.message}")
             } finally {
-                if (!pictureMigrationDone.isCompleted) pictureMigrationDone.complete(Unit)
+                if (!pictureResetDone.isCompleted) pictureResetDone.complete(Unit)
             }
         }
         viewModelScope.launch {
-            pictureMigrationDone.await()
-            store.picDenoise.collect { _pictureSettings.value = _pictureSettings.value.copy(denoise = it) }
+            pictureResetDone.await()
+            store.picDenoise.catch { }.collect { _pictureSettings.value = _pictureSettings.value.copy(denoise = it) }
         }
         viewModelScope.launch {
-            pictureMigrationDone.await()
-            store.picSigmoid.collect { _pictureSettings.value = _pictureSettings.value.copy(sigmoid = it) }
+            pictureResetDone.await()
+            store.picSigmoid.catch { }.collect { _pictureSettings.value = _pictureSettings.value.copy(sigmoid = it) }
         }
         viewModelScope.launch {
-            pictureMigrationDone.await()
-            store.picAnime4k.collect { _pictureSettings.value = _pictureSettings.value.copy(anime4k = it) }
+            pictureResetDone.await()
+            store.picAnime4k.catch { }.collect { _pictureSettings.value = _pictureSettings.value.copy(anime4k = it) }
         }
         viewModelScope.launch {
-            pictureMigrationDone.await()
-            store.picColorPreset.collect { _pictureSettings.value = _pictureSettings.value.copy(colorPreset = it) }
+            pictureResetDone.await()
+            store.picColorPreset.catch { }.collect { _pictureSettings.value = _pictureSettings.value.copy(colorPreset = it) }
         }
         viewModelScope.launch {
-            pictureMigrationDone.await()
-            store.picMemc.collect { _pictureSettings.value = _pictureSettings.value.copy(memc = it) }
+            pictureResetDone.await()
+            store.picMemc.catch { }.collect { _pictureSettings.value = _pictureSettings.value.copy(memc = it) }
         }
         // 音效设置：存盘值读回来（第一次打开全是默认值：全关、预设原声）。
         // 先跑一次音乐厅、人声增强的布尔→档位迁移，再开始收数。
         viewModelScope.launch { store.migrateAudioConcertHall() }
         viewModelScope.launch { store.migrateAudioVocalBoost() }
         viewModelScope.launch {
-            store.audioSurround.collect { _audioSettings.value = _audioSettings.value.copy(surroundLevel = it) }
+            store.audioSurround.catch { }.collect { _audioSettings.value = _audioSettings.value.copy(surroundLevel = it) }
         }
         viewModelScope.launch {
-            store.audioConcertHall.collect {
+            store.audioConcertHall.catch { }.collect {
                 val level = it.takeIf { v -> v in setOf("OFF", "LOW", "MEDIUM", "HIGH") } ?: "OFF"
                 _audioSettings.value = _audioSettings.value.copy(concertHallLevel = level)
             }
         }
         viewModelScope.launch {
-            store.audioReverbDelay.collect {
+            store.audioReverbDelay.catch { }.collect {
                 val level = it.takeIf { v -> v in setOf("OFF", "LOW", "MEDIUM", "HIGH") } ?: "OFF"
                 _audioSettings.value = _audioSettings.value.copy(reverbDelay = level)
             }
         }
         viewModelScope.launch {
-            store.audioEchoDelay.collect {
+            store.audioEchoDelay.catch { }.collect {
                 val level = it.takeIf { v -> v in setOf("OFF", "LOW", "MEDIUM", "HIGH") } ?: "OFF"
                 _audioSettings.value = _audioSettings.value.copy(echoDelay = level)
             }
         }
         viewModelScope.launch {
-            store.audioVocalBoost.collect {
+            store.audioVocalBoost.catch { }.collect {
                 val level = it.takeIf { v -> v in setOf("OFF", "LOW", "MEDIUM", "HIGH") } ?: "OFF"
                 _audioSettings.value = _audioSettings.value.copy(vocalBoost = level)
             }
         }
         viewModelScope.launch {
-            store.audioVolumeLeveling.collect { _audioSettings.value = _audioSettings.value.copy(volumeLeveling = it) }
+            store.audioVolumeLeveling.catch { }.collect { _audioSettings.value = _audioSettings.value.copy(volumeLeveling = it) }
         }
         viewModelScope.launch {
-            store.audioPreset.collect { _audioSettings.value = _audioSettings.value.copy(preset = it) }
+            store.audioPreset.catch { }.collect { _audioSettings.value = _audioSettings.value.copy(preset = it) }
         }
         // V1.2 三个新字段：存盘值读回来（新装/老存档没存过就是自动/中场/+0dB，旧设置照常）。
         viewModelScope.launch {
-            store.audioRenderMode.collect {
+            store.audioRenderMode.catch { }.collect {
                 val level = it.takeIf { v -> v in setOf("AUTO", "COMPAT", "GEEK") } ?: "AUTO"
                 _audioSettings.value = _audioSettings.value.copy(renderMode = level)
             }
         }
         viewModelScope.launch {
-            store.audioSpaceLevel.collect {
+            store.audioSpaceLevel.catch { }.collect {
                 val level = it.takeIf { v -> v in setOf("NEAR", "MID", "FAR") } ?: "MID"
                 _audioSettings.value = _audioSettings.value.copy(spaceLevel = level)
             }
         }
         viewModelScope.launch {
-            store.audioVolumeGainDb.collect {
+            store.audioVolumeGainDb.catch { }.collect {
                 _audioSettings.value = _audioSettings.value.copy(volumeGainDb = it.coerceIn(0, 12))
             }
         }
         viewModelScope.launch {
-            store.audioTier2ProbeResult.collect {
+            store.audioTier2ProbeResult.catch { }.collect {
                 _audioTier2ProbeResult.value = it
                 refreshTier2ProbeFailed()
             }
         }
         viewModelScope.launch {
-            store.audioTier2ProbeVersion.collect {
+            store.audioTier2ProbeVersion.catch { }.collect {
                 _audioTier2ProbeVersion.value = it
                 refreshTier2ProbeFailed()
             }
         }
         viewModelScope.launch {
-            store.audioTier1ParallelProbeResult.collect {
+            store.audioTier1ParallelProbeResult.catch { }.collect {
                 _audioTier1ParallelProbeResult.value = it
                 refreshTier1ParallelProbePassed()
             }
         }
         viewModelScope.launch {
-            store.audioTier1ParallelProbeVersion.collect {
+            store.audioTier1ParallelProbeVersion.catch { }.collect {
                 _audioTier1ParallelProbeVersion.value = it
                 refreshTier1ParallelProbePassed()
             }
         }
         viewModelScope.launch {
-            store.showChannelNumbers.collect { _showChannelNumbers.value = it }
+            store.showChannelNumbers.catch { }.collect { _showChannelNumbers.value = it }
         }
         viewModelScope.launch {
-            store.epgUpdateOnStart.collect { _epgUpdateOnStart.value = it }
+            store.epgUpdateOnStart.catch { }.collect { _epgUpdateOnStart.value = it }
         }
         viewModelScope.launch {
-            store.epgUpdateOnChange.collect { _epgUpdateOnChange.value = it }
+            store.epgUpdateOnChange.catch { }.collect { _epgUpdateOnChange.value = it }
         }
         viewModelScope.launch {
             _reservations.value = store.reservations()
@@ -935,6 +945,11 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     // 换台默认弹信息栏：启动那次是 showInfo=false（全屏干净），换台要显示台名/节目
     // （2026-12-07 用户纠正：#218 改成默认 false 是错的，换台也要显示信息栏）。
     fun switchChannel(channel: Channel, line: Int = 0, showInfo: Boolean = true, autoReturnEngine: Boolean = true) {
+        // 手动换台 = 新一轮：出错换引擎的“只换一次”重新武装，提示不说谎。
+        errorEngineSwitchDone = false
+        // mpv 播放开始就立崩溃标记（正常启动路径也覆盖，不只手动切引擎）：
+        // 之后真崩了，下次启动能识别异常退出进初始 mpv。
+        if (_engine.value == Engine.MPV) setMpvCrashMarker(true)
         // 手动换台时切回 mpv：之前 mpv 播不了回退到 Media3 了，换个台就试回 mpv；
         // mpv 连着 3 次播不出来就不自动切了，留在 Media3，等用户手动点“切 mpv”。
         // 出错自动换线路（tryNextLineOnError）不走这里，免得错误处理里又切引擎。
@@ -1016,8 +1031,10 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     fun onLinePlaying() {
         errorLineStart = -1
         errorEngineSwitchDone = false
-        // 播出来了：启动算起稳了，启动崩溃计数清零。
-        resetLaunchCrashCount()
+        // mpv 出画面：崩溃标记立住（崩了下次进初始 mpv）。连续崩溃计数
+        // 不在这里清——起稳要持续播放 10 秒（onStablePlayback），
+        // 出一帧就崩的循环才能被计数抓住。
+        if (_engine.value == Engine.MPV) setMpvCrashMarker(true)
         // mpv 播出来了：连败清零，也不是“从 mpv 回退过来”的状态了。
         if (_engine.value == Engine.MPV) {
             mpvFailStreak = 0
@@ -1762,18 +1779,6 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- 设置 ----------
 
-    /** 启动回退专用：上次 mpv 没正常退出，强制回 Media3。
-     *  不走 setEngine（直接改状态 + 通知控制器，启动回退不能被切引擎中的状态拦住）。
-     *  启动时控制器不在切引擎，switchEngine 会直接接受。 */
-    private fun fallbackEngineToMedia3() {
-        viewModelScope.launch { store.setEngine(Engine.MEDIA3) }
-        setMpvCrashMarker(false)
-        errorLineStart = -1
-        _engine.value = Engine.MEDIA3
-        clampFocusedButton()
-        onEngineChange?.invoke(Engine.MEDIA3)
-    }
-
     fun setEngine(engine: Engine, manual: Boolean = true) {
         // 已经是这个引擎：不用切，直接返回（免得控制器以“同引擎”拒绝，
         // MainActivity 那边还弹“正在切换，请稍等”）。
@@ -1787,9 +1792,12 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         // 下次换台别再自动切回 mpv。手动切回 mpv 时连败也清零，再按 3 次逻辑重算。
         if (manual) {
             fellBackFromMpv = false
+            errorEngineSwitchDone = false
             if (engine == Engine.MPV) mpvFailStreak = 0
+            // 只有手动选择才落盘；出错回退/自动切回不改写存盘偏好，
+            // 下次启动仍尊重用户存的引擎。
+            viewModelScope.launch { store.setEngine(engine) }
         }
-        viewModelScope.launch { store.setEngine(engine) }
         // 切到 mpv 就立标记；切回 Media3 就清掉。崩了没机会清，下次启动就知道回退。
         setMpvCrashMarker(engine == Engine.MPV)
         // 换引擎后在新引擎上从头试线路。

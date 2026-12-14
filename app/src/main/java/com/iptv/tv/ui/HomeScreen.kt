@@ -148,7 +148,9 @@ fun HomeScreen(vm: IptvViewModel) {
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        items(groups.size, key = { groups[it] }) { index ->
+                        // key 带下标：源里真有分组叫「我的收藏」时会和置顶的收藏组重名，
+                        // 只用组名作 key 会重复 key 崩溃；带上下标保证唯一，显示不变。
+                        items(groups.size, key = { "${it}_${groups[it]}" }) { index ->
                             val group = groups[index]
                             CategoryRow(
                                 name = group,

@@ -58,8 +58,8 @@ import kotlin.math.roundToInt
  * （大厅自带充裕空间反射，不再叠加延迟；核心同样忽略存量值），遥控左右/OK
  * 或触屏点灰行只弹提示、不改值，存量档位保留不清零；小型室内/关时两行可操作
  * （关时选混响延迟是预存档位，切到小型室内即生效）。
- * Tier2 探测已确认失败时“极客”小片变灰：点它/遥控移到它只弹
- * “当前设备不支持极客模式，已使用兼容模式”，不改存量渲染模式。
+ * “极客”小片永远可选、永不变灰：Tier2 探测失败也不灰锁，照常存下极客，
+ * 实际层级由 ViewModel/核心解析时自动降 Tier1（兼容链），面板不拦。
  * 空间感远场在直播时也允许选（不灰锁）：核心限制混响尾音，ViewModel 弹提示。
  * 增益滑杆：左右 ±1dB 钳住两端不循环，手机点/拖轨道跳到所点位置，改完即生效。
  */
@@ -77,13 +77,10 @@ fun AudioPanel(
     val surroundOn = settings.surroundLevel != "OFF"
     // 殿堂级互斥：中型剧场/大型大厅自带充裕空间反射，混响延迟+声音延迟灰锁。
     val hallBlocksDelays = settings.concertHallLevel == "MEDIUM" || settings.concertHallLevel == "HIGH"
-    // Tier2 探测已确认失败（同版本缓存）：极客小片变灰，尝试选只弹提示。
-    val geekBlocked by vm.audioTier2ProbeFailed.collectAsState()
+    // 极客永不灰锁：不再读 Tier2 探测失败状态来灰小片/拦选择；
+    // 探测失败时实际层级由 ViewModel/核心自动降 Tier1，面板照常让选、照常存。
     fun promptHallBlocksDelays() {
         vm.showStatus("大厅自带充裕空间反射，无需额外叠加延迟")
-    }
-    fun promptGeekBlocked() {
-        vm.showStatus("当前设备不支持极客模式，已使用兼容模式")
     }
     fun change(s: AudioSettings) = onSettingChange(s)
     fun cycleOption(options: List<Pair<String, String>>, current: String, delta: Int, onSelect: (String) -> Unit) {
@@ -91,10 +88,9 @@ fun AudioPanel(
         onSelect(options[(idx + delta + options.size) % options.size].first)
     }
     fun selectRenderMode(level: String) {
-        // 极客已确认不支持：触屏点/遥控移到都只弹提示，不改存量渲染模式
-        // （之前存的极客也保留，实际层级由 ViewModel 解析降 Tier1）。
-        if (level == "GEEK" && geekBlocked) promptGeekBlocked()
-        else change(settings.copy(renderMode = level))
+        // 极客永远可选：触屏点/遥控移到都照常存下，不灰锁、不弹提示；
+        // Tier2 探测失败时实际层级由 ViewModel 解析降 Tier1。
+        change(settings.copy(renderMode = level))
     }
     fun selectSurroundLevel(level: String) {
         // 选了某档环绕就关掉音乐厅（互斥）；选“关”不动音乐厅。
@@ -135,8 +131,7 @@ fun AudioPanel(
         vm.setAudioRows(
             listOf(
                 IptvViewModel.PanelRowAction(
-                    // 渲染模式行：左右/OK 移到极客且探测已失败时，selectRenderMode
-                    // 拦下只弹提示、停在当前档（反方向仍可移开，不会卡死）。
+                    // 渲染模式行：左右/OK 在自动/兼容/极客之间移，极客永不灰锁。
                     onActivate = { cycleOption(AudioSettings.RENDER_MODE_LEVELS, settings.renderMode, 1, ::selectRenderMode) },
                     onCycle = { cycleOption(AudioSettings.RENDER_MODE_LEVELS, settings.renderMode, it, ::selectRenderMode) },
                 ),
@@ -243,12 +238,11 @@ fun AudioPanel(
                     ) {
                         LabelWithNote(label = "音效渲染模式", note = "自动按设备性能选择")
                         Spacer(Modifier.height(10.dp))
+                        // 极客永不灰锁：不传 disabledValues，三片永远可选。
                         CompactChipRow(
                             options = AudioSettings.RENDER_MODE_LEVELS,
                             selected = settings.renderMode,
                             enabled = true,
-                            // 探测失败只灰极客一片，自动/兼容照常；点灰片走提示。
-                            disabledValues = if (geekBlocked) setOf("GEEK") else emptySet(),
                             onSelect = ::selectRenderMode,
                         )
                     }
@@ -556,7 +550,7 @@ private fun AudioSwitchRow(
 
 /** 紧凑选项行：小片贴着文字、不拉宽（和画质面板 OptionRow 的等宽拉伸不一样）；
  *  触屏直接点选项，遥控左右在选项之间移。
- *  enabled=false 是整行灰显（alpha）；disabledValues 是单片灰显（如极客）。
+ *  enabled=false 是整行灰显（alpha）；disabledValues 是单片灰显（当前无行在用，极客永不灰锁）。
  *  小片始终可点：灰行/灰片的点按交给 onSelect 守卫处理（弹提示或静默拦住），
  *  这样触屏点灰项也有反馈，和遥控左右/OK 的提示行为一致。 */
 @Composable
