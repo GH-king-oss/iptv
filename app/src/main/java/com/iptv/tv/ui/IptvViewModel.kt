@@ -1779,8 +1779,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     // ---------- 设置 ----------
 
     fun setEngine(engine: Engine, manual: Boolean = true) {
-        // 已经是这个引擎：不用切，直接返回（免得控制器以“同引擎”拒绝，
-        // MainActivity 那边还弹“正在切换，请稍等”）。
+        // 已经是这个引擎：不用切，直接返回。
         if (engine == _engine.value) return
         // 控制器正在切引擎：这次先不执行，状态不改，等这次切完再点。
         // 只拦切的那一两秒（出画面/报错就放开），没有原来 15 秒定时锁，

@@ -109,13 +109,11 @@ class MainActivity : ComponentActivity() {
             controller.play(channel.urls.getOrNull(line) ?: channel.urls.first())
         }
         vm.onEngineChange = { engine ->
-            val accepted = controller.switchEngine(
+            controller.switchEngine(
                 if (engine == Engine.MEDIA3) PlayerController.EngineKind.MEDIA3
                 else PlayerController.EngineKind.MPV
             )
-            // 控制器也拦了一道（正在切）：提示等一下。正常走不到这里，
-            // ViewModel 切之前已经问过 controller.isSwitching，正在切就不会调过来。
-            if (!accepted) vm.showStatus("正在切换，请稍等")
+            // 正在切时控制器直接拒绝，不弹提示（2026-12-15 用户要求去掉）。
         }
         // ViewModel 切引擎前问一句控制器是不是正在切（正在切就这次不执行，状态不改）。
         // 切完立刻放开，没有 15 秒定时锁，随意切换。
