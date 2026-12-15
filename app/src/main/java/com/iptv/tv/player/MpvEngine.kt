@@ -270,6 +270,12 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             // 实测单用它就能播）；别加 allowed_segment_extensions，那是 ffmpeg 7.0
             // 才有的新选项，mpv 0.1.12 带的老 ffmpeg 不认，整个设置会失效。
             mpv.setOptionString("demuxer-lavf-o", "extension_picky=0")
+            // 直播探测上限：probesize 1MiB、analyzeduration 1 秒，首帧更快；
+            // 用 mpv 原生选项（analyzeduration 单位秒），不塞进 demuxer-lavf-o，
+            // 免得无后缀 HLS 的 loadfile 单文件参数覆盖掉。风险：极少数怪源
+            // 探测不全可能报错/无声，手动换线路（用户 2026-12-15 批准只改这项）。
+            mpv.setOptionString("demuxer-lavf-probesize", "1048576")
+            mpv.setOptionString("demuxer-lavf-analyzeduration", "1")
         }
 
         // BaseMPVView 的另外两个抽象方法：初始化后选项、属性观察。

@@ -3,6 +3,9 @@ package com.iptv.tv.ui
 import android.app.Activity
 import android.app.ActivityManager
 import android.content.Context
+import android.graphics.Point
+import android.util.DisplayMetrics
+import android.view.WindowManager
 import android.net.Uri
 import android.content.ActivityNotFoundException
 import android.opengl.EGL14
@@ -354,13 +357,98 @@ private fun deviceInfoLines(context: Context): List<Pair<String, String>> {
             Build.SUPPORTED_ABIS.firstOrNull(),
         ),
     )
-    return listOf(
-        "设备型号" to joinKnown(listOf(Build.MANUFACTURER, Build.MODEL), " "),
-        "系统" to "Android ${Build.VERSION.RELEASE}（API ${Build.VERSION.SDK_INT}）",
-        "运行内存" to ram,
-        "存储空间" to storage,
-        "CPU" to cpu,
+    val board = joinKnown(
+        listOf(
+            Build.BOARD,
+            Build.HARDWARE?.takeIf { it != Build.BOARD },
+        ),
     )
+    return listOf(
+        "型号" to joinKnown(listOf(Build.MANUFACTURER, Build.MODEL), " "),
+        "主板" to board,
+        "CPU" to cpu,
+        // GPU 行在界面层异步插入 CPU 之后（离屏 EGL 后台读）。
+        "安卓版本" to "Android ${Build.VERSION.RELEASE}（API ${Build.VERSION.SDK_INT}）",
+        "内存" to ram,
+        "储存" to storage,
+    )
+}
+
+/** 显示屏信息：分辨率/刷新率/尺寸估算/HDR，全部系统读回，读不到显示未知。
+ *  面板厂商/代码只在系统属性里真有值时才显示一行，绝不编。 */
+private fun displayInfoLines(context: Context): List<Pair<String, String>> {
+    val wm = context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+    @Suppress("DEPRECATION")
+    val display = wm?.defaultDisplay
+    val metrics = DisplayMetrics()
+    @Suppress("DEPRECATION")
+    display?.getRealMetrics(metrics)
+    val realSize = Point().also { display?.getRealSize(it) }
+    val mode = runCatching { display?.mode }.getOrNull()
+    val physW = mode?.physicalWidth?.takeIf { it > 0 } ?: realSize.x
+    val physH = mode?.physicalHeight?.takeIf { it > 0 } ?: realSize.y
+    val resolution = if (physW > 0 && physH > 0) "${physW}×${physH}" else "未知"
+    val currentHz = (mode?.refreshRate ?: display?.refreshRate ?: 0f)
+    val supportedHz = runCatching {
+        display?.supportedModes?.map { kotlin.math.round(it.refreshRate).toInt() }
+            ?.filter { it > 0 }?.distinct()?.sorted().orEmpty()
+    }.getOrDefault(emptyList())
+    val refresh = when {
+        currentHz > 0 && supportedHz.isNotEmpty() ->
+            "当前 ${kotlin.math.round(currentHz)}Hz · 支持 ${supportedHz.joinToString("/") { "${it}Hz" }}"
+        currentHz > 0 -> "当前 ${kotlin.math.round(currentHz)}Hz"
+        else -> "未知"
+    }
+    val sizeInch = if (metrics.xdpi > 0 && metrics.ydpi > 0 && physW > 0 && physH > 0) {
+        val wIn = physW / metrics.xdpi
+        val hIn = physH / metrics.ydpi
+        kotlin.math.sqrt(wIn * wIn + hIn * hIn)
+    } else 0f
+    val screenSize = if (sizeInch in 5f..120f) {
+        "约 ${kotlin.math.round(sizeInch)} 英寸（估算）"
+    } else "未知"
+    val hdr = if (Build.VERSION.SDK_INT >= 24) {
+        runCatching {
+            val types = display?.hdrCapabilities?.supportedHdrTypes?.toList().orEmpty()
+            val names = types.map {
+                when (it) {
+                    1 -> "Dolby Vision"
+                    2 -> "HDR10"
+                    3 -> "HLG"
+                    4 -> "HDR10+"
+                    else -> "类型$it"
+                }
+            }
+            if (names.isEmpty()) "不支持" else names.joinToString(" / ")
+        }.getOrDefault("未知")
+    } else "系统不支持读回"
+    val lines = mutableListOf(
+        "分辨率" to resolution,
+        "刷新率" to refresh,
+        "屏幕尺寸" to screenSize,
+        "HDR" to hdr,
+    )
+    panelProperty()?.let { lines += "面板" to it }
+    return lines
+}
+
+/** 试读面板相关系统属性（厂商偶尔写入）；无真实值返回 null 不显示。 */
+private fun panelProperty(): String? {
+    val keys = listOf(
+        "ro.panel.name", "ro.vendor.panel.name", "ro.boot.panel",
+        "ro.lcd.panel", "ro.vendor.lcd.panel", "persist.vendor.lcd.panel",
+        "ro.display.panel", "ro.vendor.display.panel",
+    )
+    val get = runCatching {
+        val cls = Class.forName("android.os.SystemProperties")
+        cls.getMethod("get", String::class.java)
+    }.getOrNull() ?: return null
+    for (k in keys) {
+        val v = runCatching { get.invoke(null, k) as? String }.getOrNull()
+            ?.trim()?.takeIf { it.isNotEmpty() && it != "unknown" }
+        if (v != null) return v
+    }
+    return null
 }
 
 /** GPU 渲染器/厂商字符串缓存：进程内只读一次。 */
@@ -557,12 +645,10 @@ fun SettingsScreen(vm: IptvViewModel) {
                         ) {
                             Text(text = "关于本机", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.height(12.dp))
-                            AboutLine("App 版本", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
-                            AboutLine("播放器", "mpv 0.1.12（默认）/ Media3 1.11.1")
-                            // 设备信息打开页面算一次（内存/存储可用量随打开刷新）；
-                            // GPU 走离屏 EGL 后台读、进程内缓存，不堵界面。
+                            // 顺序：型号/主板/CPU/GPU/安卓版本/内存/储存，
+                            // 下面显示屏：分辨率/刷新率/屏幕尺寸/HDR。
+                            // 设备信息打开页面算一次；GPU 离屏 EGL 后台读。
                             val deviceLines = remember(context) { deviceInfoLines(context) }
-                            deviceLines.forEach { (k, v) -> AboutLine(k, v) }
                             var gpuInfo by remember { mutableStateOf(GpuInfoCache.value ?: "读取中…") }
                             LaunchedEffect(Unit) {
                                 if (GpuInfoCache.value == null) {
@@ -571,7 +657,18 @@ fun SettingsScreen(vm: IptvViewModel) {
                                     }
                                 }
                             }
-                            AboutLine("GPU", gpuInfo)
+                            deviceLines.forEach { (k, v) ->
+                                AboutLine(k, v)
+                                if (k == "CPU") AboutLine("GPU", gpuInfo)
+                            }
+                            Spacer(Modifier.height(14.dp))
+                            Text(text = "显示屏", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(8.dp))
+                            val displayLines = remember(context) { displayInfoLines(context) }
+                            displayLines.forEach { (k, v) -> AboutLine(k, v) }
+                            Spacer(Modifier.height(14.dp))
+                            AboutLine("App 版本", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+                            AboutLine("播放器", "mpv 0.1.12（默认）/ Media3 1.11.1")
                             Spacer(Modifier.height(14.dp))
                             Text(text = "设置备份", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.height(8.dp))
