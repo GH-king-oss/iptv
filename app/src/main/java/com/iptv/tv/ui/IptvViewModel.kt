@@ -25,7 +25,6 @@ import com.iptv.tv.data.Programme
 import com.iptv.tv.data.Reservation
 import com.iptv.tv.data.ReservationReceiver
 import com.iptv.tv.data.SourceEntry
-import com.iptv.tv.data.SourceKind
 import com.iptv.tv.util.dayOffset
 import com.iptv.tv.util.fmtDateApi
 import com.iptv.tv.util.startOfToday
@@ -855,8 +854,10 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     /** 状态提示：多条失败不互相覆盖，换行拼在一起，弹窗一次看全。
      *  拼完重计时 3 秒（除非累积文字里有“直播源加载失败”——报错条不自动消失）。 */
     private fun reportStatus(msg: String) {
+        // 已有提示在显示时只拼文字、不重置出现时间：反复拼条不能把
+        // 3 秒消失期限一再往后推（异常退出提示挂住不消失的教训）。
+        if (_status.value == null) _statusShownAt.value = System.currentTimeMillis()
         _status.value = _status.value?.let { "$it\n$msg" } ?: msg
-        _statusShownAt.value = System.currentTimeMillis()
         restartStatusTimer()
     }
 
@@ -866,9 +867,11 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         statusJob?.cancel()
         val text = _status.value ?: return
         if (text.contains("直播源加载失败")) return
+        val shownAt = _statusShownAt.value
         statusJob = viewModelScope.launch {
-            delay(3000)
-            _status.value = null
+            val remain = 3000L - (System.currentTimeMillis() - shownAt)
+            if (remain > 0) delay(remain)
+            if (_statusShownAt.value == shownAt) clearStatus()
         }
     }
 

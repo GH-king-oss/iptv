@@ -428,6 +428,13 @@ class MainActivity : ComponentActivity() {
                 if (System.currentTimeMillis() - statusShownAt < 3000L) {
                     FrostedStatusToast(text = status!!)
                 }
+                // 界面层独立计时兜底：不依赖 ViewModel 时钟/计时任务，
+                // 到期直接清状态（异常退出提示必须 3 秒消失）。
+                LaunchedEffect(status, statusShownAt) {
+                    val remain = 3000L - (System.currentTimeMillis() - statusShownAt)
+                    if (remain > 0) delay(remain)
+                    vm.clearStatus()
+                }
             }
             }
         }

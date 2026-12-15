@@ -35,7 +35,6 @@ import com.iptv.tv.data.Programme
 import com.iptv.tv.theme.IptvColors
 import com.iptv.tv.theme.MenuScrim
 import com.iptv.tv.theme.dSlashFocus
-import com.iptv.tv.theme.sheerPanel
 import com.iptv.tv.util.dayOffset
 import com.iptv.tv.util.fmtClock
 import com.iptv.tv.util.fmtDateLabel

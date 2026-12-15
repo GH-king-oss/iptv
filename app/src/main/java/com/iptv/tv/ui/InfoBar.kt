@@ -39,7 +39,6 @@ import com.iptv.tv.data.Programme
 import com.iptv.tv.data.Reservation
 import com.iptv.tv.player.StreamInfo
 import com.iptv.tv.theme.IptvColors
-import com.iptv.tv.theme.dSlashFocus
 import com.iptv.tv.theme.sheerPanel
 import com.iptv.tv.util.fmtHhMm
 

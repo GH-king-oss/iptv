@@ -19,7 +19,17 @@ import java.io.InputStreamReader
 object PlaylistParser {
 
     fun parse(input: InputStream, sourceName: String): List<Channel> {
-        val text = BufferedReader(InputStreamReader(input, Charsets.UTF_8)).readText()
+        // 大小上限：坏源/误填大文件不能把内存读爆（正常直播源远小于此）。
+        val reader = BufferedReader(InputStreamReader(input, Charsets.UTF_8))
+        val sb = StringBuilder()
+        val buf = CharArray(64 * 1024)
+        while (true) {
+            val n = reader.read(buf)
+            if (n < 0) break
+            sb.append(buf, 0, n)
+            if (sb.length > 20 * 1024 * 1024) error("直播源文件过大")
+        }
+        val text = sb.toString()
         return if (text.trimStart().startsWith("#EXTM3U")) parseM3u(text) else parseTxt(text)
     }
 

@@ -279,12 +279,7 @@ class AppStore(private val context: Context) {
     suspend fun setPicUpscaleLevel(v: String) = context.dataStore.edit { it[PIC_UPSCALE_LEVEL] = v }
     suspend fun setPicDeband(v: String) = context.dataStore.edit { it[PIC_DEBAND] = v }
     suspend fun setPicDebandParams(v: String) = context.dataStore.edit { it[PIC_DEBAND_PARAMS] = v }
-    suspend fun setPicSharpnessMigrated() = context.dataStore.edit { it[PIC_SHARPNESS_MIGRATED] = true }
-    val picSharpnessMigrated: Flow<Boolean> = context.dataStore.data.map { it[PIC_SHARPNESS_MIGRATED] ?: false }
-    suspend fun setPicAiDefaultMigrated() = context.dataStore.edit { it[PIC_AI_DEFAULT_MIGRATED] = true }
-    val picAiDefaultMigrated: Flow<Boolean> = context.dataStore.data.map { it[PIC_AI_DEFAULT_MIGRATED] ?: false }
     suspend fun setPicSharpness(v: String) = context.dataStore.edit { it[PIC_SHARPNESS] = v }
-    suspend fun setPicDenoise(v: String) = context.dataStore.edit { it[PIC_DENOISE] = v }
     suspend fun setPicSigmoid(v: Boolean) = context.dataStore.edit { it[PIC_SIGMOID] = v }
     suspend fun setPicAnime4k(v: String) = context.dataStore.edit { it[PIC_ANIME4K] = v }
     suspend fun setPicColorPreset(v: String) = context.dataStore.edit { it[PIC_COLOR_PRESET] = v }

@@ -509,20 +509,12 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
 
     /** APK 里 assets/shaders 下的着色器文件（首次用时拷到 mpv 配置目录）。 */
     private val SHADER_ASSETS = listOf(
-        "shaders/FSRCNNX_x2_8-0-4-1.glsl",
-        "shaders/FSRCNNX_x2_16-0-4-1.glsl",
         "shaders/KrigBilateral.glsl",
         "shaders/ravu-lite-ar-r4.glsl",
         "shaders/ravu-lite-ar-r4-force.glsl",
         "shaders/sigmoid-weak.glsl",
         "shaders/sigmoid-mid.glsl",
         "shaders/sigmoid-strong.glsl",
-        "shaders/ArtCNN_C4F16_DS.glsl",
-        "shaders/nlmeans_weak.glsl",
-        "shaders/nlmeans_medium.glsl",
-        "shaders/nlmeans_strong.glsl",
-        "shaders/CAS.glsl",
-        "shaders/CAS_0.3.glsl",
         "shaders/CAS_0.5.glsl",
         "shaders/CAS_0.8.glsl",
         "shaders/CAS_1.0.glsl",
@@ -530,10 +522,6 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         "shaders/anime4k/Anime4K_Restore_CNN_M.glsl",
         "shaders/anime4k/Anime4K_Restore_CNN_Soft_M.glsl",
         "shaders/anime4k/Anime4K_Upscale_CNN_x2_M.glsl",
-        "shaders/anime4k/Anime4K_Upscale_CNN_x2_S.glsl",
-        "shaders/anime4k/Anime4K_AutoDownscalePre_x2.glsl",
-        "shaders/anime4k/Anime4K_AutoDownscalePre_x4.glsl",
-        "shaders/anime4k/Anime4K_Upscale_Denoise_CNN_x2_M.glsl",
     )
 
     private fun shaderDir() = appContext.filesDir.resolve("mpv/shaders").apply { mkdirs() }
@@ -1958,7 +1946,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     }
 
     companion object {
-        private const val SHADER_VERSION = "17"
+        private const val SHADER_VERSION = "18"
         /** 旧版运行时合成 IR 的标记文件（仅供 cleanupLegacySyntheticIr 清理残留）。 */
         private const val IR_SYNTHETIC_MARKER = ".synthetic-ir"
         /** 首帧门控：等首帧+分辨率最长 8 秒（和控制器首帧看门狗同步）。 */

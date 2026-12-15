@@ -742,7 +742,10 @@ fun SettingsScreen(vm: IptvViewModel) {
                                 scope.launch(Dispatchers.IO) {
                                     val json = runCatching {
                                         context.contentResolver.openInputStream(uri)
-                                            ?.bufferedReader()?.use { it.readText() }
+                                            ?.bufferedReader()?.use { r ->
+                                                val s = r.readText()
+                                                if (s.length > 10 * 1024 * 1024) null else s
+                                            }
                                     }.getOrNull()
                                     withContext(Dispatchers.Main) {
                                         if (json.isNullOrBlank()) {
@@ -764,7 +767,9 @@ fun SettingsScreen(vm: IptvViewModel) {
                                     scope.launch(Dispatchers.IO) {
                                         val file = newestBackupFile(context)
                                         val json = file?.let {
-                                            runCatching { it.readText() }.getOrNull()
+                                            runCatching {
+                                                if (it.length() > 10L * 1024 * 1024) null else it.readText()
+                                            }.getOrNull()
                                         }
                                         withContext(Dispatchers.Main) {
                                             if (file != null && !json.isNullOrBlank()) {
