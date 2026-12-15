@@ -17,8 +17,8 @@ android {
         versionCode = 1
         versionName = "1.0"
 
-        // 电视以 arm64 为主，兼顾 32 位盒子与 x86_64 模拟器
-        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
+        // 只留 32 位与 64 位 ARM（用户 2026-12-15：去掉 x86），电视/手机均为 ARM。
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
 
     buildTypes {
