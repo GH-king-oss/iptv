@@ -481,7 +481,9 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         }.getOrNull()
         if (cached != null) {
             assetLogoMap = cached
-            prefetchAssetLogoThumbs(cached.values)
+            // 缩略图只在更新后首次（映射重建）预取：Coil 磁盘缓存
+            // 跨启动保留，每次打开再全量入队几百张解码会和起播
+            // 抢 CPU，黑屏等首帧（2026-12-15 #342 启动黑屏 6-7 秒）。
             return
         }
         val m = mutableMapOf<String, String>()
