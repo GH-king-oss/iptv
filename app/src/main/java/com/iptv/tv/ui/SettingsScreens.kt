@@ -597,6 +597,9 @@ fun SettingsScreen(vm: IptvViewModel) {
                     }
                 }
                 Spacer(Modifier.width(32.dp))
+                // 关于本机遥控滚动：信息行也进遥控行列，下键逐段滑到
+                // 显示屏/备份/退出，上键滑回；触控滑动不变。
+                val aboutScrollState = rememberScrollState()
                 // 右侧面板
                 Column(
                     Modifier
@@ -641,7 +644,7 @@ fun SettingsScreen(vm: IptvViewModel) {
                             }
                         }
                         "关于本机" -> Column(
-                            Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                            Modifier.fillMaxSize().verticalScroll(aboutScrollState),
                         ) {
                             Text(text = "关于本机", color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.height(12.dp))
@@ -782,9 +785,24 @@ fun SettingsScreen(vm: IptvViewModel) {
                                     }
                                 }
                             }
+                            // 遥控行：0 设备信息、1 显示屏（只滚动不操作），
+                            // 2 导出、3 导入、4 退出。滚动跟随行号。
+                            LaunchedEffect(panelFocused, rowIndex) {
+                                if (panelFocused) {
+                                    val max = aboutScrollState.maxValue
+                                    val target = when (rowIndex) {
+                                        0 -> 0
+                                        1 -> max / 2
+                                        else -> max
+                                    }
+                                    aboutScrollState.animateScrollTo(target)
+                                }
+                            }
                             SideEffect {
                                 vm.setSettingsRows(
                                     listOf(
+                                        IptvViewModel.PanelRowAction(onActivate = {}, onCycle = {}),
+                                        IptvViewModel.PanelRowAction(onActivate = {}, onCycle = {}),
                                         IptvViewModel.PanelRowAction(
                                             onActivate = { doExport() },
                                             // 导出是操作行：左右不重复触发，只有 OK 才执行。
@@ -804,8 +822,8 @@ fun SettingsScreen(vm: IptvViewModel) {
                                 )
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                RowButton("导出设置备份", highlighted = panelFocused && rowIndex == 0) { doExport() }
-                                RowButton("导入设置备份", highlighted = panelFocused && rowIndex == 1) { doImport() }
+                                RowButton("导出设置备份", highlighted = panelFocused && rowIndex == 2) { doExport() }
+                                RowButton("导入设置备份", highlighted = panelFocused && rowIndex == 3) { doImport() }
                             }
                             if (showImport) {
                                 ImportBackupDialog(
@@ -821,7 +839,7 @@ fun SettingsScreen(vm: IptvViewModel) {
                                 )
                             }
                             Spacer(Modifier.height(20.dp))
-                            RowButton("退出 App", danger = true, highlighted = panelFocused && rowIndex == 2) {
+                            RowButton("退出 App", danger = true, highlighted = panelFocused && rowIndex == 4) {
                                 (context as? Activity)?.finish()
                             }
                         }
