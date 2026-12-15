@@ -671,9 +671,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
                 store.unfocusedHighlightScale.catch { emit(10) },
                 store.uiScalePercent.catch { emit(75) },
                 store.logoSource.catch { emit("folder") },
-            ) { showLogo, mask, focus, unfocused, uiScale, logoSource ->
-                listOf<Any>(showLogo, mask, focus, unfocused, uiScale, logoSource)
-            }.collect { v ->
+            ) { v -> v }.collect { v ->
                 _showLogo.value = v[0] as Boolean
                 _maskStrength.value = v[1] as Int
                 _focusHighlightAlpha.value = v[2] as Int
@@ -1692,7 +1690,18 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     /** 启动读盘：解析缓存还在，直接进内存秒开；没有也不报错，等后台更新。 */
     private fun loadEpgDiskCache() {
         viewModelScope.launch(Dispatchers.IO) {
-            val cached = runCatching { epgRepo.loadParsedCache() }.getOrNull() ?: return@launch
+            // 优先频道（央视/卫视/湖南/NewTV）先发布，其余读完再全量发布。
+            val cached = runCatching {
+                epgRepo.loadParsedCache { priority ->
+                    viewModelScope.launch(Dispatchers.Main) {
+                        if (xmltvCache.isEmpty()) {
+                            xmltvCache = priority.map
+                            parsedEpgDates.addAll(priority.dates)
+                            _epgLoading.value = false
+                        }
+                    }
+                }
+            }.getOrNull() ?: return@launch
             withContext(Dispatchers.Main) {
                 xmltvCache = cached.map
                 parsedEpgDates.clear()
@@ -1761,8 +1770,18 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
             // 下载并存盘（IO）
             withContext(Dispatchers.IO) { epgRepo.saveXmltvFile(data) }
             viewModelScope.launch { store.setEpgLastUpdate(System.currentTimeMillis()) }
-            // 2. 先解析 3 天（今天+明天+后天），秒出节目单（内存里已有 bytes，不用再读盘）
+            // 2. 先只解析优先频道（央视/卫视/湖南/NewTV）3 天，立刻出节目单；
+            // 其余频道随后后台全量解析补齐，一根毛都不少。
             val fastDates = fastEpgDates()
+            val priorityMap = withContext(Dispatchers.IO) {
+                runCatching { epgRepo.parseXmltvBytes(data, fastDates, priorityOnly = true) }.getOrNull()
+            }
+            if (priorityMap != null && priorityMap.isNotEmpty()) {
+                xmltvCache = priorityMap
+                parsedEpgDates.clear()
+                parsedEpgDates.addAll(fastDates)
+                _epgLoading.value = false
+            }
             val fastMap = withContext(Dispatchers.IO) {
                 runCatching { epgRepo.parseXmltvBytes(data, fastDates) }.getOrNull()
             }
