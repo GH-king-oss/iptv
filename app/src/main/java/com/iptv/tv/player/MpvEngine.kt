@@ -1418,7 +1418,6 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             currentUrl?.let { startFirstFrameGate(it, loadGeneration) }
             return
         }
-        ensureShadersCopied()
         // voFallback 只由建 view 时 initialize 抛错置位（真退回 vo=gpu
         // 的那条路）。不再读回 vo 属性锁存：一次瞬时读到 "gpu"（VO
         // 重配途中/内部回退名）就永久误报兜底、还翻签名逼一轮重挂链，
@@ -1430,6 +1429,17 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         val anime4kOn = s.anime4k != "OFF" && !compareOriginal
         val upscaleOn = s.aiUpscale && !compareOriginal
         val sigmoidOn = s.sigmoid && !compareOriginal
+        // 滤镜全关跳过着色器检查（2026-12-15 用户批准：手动开滤镜
+        // 才需要着色器文件）。着色器文件只服务超分/Anime4K/S 形/CAS；
+        // 去色带/色彩/插帧是 mpv 内置属性，不需要文件。启动/首帧时
+        // 全关就完全不碰文件系统；用户手动开任一着色器滤镜时，这里
+        // 在挂链（及强制往返判定读文件）之前先补拷并核齐全，首次
+        // 手动开启照常生效。
+        val casOn = !compareOriginal && s.sharpness.trim() != "0" &&
+            (s.sharpness.toFloatOrNull()?.takeIf { it > 0f } != null)
+        if (anime4kOn || upscaleOn || sigmoidOn || casOn) {
+            ensureShadersCopied()
+        }
         // 1080p 同分辨率强制生效（2026-12-15 用户要求：手动开超分/
         // Anime4K/S 形，1080 下也要触发）。RAVU 原版带 WHEN 门控：
         // 输出/输入放大倍数 <=1.414 时整链被 mpv 跳过，1080→1080

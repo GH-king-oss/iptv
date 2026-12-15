@@ -7,7 +7,13 @@ import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.ByteArrayInputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.File
 import java.io.InputStream
 import java.util.concurrent.TimeUnit
@@ -93,9 +99,10 @@ class EpgRepository(private val context: Context) {
     private val epgDir: File get() = File(context.filesDir, "epg").apply { mkdirs() }
     private fun xmltvFile(): File = File(epgDir, "all.xml.gz")
     private fun parsedCacheFile(): File = File(epgDir, "cache.json")
+    private fun parsedBinFile(): File = File(epgDir, "cache.bin")
 
     fun hasXmltvFile(): Boolean = xmltvFile().exists()
-    fun hasParsedCache(): Boolean = parsedCacheFile().exists()
+    fun hasParsedCache(): Boolean = parsedBinFile().exists() || parsedCacheFile().exists()
 
     /** 下载的原始文件存盘：下次打开直接读本地解析，不用重新下载。 */
     fun saveXmltvFile(bytes: ByteArray) {
@@ -134,12 +141,61 @@ class EpgRepository(private val context: Context) {
             root.put("channels", channelsObj)
             parsedCacheFile().writeText(root.toString())
         }
+        // 二进制快速缓存（2026-12-15 启动优化）：JSON 全量解析
+        // 13 万条节目在弱电视上要几秒；二进制顺序读快一个量级，
+        // 启动优先读它，JSON 留作兜底/兼容。
+        runCatching {
+            DataOutputStream(BufferedOutputStream(FileOutputStream(parsedBinFile()))).use { out ->
+                out.writeInt(0x45504731) // "EPG1"
+                out.writeLong(updated)
+                out.writeInt(dates.size); dates.forEach { out.writeUTF(it) }
+                out.writeInt(channelDisplayNames.size)
+                channelDisplayNames.forEach { (k, v) -> out.writeUTF(k); out.writeUTF(v) }
+                out.writeInt(map.size)
+                for ((key, list) in map) {
+                    out.writeUTF(key); out.writeInt(list.size)
+                    for (p in list) {
+                        out.writeUTF(p.title); out.writeLong(p.startMillis)
+                        out.writeLong(p.endMillis); out.writeUTF(p.desc)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun loadParsedBinCache(): ParsedCache? {
+        val file = parsedBinFile()
+        if (!file.exists()) return null
+        return runCatching {
+            DataInputStream(BufferedInputStream(FileInputStream(file))).use { inp ->
+                if (inp.readInt() != 0x45504731) return@runCatching null
+                val updated = inp.readLong()
+                val dates = mutableSetOf<String>()
+                repeat(inp.readInt()) { dates += inp.readUTF() }
+                val names = mutableMapOf<String, String>()
+                repeat(inp.readInt()) { names[inp.readUTF()] = inp.readUTF() }
+                channelDisplayNames = names
+                val map = mutableMapOf<String, List<Programme>>()
+                repeat(inp.readInt()) {
+                    val key = inp.readUTF()
+                    val list = mutableListOf<Programme>()
+                    repeat(inp.readInt()) {
+                        val title = inp.readUTF(); val s = inp.readLong()
+                        val e = inp.readLong(); val d = inp.readUTF()
+                        if (s > 0 && e > s) list += Programme(key, title, s, e, d)
+                    }
+                    if (list.isNotEmpty()) map[key] = list
+                }
+                ParsedCache(map, dates, updated)
+            }
+        }.getOrNull()
     }
 
     /** 读盘里的解析缓存：map = 频道键 -> 节目列表，dates = 缓存里包含的日期。 */
     data class ParsedCache(val map: Map<String, List<Programme>>, val dates: Set<String>, val updated: Long)
 
     fun loadParsedCache(): ParsedCache? {
+        loadParsedBinCache()?.let { return it }
         val file = parsedCacheFile()
         if (!file.exists()) return null
         return runCatching {
@@ -181,6 +237,7 @@ class EpgRepository(private val context: Context) {
     fun clearDiskCache() {
         runCatching { xmltvFile().delete() }
         runCatching { parsedCacheFile().delete() }
+        runCatching { parsedBinFile().delete() }
     }
 
     /** XMLTV：<programme channel="id" start="20261204000000 +0800" stop="..."><title>..</title>；

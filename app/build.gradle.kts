@@ -31,6 +31,15 @@ android {
         }
         debug {
             applicationIdSuffix = ".debug"
+            // R8 代码压缩（2026-12-15 用户批准启动优化）：debug 包
+            // 也走 minify+shrinkResources，包更小、启动更快。
+            // keep 规则见 proguard-rules.pro（mpv/Media3/反射入口）。
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
         }
     }
 

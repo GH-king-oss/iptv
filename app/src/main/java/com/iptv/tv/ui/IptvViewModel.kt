@@ -461,10 +461,32 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
      *  启动时同步建好（只是列文件名，很快），并且是 Compose state，建好界面自动刷新，
      *  台标秒显示；以前用普通变量存文件夹里的图，建好界面不知道，重开 App 台标就不显示。 */
     private var assetLogoMap by mutableStateOf<Map<String, String>>(emptyMap())
+    /** 台标映射表持久化（2026-12-15 启动优化）：第一次扫 assets/logos
+     *  建表后存 filesDir/logo-map-cache.txt（首行记 APK 更新时间），
+     *  之后启动直接读表不再扫；APK 更新（往 APK 里加台标重装）后
+     *  更新时间变了自动重扫。读表失败回退扫描，绝不因缓存没台标。 */
     private fun rebuildAssetLogoMap() {
+        val app = getApplication<Application>()
+        val stamp = runCatching {
+            app.packageManager.getPackageInfo(app.packageName, 0).lastUpdateTime
+        }.getOrDefault(0L)
+        val cacheFile = File(app.filesDir, "logo-map-cache.txt")
+        val cached = runCatching {
+            val lines = cacheFile.readLines()
+            if (lines.firstOrNull()?.toLongOrNull() != stamp) null
+            else lines.drop(1).mapNotNull { line ->
+                val i = line.indexOf('\t')
+                if (i <= 0) null else line.substring(0, i) to line.substring(i + 1)
+            }.toMap().takeIf { it.isNotEmpty() }
+        }.getOrNull()
+        if (cached != null) {
+            assetLogoMap = cached
+            prefetchAssetLogoThumbs(cached.values)
+            return
+        }
         val m = mutableMapOf<String, String>()
         runCatching {
-            val names = getApplication<Application>().assets.list("logos") ?: emptyArray()
+            val names = app.assets.list("logos") ?: emptyArray()
             for (name in names) {
                 val lower = name.lowercase()
                 if (!(lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".webp"))) continue
@@ -473,6 +495,34 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         assetLogoMap = m
+        if (m.isNotEmpty()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching {
+                    cacheFile.writeText(
+                        stamp.toString() + "\n" +
+                            m.entries.joinToString("\n") { "${it.key}\t${it.value}" }
+                    )
+                }
+            }
+            prefetchAssetLogoThumbs(m.values)
+        }
+    }
+
+    /** 内置台标缩略图预取进 Coil 磁盘缓存（300x180）：菜单/信息栏
+     *  显示时直接读缓存，不再现解码 assets 原图。不限数量
+     *  （2026-12-15 用户要求台标去限流），后台异步入队。 */
+    private fun prefetchAssetLogoThumbs(urls: Collection<String>) {
+        val app = getApplication<Application>()
+        val loader = Coil.imageLoader(app)
+        viewModelScope.launch(Dispatchers.IO) {
+            urls.distinct().forEach { url ->
+                runCatching {
+                    loader.enqueue(
+                        ImageRequest.Builder(app).data(url).size(300, 180).build()
+                    )
+                }
+            }
+        }
     }
 
     /** 台标：按来源开关走。folder（默认）只用 APK 里 assets/logos 的图；source 只用直播源自带 tvg-logo。关掉显示开关就返回空。 */
@@ -489,6 +539,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     fun clearLogoCache() {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { File(getApplication<Application>().filesDir, "logos").deleteRecursively() }
+            runCatching { File(getApplication<Application>().filesDir, "logo-map-cache.txt").delete() }
             runCatching { Coil.imageLoader(getApplication()).diskCache?.clear() }
             withContext(Dispatchers.Main) {
                 showStatus("台标缓存已清除，下次打开重新加载")
@@ -609,23 +660,27 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             store.epgRetentionDays.catch { }.collect { _epgRetentionDays.value = it }
         }
+        // 启动收集器合并（2026-12-15 启动优化）：界面类简单设置
+        // 合成一个 combine 收集，少起几个协程、少几轮重组；
+        // 每个值语义与原来逐个收集完全一致。
         viewModelScope.launch {
-            store.showLogo.catch { }.collect { _showLogo.value = it }
-        }
-        viewModelScope.launch {
-            store.maskStrength.catch { }.collect { _maskStrength.value = it }
-        }
-        viewModelScope.launch {
-            store.focusHighlightAlpha.catch { }.collect { _focusHighlightAlpha.value = it }
-        }
-        viewModelScope.launch {
-            store.unfocusedHighlightScale.catch { }.collect { _unfocusedHighlightScale.value = it }
-        }
-        viewModelScope.launch {
-            store.uiScalePercent.catch { }.collect { _uiScalePercent.value = it }
-        }
-        viewModelScope.launch {
-            store.logoSource.catch { }.collect { _logoSource.value = it }
+            combine(
+                store.showLogo.catch { emit(true) },
+                store.maskStrength.catch { emit(70) },
+                store.focusHighlightAlpha.catch { emit(8) },
+                store.unfocusedHighlightScale.catch { emit(10) },
+                store.uiScalePercent.catch { emit(75) },
+                store.logoSource.catch { emit("folder") },
+            ) { showLogo, mask, focus, unfocused, uiScale, logoSource ->
+                listOf<Any>(showLogo, mask, focus, unfocused, uiScale, logoSource)
+            }.collect { v ->
+                _showLogo.value = v[0] as Boolean
+                _maskStrength.value = v[1] as Int
+                _focusHighlightAlpha.value = v[2] as Int
+                _unfocusedHighlightScale.value = v[3] as Int
+                _uiScalePercent.value = v[4] as Int
+                _logoSource.value = v[5] as String
+            }
         }
         viewModelScope.launch {
             pictureResetDone.await()
@@ -881,9 +936,12 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
                 val sources = _playlistSources.value
                 val active = sources.firstOrNull { it.enabled }
                 val list = if (active == null) {
-                    // 内置默认源：用户 2026-12-03 发的那份直播源（278 条，8 个分组）
-                    getApplication<Application>().assets.open("default-playlist.txt").use {
-                        com.iptv.tv.data.PlaylistParser.parse(it, "默认直播源")
+                    // 内置默认源解析挪 IO 线程（2026-12-15 启动优化）：
+                    // 主线程同步解析会卡首帧，解析完再回主线程上屏/起播。
+                    withContext(Dispatchers.IO) {
+                        getApplication<Application>().assets.open("default-playlist.txt").use {
+                            com.iptv.tv.data.PlaylistParser.parse(it, "默认直播源")
+                        }
                     }
                 } else {
                     // 远程源是同步下载，必须放 IO 线程（主线程联网会抛 NetworkOnMainThreadException）。
@@ -897,12 +955,39 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
                 val lastId = runCatching { store.lastChannelId.first() }.getOrNull()
                 val last = list.firstOrNull { it.id == lastId }
                 val first = if (_autoResume.value) last ?: list.firstOrNull() else list.firstOrNull()
-                if (first != null) switchChannel(first, 0, showInfo = false)
+                if (first != null) {
+                    // 源站预连接（2026-12-15 启动优化）：起播前后台先
+                    // DNS+TCP 连一下上次频道主机，mpv 真正拉流时少等
+                    // 一轮握手；连不上无所谓，绝不挡播放。
+                    preconnectSource(first.urls.firstOrNull())
+                    switchChannel(first, 0, showInfo = false)
+                }
             } catch (e: Exception) {
                 // 完整异常链（类名 + 消息 + 原因）：Toast 会截断，见 MainActivity 的错误弹窗。
                 reportStatus("直播源加载失败：${e::class.java.name}: ${e.message} | cause: ${e.cause}")
             } finally {
                 _loadingPlaylist.value = false
+            }
+        }
+    }
+
+    /** 源站预连接：后台对频道主机做一次 DNS 解析 + TCP 连接后立刻
+     *  关掉，暖 DNS 缓存与路由；全程 runCatching、2 秒超时，
+     *  失败静默，播放路径零等待。 */
+    private fun preconnectSource(url: String?) {
+        if (url.isNullOrBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val uri = android.net.Uri.parse(url)
+                val host = uri.host ?: return@launch
+                val port = when {
+                    uri.port > 0 -> uri.port
+                    uri.scheme == "https" -> 443
+                    else -> 80
+                }
+                java.net.Socket().use { s ->
+                    s.connect(java.net.InetSocketAddress(host, port), 2_000)
+                }
             }
         }
     }

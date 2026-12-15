@@ -94,6 +94,13 @@ class MainActivity : ComponentActivity() {
         // 播放时不让系统屏保弹：别的影视软件都加这行；没加的话电视放着没人按，
         // 屏保一弹就把视频 surface 销毁，回来画面接不回去就黑屏。
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        // mpv 引擎并行预初始化（2026-12-15 启动优化）：后台线程先把
+        // libmpv.so 加载进进程（最耗时的 native 加载），和界面创建
+        // 并行；真正建引擎时只剩轻量初始化。加载失败静默，建引擎
+        // 时会照常走原路径报错兜底。
+        Thread {
+            runCatching { System.loadLibrary("mpv") }
+        }.apply { isDaemon = true; name = "mpv-preinit" }.start()
         controller = PlayerController(
             applicationContext,
             vm.viewModelScope,
