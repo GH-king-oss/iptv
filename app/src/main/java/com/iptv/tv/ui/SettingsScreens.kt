@@ -419,14 +419,14 @@ private fun displayInfoLines(context: Context): List<Pair<String, String>> {
                     else -> "类型$it"
                 }
             }
-            if (names.isEmpty()) "不支持" else names.joinToString(" / ")
-        }.getOrDefault("未知")
-    } else "系统不支持读回"
+            if (names.isEmpty()) "SDR（不支持HDR）" else names.joinToString(" / ")
+        }.getOrDefault("未知（读取失败）")
+    } else "未知（安卓6无法读取）"
     val lines = mutableListOf(
         "分辨率" to resolution,
         "刷新率" to refresh,
         "屏幕尺寸" to screenSize,
-        "HDR" to hdr,
+        "显示类型" to hdr,
     )
     panelProperty()?.let { lines += "面板" to it }
     return lines
