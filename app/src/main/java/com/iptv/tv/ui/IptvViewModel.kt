@@ -828,7 +828,17 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
             store.epgUpdateOnChange.catch { }.collect { _epgUpdateOnChange.value = it }
         }
         viewModelScope.launch {
-            _reservations.value = store.reservations()
+            // 预约持久化：记录存 DataStore，重启后读回；过期（节目已结束）才清理，
+            // 未到点的重新登记闹钟（重启/关机后闹钟会丢，靠这里补登记）。
+            val nowR = System.currentTimeMillis()
+            val loadedR = store.reservations()
+            val keptR = loadedR.filter { r ->
+                if (r.endMillis > 0) r.endMillis > nowR else r.startMillis > nowR - 6 * 3600_000L
+            }
+            _reservations.value = keptR
+            if (keptR.size != loadedR.size) store.saveReservations(keptR)
+            keptR.filter { it.startMillis > nowR }
+                .forEach { ReservationReceiver.schedule(getApplication(), it) }
             _playlistSources.value = store.playlistSources()
             _epgSources.value = store.epgSourcesWithDefaults()
             _epgApis.value = store.epgApiSources()
@@ -1826,7 +1836,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
 
     fun addReservation(programme: Programme) {
         val ch = _current.value ?: _epgChannel.value ?: return
-        val r = Reservation(ch.id, ch.name, programme.title, programme.startMillis)
+        val r = Reservation(ch.id, ch.name, programme.title, programme.startMillis, programme.endMillis)
         viewModelScope.launch {
             val list = (_reservations.value + r).distinctBy { it.channelId to it.startMillis }
             _reservations.value = list
@@ -1838,6 +1848,9 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
 
     fun cancelReservation(programme: Programme) {
         viewModelScope.launch {
+            _reservations.value.filter {
+                it.title == programme.title && it.startMillis == programme.startMillis
+            }.forEach { ReservationReceiver.cancel(getApplication(), it) }
             val list = _reservations.value.filterNot {
                 it.title == programme.title && it.startMillis == programme.startMillis
             }

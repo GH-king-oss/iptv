@@ -184,7 +184,7 @@ private fun DateStrip(vm: IptvViewModel) {
 private fun DateStripItem(modifier: Modifier, day: Long, isToday: Boolean, isSelected: Boolean, onClick: () -> Unit) {
     val label = fmtDateLabel(day).split(" ")
     val datePart = label.getOrElse(0) { "" }
-    val weekPart = if (isToday) "今天" else label.getOrElse(1) { "" }
+    val weekPart = when { isToday -> "今天"; day == dayOffset(startOfToday(), 1) -> "明天"; else -> label.getOrElse(1) { "" } }
     // 只留点按（触摸）；遥控左右切日期由 Activity 按下标办，不靠焦点。
     Box(
         modifier
@@ -319,6 +319,7 @@ fun ProgrammeListScreen(vm: IptvViewModel) {
                             nowMillis in p.startMillis until p.endMillis -> "● 正在播"
                             p.endMillis <= nowMillis ->
                                 if (channel?.catchupSource != null) "可回看" else "已播"
+                            vm.isReserved(p) -> "✓ 已预约"
                             else -> "可预约"
                         }
                         ProgrammeRow(p, nowMillis, tag, highlighted = index == epgIndex) { vm.openProgrammeDetail(p) }

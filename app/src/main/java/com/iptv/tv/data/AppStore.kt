@@ -250,7 +250,7 @@ class AppStore(private val context: Context) {
                 o?.let {
                     Reservation(
                         it.optString("channelId"), it.optString("channelName"),
-                        it.optString("title"), it.optLong("start"),
+                        it.optString("title"), it.optLong("start"), it.optLong("end"),
                     )
                 }
             }
@@ -425,7 +425,7 @@ class AppStore(private val context: Context) {
         list.forEach {
             arr.put(
                 JSONObject().put("channelId", it.channelId).put("channelName", it.channelName)
-                    .put("title", it.title).put("start", it.startMillis)
+                    .put("title", it.title).put("start", it.startMillis).put("end", it.endMillis)
             )
         }
         context.dataStore.edit { it[RESERVATIONS] = arr.toString() }

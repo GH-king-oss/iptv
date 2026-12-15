@@ -373,4 +373,5 @@ data class Reservation(
     val channelName: String,
     val title: String,
     val startMillis: Long,
+    val endMillis: Long = 0L,
 )
