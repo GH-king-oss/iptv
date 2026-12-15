@@ -66,11 +66,8 @@ class EpgRepository(private val context: Context) {
         val req = Request.Builder().url(fetchUrl).header("User-Agent", "IPTV-TV/1.0").build()
         http.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) error("EPG 下载失败：HTTP ${resp.code}")
-            // 大小上限：防坏源/压缩炸弹把内存读爆（all.xml.gz 远小于此）。
             val body = resp.body ?: error("EPG 内容为空")
-            if (body.contentLength() > 96L * 1024 * 1024) error("EPG 文件过大")
             val bytes = body.bytes()
-            if (bytes.size > 96 * 1024 * 1024) error("EPG 文件过大")
             return bytes
         }
     }

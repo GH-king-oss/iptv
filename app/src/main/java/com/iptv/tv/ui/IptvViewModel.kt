@@ -496,25 +496,22 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
     /** 后台预取源台标：把各台 tvg-logo 先下载进 Coil 缓存，打开菜单秒显示。
-     *  限流（2026-12-15，2GB 电视防 OOM）：台标关着不预取；解码尺寸锁
-     *  300x180（与 ChannelLogo 显示框一致，几千像素原图也只解小图）；
-     *  最多预取 300 张、每批 4 张并发，队列有界不无限堆。 */
+     *  不限数量（2026-12-15 用户要求去掉限制试试）；解码尺寸仍锁
+     *  300x180（与 ChannelLogo 显示框一致，原图再大显示也只有 110x66dp，
+     *  全尺寸解码纯浪费内存）。 */
     private fun prefetchSourceLogos(channels: List<Channel>) {
         if (_logoSource.value != "source") return
         if (!_showLogo.value) return
         val app = getApplication<Application>()
         val loader = Coil.imageLoader(app)
         viewModelScope.launch(Dispatchers.IO) {
-            val urls = channels.mapNotNull { it.logo }.distinct().take(300)
-            for (batch in urls.chunked(4)) {
-                batch.forEach { url ->
-                    runCatching {
-                        loader.enqueue(
-                            ImageRequest.Builder(app).data(url).size(300, 180).build()
-                        )
-                    }
+            val urls = channels.mapNotNull { it.logo }.distinct()
+            urls.forEach { url ->
+                runCatching {
+                    loader.enqueue(
+                        ImageRequest.Builder(app).data(url).size(300, 180).build()
+                    )
                 }
-                kotlinx.coroutines.delay(200)
             }
         }
     }
