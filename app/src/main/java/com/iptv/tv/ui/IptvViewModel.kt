@@ -575,6 +575,10 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
      *  不依赖协程计时器——电视上计时任务偶尔跑不完，提示会挂住不消失。 */
     private val _statusShownAt = MutableStateFlow(0L)
     val statusShownAt: StateFlow<Long> = _statusShownAt.asStateFlow()
+    /** 提示序号：每次新提示 +1，界面计时以序号为键，保证每条提示
+     *  都有自己独立的 3 秒计时，不被同文/重组吞掉。 */
+    private val _statusSeq = MutableStateFlow(0)
+    val statusSeq: StateFlow<Int> = _statusSeq.asStateFlow()
     /** 提示条 3 秒自动消失的计时器：showStatus 每次都取消上一个、重新计时，
      *  这样同样一句话连弹两次也不会卡住不消失（之前靠 FrostedStatusToast 里
      *  LaunchedEffect(text) 计时，同样文字不重启定时器，提示就挂住了，
@@ -917,7 +921,10 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     private fun reportStatus(msg: String) {
         // 已有提示在显示时只拼文字、不重置出现时间：反复拼条不能把
         // 3 秒消失期限一再往后推（异常退出提示挂住不消失的教训）。
-        if (_status.value == null) _statusShownAt.value = System.currentTimeMillis()
+        if (_status.value == null) {
+            _statusShownAt.value = System.currentTimeMillis()
+            _statusSeq.value++
+        }
         _status.value = _status.value?.let { "$it\n$msg" } ?: msg
         restartStatusTimer()
     }
@@ -1607,6 +1614,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         if (_status.value == msg && System.currentTimeMillis() - _statusShownAt.value < 3000L) return
         _status.value = msg
         _statusShownAt.value = System.currentTimeMillis()
+        _statusSeq.value++
         restartStatusTimer()
     }
 
@@ -1661,7 +1669,10 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
                     return@launch
                 }
             }
-            if (date !in parsedEpgDates && epgRepo.hasXmltvFile()) {
+            // 日期在 parsedEpgDates 里也不能跳过：优先频道先发布时
+            // 日期已被标记，非优先频道那天的数据可能还没补齐，
+            // 跳过解析明天就永远空着（2026-12-15 用户报明天为空）。
+            if (epgRepo.hasXmltvFile()) {
                 val parsed = withContext(Dispatchers.IO) {
                     runCatching { epgRepo.parseSavedXmltv(setOf(date)) }.getOrNull()
                 }

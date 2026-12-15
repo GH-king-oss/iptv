@@ -150,6 +150,7 @@ class MainActivity : ComponentActivity() {
             val screen by vm.screen.collectAsState()
             val status by vm.status.collectAsState()
             val statusShownAt by vm.statusShownAt.collectAsState()
+            val statusSeq by vm.statusSeq.collectAsState()
             val due by vm.dueReservation.collectAsState()
             val infoVisible by vm.infoBarVisible.collectAsState()
             val current by vm.current.collectAsState()
@@ -435,7 +436,7 @@ class MainActivity : ComponentActivity() {
                 }
                 // 界面层独立计时兜底：不依赖 ViewModel 时钟/计时任务，
                 // 到期直接清状态（异常退出提示必须 3 秒消失）。
-                LaunchedEffect(status, statusShownAt) {
+                LaunchedEffect(statusSeq) {
                     val remain = 3000L - (System.currentTimeMillis() - statusShownAt)
                     if (remain > 0) delay(remain)
                     vm.clearStatus()
