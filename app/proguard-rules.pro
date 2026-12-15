@@ -22,3 +22,15 @@
 -keepattributes RuntimeVisibleAnnotations, RuntimeVisibleParameterAnnotations
 -dontwarn kotlinx.coroutines.**
 -dontwarn coil.**
+-keep class androidx.compose.** { *; }
+-keep class androidx.tv.** { *; }
+-keep class okhttp3.** { *; }
+-keep class okio.** { *; }
+-dontwarn org.conscrypt.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.openjsse.**
+-dontwarn javax.annotation.**
+-dontwarn org.jetbrains.annotations.**
+-dontwarn com.google.errorprone.**
+-dontwarn kotlin.**
+-dontwarn androidx.**
