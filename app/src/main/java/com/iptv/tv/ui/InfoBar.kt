@@ -266,8 +266,6 @@ fun InfoBar(
                         info?.fps?.let { Chip("${it.toInt()} FPS") }
                         info?.audio?.let { Chip(it) }
                         info?.bitrateKbps?.let { Chip("${it / 1000.0} Mbps") }
-                        // 当前引擎：一眼看出在用 mpv 还是 Media3（画质增强只在 mpv 下有）。
-                        Chip(if (engine == Engine.MPV) "mpv" else "Media3")
                     }
                     if (next != null) {
                         Spacer(Modifier.height(8.dp))
