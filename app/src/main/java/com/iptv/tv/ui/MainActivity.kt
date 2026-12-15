@@ -423,22 +423,21 @@ class MainActivity : ComponentActivity() {
             if (status != null && status!!.contains("直播源加载失败")) {
                 FrostedErrorBar(text = status!!, onDismiss = { vm.clearStatus() })
             } else if (status != null && status!!.contains("节目单已更新")) {
-                // 节目单更新不弹窗，静默清除。
-                vm.clearStatus()
+                // 节目单更新不弹窗，静默清除（副作用放 LaunchedEffect，
+                // 不在组合期直接写状态，避免重组竞态吞掉计时）。
+                LaunchedEffect(statusSeq) { vm.clearStatus() }
             } else if (status != null) {
                 // 一般提示 3 秒自动消失（ViewModel 计时器清状态 + 1 秒循环过期执行 + 下面时间条件兜底）。
                 // 注意用实时时钟而不是 nowMillis 状态：nowMillis 靠 1 秒循环更新，
                 // 电视上计时任务偶尔跑不完，nowMillis 一停，nowMillis - statusShownAt
                 // 就永远小于 3 秒，提示挂住不消失；实时时钟在任何一次重组时都重新算，
                 // 播流时信息条 1 秒轮询会带动重组，过期就藏。
-                if (System.currentTimeMillis() - statusShownAt < 3000L) {
-                    FrostedStatusToast(text = status!!)
-                }
-                // 界面层独立计时兜底：不依赖 ViewModel 时钟/计时任务，
-                // 到期直接清状态（异常退出提示必须 3 秒消失）。
+                FrostedStatusToast(text = status!!)
+                // 唯一消失机制（2026-12-15）：序号每变一次重启 3 秒倒计时，
+                // 到期清状态。去掉实时时钟门控——无重组时门控不重算，
+                // 提示会挂在屏上；现在显示与否只由 status 状态决定。
                 LaunchedEffect(statusSeq) {
-                    val remain = 3000L - (System.currentTimeMillis() - statusShownAt)
-                    if (remain > 0) delay(remain)
+                    delay(3000L)
                     vm.clearStatus()
                 }
             }

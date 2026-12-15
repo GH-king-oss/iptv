@@ -99,12 +99,37 @@ class Media3Engine(context: Context) : PlayerEngine {
     }
 
     override fun createView(context: Context): View {
+        // 复用同一个 PlayerView（2026-12-15 切回 Media3 黑屏修复）：每次新建
+        // PlayerView 时，旧 View 从窗口摘除会调 player.clearVideoSurface，
+        // 若摘除发生在新 View 挂上之后，新画面 surface 被清掉——声音在、
+        // 画面黑。复用单例 View 就没有旧 View 摘除清 surface 这一步。
+        playerView?.let { existing ->
+            (existing.parent as? android.view.ViewGroup)?.removeView(existing)
+            // 强制重绑：先摘 player 再挂回，PlayerView 重新把 TextureView
+            // surface 交给 player（同 player 直接赋值是 no-op，不重绑）。
+            existing.player = null
+            existing.player = player
+            return existing
+        }
         // 用布局里的 PlayerView（TextureView 做画面层）：切台时留住上一台最后一帧，
         // 新台第一帧到了再换，中间不黑屏。直接 new PlayerView 默认是 SurfaceView，
         // 切台重配解码器时会清成黑屏，setKeepContentOnPlayerReset 也拦不住。
         val view = android.view.LayoutInflater.from(context)
             .inflate(com.iptv.tv.R.layout.media3_player_view, null) as PlayerView
         view.player = player
+        // 挂上窗口后保险重绑一次 surface（切引擎时 load 可能先于挂载执行，
+        // prepare 时还没有 surface，挂载后不重绑就一直黑屏）。
+        view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {
+                v.post {
+                    if (playerView === v) {
+                        (v as PlayerView).player = null
+                        v.player = player
+                    }
+                }
+            }
+            override fun onViewDetachedFromWindow(v: View) {}
+        })
         view.useController = false // 遥控 UI 由 App 自己的信息条/控制条负责
         view.setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER) // 不要转圈图标：拿到关键帧就直接出画面
         view.setKeepContentOnPlayerReset(true)

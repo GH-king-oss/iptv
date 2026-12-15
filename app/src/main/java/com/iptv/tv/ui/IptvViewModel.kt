@@ -921,10 +921,8 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     private fun reportStatus(msg: String) {
         // 已有提示在显示时只拼文字、不重置出现时间：反复拼条不能把
         // 3 秒消失期限一再往后推（异常退出提示挂住不消失的教训）。
-        if (_status.value == null) {
-            _statusShownAt.value = System.currentTimeMillis()
-            _statusSeq.value++
-        }
+        _statusShownAt.value = System.currentTimeMillis()
+        _statusSeq.value++
         _status.value = _status.value?.let { "$it\n$msg" } ?: msg
         restartStatusTimer()
     }
@@ -1611,7 +1609,9 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
      *  3 秒后照常消失。若同文已过期（计时任务没跑完、状态残留），重新显示并重计时。
      *  退出计数（backPressCount）不受影响，仍由 Activity 另行维护。 */
     fun showStatus(msg: String) {
-        if (_status.value == msg && System.currentTimeMillis() - _statusShownAt.value < 3000L) return
+        // 每次都重新计时并递增序号（2026-12-15 提示不消失修复）：同文守卫
+        // 会让界面 LaunchedEffect(statusSeq) 不重启、旧计时又可能已被取消，
+        // 提示就挂住。标准行为：最后一次出现起 3 秒消失。
         _status.value = msg
         _statusShownAt.value = System.currentTimeMillis()
         _statusSeq.value++

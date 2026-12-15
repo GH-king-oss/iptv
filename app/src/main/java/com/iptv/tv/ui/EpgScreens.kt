@@ -228,7 +228,11 @@ fun EpgTimelineScreen(vm: IptvViewModel) {
             DateSwitcher(vm)
             Spacer(Modifier.height(16.dp))
             if (programmes.isEmpty()) {
-                Spacer(Modifier.weight(1f))
+                // 空状态明示（2026-12-15）：EPG 源只含过去 7 天+今天，
+                // 明天源站暂无数据时不再一片空白让人以为坏了。
+                Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                    Text("这天没有节目单（源站暂无数据）", color = Color(0xFF9FB3C8), fontSize = 20.sp)
+                }
             } else {
                 LazyColumn(
                     Modifier
@@ -301,7 +305,11 @@ fun ProgrammeListScreen(vm: IptvViewModel) {
             DateStrip(vm)
             Spacer(Modifier.height(16.dp))
             if (programmes.isEmpty()) {
-                Spacer(Modifier.weight(1f))
+                // 空状态明示（2026-12-15）：EPG 源只含过去 7 天+今天，
+                // 明天源站暂无数据时不再一片空白让人以为坏了。
+                Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                    Text("这天没有节目单（源站暂无数据）", color = Color(0xFF9FB3C8), fontSize = 20.sp)
+                }
             } else {
                 LazyColumn(
                     modifier = Modifier
