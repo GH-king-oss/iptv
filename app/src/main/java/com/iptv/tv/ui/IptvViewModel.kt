@@ -545,8 +545,9 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         // 台标表启动时同步建好（只是列 APK 里 assets/logos 的文件名，很快），界面画出来之前就绪，台标秒显示。
         rebuildAssetLogoMap()
         // 崩溃重启判定（2026-12-15 用户定）：标记还在 = 上次异常退出。
-        // 正常路径：进初始 mpv（画质清回全关，见下面重置门控）+ 提示，
-        // 不强制 Media3、不改存盘引擎偏好。防死循环：连续崩溃重启计数
+        // 正常路径：进初始 mpv（画质清回全关，见下面重置门控），
+        // 不强制 Media3、不改存盘引擎偏好、不弹提醒（用户 2026-12-15
+        // 要求去掉异常退出提醒）。防死循环：连续崩溃重启计数
         // 到 3 次还没起稳（出首帧+持续播放 10 秒清零），这次才兜底
         // Media3。判定只在启动做一次，之后手动切引擎是正常操作。
         val crashedLastTime = isMpvCrashMarkerSet()
@@ -569,7 +570,6 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
                             _engine.value = Engine.MEDIA3
                             clampFocusedButton()
                             onEngineChange?.invoke(Engine.MEDIA3)
-                            showStatus("连续异常退出，已切回 Media3")
                             return@collect
                         }
                         crashedLastTime -> {
@@ -578,7 +578,6 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
                             _engine.value = Engine.MPV
                             clampFocusedButton()
                             onEngineChange?.invoke(Engine.MPV)
-                            showStatus("上次异常退出，已用原始画面播放")
                             return@collect
                         }
                     }
