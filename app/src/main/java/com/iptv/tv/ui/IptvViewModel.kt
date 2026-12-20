@@ -68,6 +68,14 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     private val http = OkHttpClient.Builder()
         .connectTimeout(60, TimeUnit.SECONDS) // 节目单源在手机网下常要 15 秒以上才连上，GitHub 直连更慢
         .readTimeout(60, TimeUnit.SECONDS)
+        // 连接池复用（2026-12-20）：直播源/EPG 同主机多次请求复用
+        // 连接，少握手；上限 6 条与播放侧对齐，后台任务本身仍受
+        // 首帧门控（见 runAfterFirstFrame），不跟起播抢带宽。
+        .connectionPool(okhttp3.ConnectionPool(6, 5, TimeUnit.MINUTES))
+        .dispatcher(okhttp3.Dispatcher().apply {
+            maxRequests = 6
+            maxRequestsPerHost = 6
+        })
         .build()
 
     /**
@@ -79,10 +87,51 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
      * 存盘引擎偏好永不被崩溃/回退处理改写。
      */
     private val crashPrefs = app.getSharedPreferences("iptv_crash_guard", Context.MODE_PRIVATE)
+    /** 崩溃标记内存镜像：值没变就不重复 commit 写盘。原来每次换台都
+     *  在主线程同步 commit 一次，遥控连按换台时磁盘 IO 直接卡按键；
+     *  现在只有真变（起播置位/正常退出清除）才写，崩溃识别不变。 */
+    private var crashMarkerValue: Boolean? = null
     private fun isMpvCrashMarkerSet(): Boolean =
-        runCatching { crashPrefs.getBoolean("mpv_active", false) }.getOrDefault(false)
-    private fun setMpvCrashMarker(active: Boolean) =
+        runCatching { crashPrefs.getBoolean("mpv_active", false) }
+            .getOrDefault(false).also { crashMarkerValue = it }
+    private fun setMpvCrashMarker(active: Boolean) {
+        if (crashMarkerValue == active) return
+        crashMarkerValue = active
         runCatching { crashPrefs.edit().putBoolean("mpv_active", active).commit() }
+    }
+
+    // ---------- 首帧门控（2026-12-20 启动优化） ----------
+    // 首帧先行：EPG 读盘/后台更新、台标预取等后台活儿等第一帧
+    // 真播出来（onLinePlaying）再跑，不跟起播抢带宽/CPU。
+    // 只是推迟启动、不加任何数量/速率限制（台标去限流的决定不变，
+    // 门开后照常全量预取）。频道是死台、12 秒还没首帧也放行，
+    // 免得 EPG/台标永远不加载。只门控一次，之后换台不再拦。
+    @Volatile private var firstFrameSeen = false
+    private val deferredAfterFirstFrame = mutableListOf<() -> Unit>()
+    private var deferredTimeoutJob: Job? = null
+    private fun runAfterFirstFrame(block: () -> Unit) {
+        if (firstFrameSeen) {
+            runCatching { block() }
+            return
+        }
+        synchronized(deferredAfterFirstFrame) { deferredAfterFirstFrame += block }
+        if (deferredTimeoutJob?.isActive != true) {
+            deferredTimeoutJob = viewModelScope.launch {
+                delay(12_000)
+                flushDeferredAfterFirstFrame()
+            }
+        }
+    }
+    private fun flushDeferredAfterFirstFrame() {
+        if (firstFrameSeen) return
+        firstFrameSeen = true
+        deferredTimeoutJob?.cancel()
+        deferredTimeoutJob = null
+        val pending = synchronized(deferredAfterFirstFrame) {
+            deferredAfterFirstFrame.toList().also { deferredAfterFirstFrame.clear() }
+        }
+        pending.forEach { runCatching { it() } }
+    }
 
     /**
      * 连续崩溃重启计数（防死循环的最后一道）：带崩溃标记启动一次 +1；
@@ -514,6 +563,8 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
      *  显示时直接读缓存，不再现解码 assets 原图。不限数量
      *  （2026-12-15 用户要求台标去限流），后台异步入队。 */
     private fun prefetchAssetLogoThumbs(urls: Collection<String>) {
+        // 首帧后才预取（本地解码抢 CPU 会拖首帧）；不限数量。
+        runAfterFirstFrame {
         val app = getApplication<Application>()
         val loader = Coil.imageLoader(app)
         viewModelScope.launch(Dispatchers.IO) {
@@ -524,6 +575,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
             }
+        }
         }
     }
 
@@ -553,8 +605,12 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
      *  300x180（与 ChannelLogo 显示框一致，原图再大显示也只有 110x66dp，
      *  全尺寸解码纯浪费内存）。 */
     private fun prefetchSourceLogos(channels: List<Channel>) {
-        if (_logoSource.value != "source") return
-        if (!_showLogo.value) return
+        // 首帧后才下载台标（原来频道表一到就全量下载，跟起播抢带宽）；
+        // 门开后不限数量全量预取，去限流决定不变。开关在门开时再查，
+        // 启动时设置还没读完也不会误判跳过。
+        runAfterFirstFrame {
+        if (_logoSource.value != "source") return@runAfterFirstFrame
+        if (!_showLogo.value) return@runAfterFirstFrame
         val app = getApplication<Application>()
         val loader = Coil.imageLoader(app)
         viewModelScope.launch(Dispatchers.IO) {
@@ -566,6 +622,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
             }
+        }
         }
     }
 
@@ -596,8 +653,10 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     private var xmltvCache: Map<String, List<Programme>> = emptyMap()
 
     init {
-        // 台标表启动时同步建好（只是列 APK 里 assets/logos 的文件名，很快），界面画出来之前就绪，台标秒显示。
-        rebuildAssetLogoMap()
+        // 台标表挪后台建（2026-12-20 首帧优先）：读映射缓存/扫 assets
+        // 都在 IO 线程，不挡主线程首帧；建好是 Compose state，界面
+        // 自动刷新补上台标（启动全屏本就不显示信息栏，无感知）。
+        viewModelScope.launch(Dispatchers.IO) { rebuildAssetLogoMap() }
         // 崩溃重启判定（2026-12-15 用户定）：标记还在 = 上次异常退出。
         // 正常路径：进初始 mpv（画质清回全关，见下面重置门控），
         // 不强制 Media3、不改存盘引擎偏好、不弹提醒（用户 2026-12-15
@@ -853,11 +912,18 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
             // 启动：先读盘里的解析缓存（秒开），12 小时内更新过就不下载；
             // 过期了也先显示旧数据，等播起来 8 秒后再后台更新，不跟启动抢资源。
             // 当前台的节目单来自读盘缓存 / 3 天快解析，不走接口。
-            loadEpgDiskCache()
-            if (store.epgUpdateOnStart.first()) {
-                scheduleDelayedEpgUpdate()
-            } else {
-                _epgLoading.value = false
+            // EPG 读盘解析 + 后台更新都等首帧（2026-12-20）：解析大
+            // XMLTV 抢 CPU、下载抢带宽，首帧前一律不跑；死台 12 秒
+            // 门控超时也会放行。用户手动开节目单走 loadEpgFor 按需
+            // 解析，不受门控影响。优先级分组发布逻辑不变。
+            val epgUpdateOnStart = store.epgUpdateOnStart.first()
+            runAfterFirstFrame {
+                loadEpgDiskCache()
+                if (epgUpdateOnStart) {
+                    scheduleDelayedEpgUpdate()
+                } else {
+                    _epgLoading.value = false
+                }
             }
         }
         // 时钟（2026-12-13 周期隔离）：只有界面真需要时才 1 秒一跳——
@@ -1125,6 +1191,8 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 有一条线路播出来了，清空“试线路”的起点，下次出错重新从当前线路开始试。 */
     fun onLinePlaying() {
+        // 首帧真播出来了：放行 EPG/台标等后台活儿（只放一次）。
+        flushDeferredAfterFirstFrame()
         errorLineStart = -1
         errorEngineSwitchDone = false
         // mpv 出画面：崩溃标记立住（崩了下次进初始 mpv）。连续崩溃计数
@@ -1657,6 +1725,13 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     /** 只查 XMLTV：先查内存缓存，没有再从本地文件现解析这一天（不联网）。
      * 112114 接口已移除（用户侧被屏蔽），不走任何按频道接口；找不到就空着，
      * 等后台更新补齐，界面显示“节目单更新中…”。 */
+    /** EPG 按需解析 single-flight：连按换台时只跑一个全文件解析，
+     *  中间台的请求只记最新一个，解析完再补查；原来每按一次换台
+     *  就叠一个 XMLTV 全文件解析，死台连按时 CPU 被解析占满、
+     *  遥控和起播一起卡。只合并并发、不限制次数/数据量。 */
+    private var epgParseInFlight = false
+    private var pendingEpgRequest: Pair<Channel, Long>? = null
+
     fun loadEpgFor(channel: Channel, dateMillis: Long) {
         viewModelScope.launch {
             val key = epgRepo.epgKeyFor(channel)
@@ -1673,17 +1748,34 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
             // 日期已被标记，非优先频道那天的数据可能还没补齐，
             // 跳过解析明天就永远空着（2026-12-15 用户报明天为空）。
             if (epgRepo.hasXmltvFile()) {
-                val parsed = withContext(Dispatchers.IO) {
-                    runCatching { epgRepo.parseSavedXmltv(setOf(date)) }.getOrNull()
+                if (epgParseInFlight) {
+                    // 已有解析在跑：只记最新请求，跑完补查，不叠解析。
+                    pendingEpgRequest = channel to dateMillis
+                    return@launch
                 }
-                if (parsed != null) {
-                    mergeXmltv(parsed, setOf(date))
-                    xmltvCache[key]?.let { list ->
-                        val day = list.filter { it.startMillis in dateMillis until dayEnd }
-                        if (day.isNotEmpty()) {
-                            _epg.update { it + (channel.id to day) }
-                            return@launch
+                epgParseInFlight = true
+                try {
+                    val parsed = withContext(Dispatchers.IO) {
+                        runCatching { epgRepo.parseSavedXmltv(setOf(date)) }.getOrNull()
+                    }
+                    if (parsed != null) {
+                        mergeXmltv(parsed, setOf(date))
+                        xmltvCache[key]?.let { list ->
+                            val day = list.filter { it.startMillis in dateMillis until dayEnd }
+                            if (day.isNotEmpty()) {
+                                _epg.update { it + (channel.id to day) }
+                                return@launch
+                            }
                         }
+                    }
+                } finally {
+                    epgParseInFlight = false
+                    val pending = pendingEpgRequest
+                    pendingEpgRequest = null
+                    if (pending != null &&
+                        (pending.first.id != channel.id || pending.second != dateMillis)
+                    ) {
+                        loadEpgFor(pending.first, pending.second)
                     }
                 }
             }

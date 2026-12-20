@@ -264,12 +264,22 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             mpv.setOptionString("cache-secs", "20")
             mpv.setOptionString("demuxer-readahead-secs", "20")
             mpv.setOptionString("network-timeout", "10")
+            // 连接复用（2026-12-20 用户批准多连接优化的 mpv 安全子集）：
+            // ffmpeg HLS 解复用是单路顺序拉分片，没有并行多连接下分片的
+            // 选项（硬做本地代理转发风险大、易播坏，不做）；能做的是
+            // http_persistent 让分片之间复用同一条 TCP/TLS 连接（省每
+            // 分片一轮握手）、http_multiple 允许 HTTP 层多连接、
+            // stream-buffer-size 放大到 1MiB 拉满单连接吞吐。
+            // cache-pause-initial=no：首帧不等缓存攒满，先出画面。
+            // 缓存仍 20 秒/64MiB，失败照常报错、不自动重试/不换线路。
+            mpv.setOptionString("stream-buffer-size", "1048576")
+            mpv.setOptionString("cache-pause-initial", "no")
             mpv.setOptionString("keep-open", "no")
             // 无后缀 HLS（如凤凰卫视 fhzw）：分片地址也没有后缀，ffmpeg 的 HLS 解复用
             // 默认挑格式，无后缀分片直接拒掉。只关 extension_picky 即可（ffprobe
             // 实测单用它就能播）；别加 allowed_segment_extensions，那是 ffmpeg 7.0
             // 才有的新选项，mpv 0.1.12 带的老 ffmpeg 不认，整个设置会失效。
-            mpv.setOptionString("demuxer-lavf-o", "extension_picky=0")
+            mpv.setOptionString("demuxer-lavf-o", "extension_picky=0,http_persistent=1,http_multiple=1")
             // 直播探测上限：probesize 1MiB、analyzeduration 1 秒，首帧更快；
             // 用 mpv 原生选项（analyzeduration 单位秒），不塞进 demuxer-lavf-o，
             // 免得无后缀 HLS 的 loadfile 单文件参数覆盖掉。风险：极少数怪源
@@ -324,7 +334,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         } else {
             // 无后缀 HLS：loadfile 时直接带参数，强制 lavf 用 HLS 解复用并关掉
             // 后缀检查。参数跟着这次播放走，不依赖全局 demuxer-lavf-o 有没有生效。
-            v.mpv.command("loadfile", url, "replace", "demuxer-lavf-format=hls,demuxer-lavf-o=extension_picky=0")
+            v.mpv.command("loadfile", url, "replace", "demuxer-lavf-format=hls,demuxer-lavf-o=extension_picky=0,http_persistent=1,http_multiple=1")
         }
     }
 

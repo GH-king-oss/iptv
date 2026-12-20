@@ -275,8 +275,11 @@ class PlayerController(
     fun switchEngine(kind: EngineKind): Boolean {
         if (engineSwitching) return false
         if (kind == currentKind && engine != null) return false
-        // 失败切换时排队的台也别丢：currentUrl 为空（启动/失败回退）时拿 pendingUrl 顶上。
-        val url = currentUrl ?: pendingUrl
+        // 切引擎期间用户换过的台优先（2026-12-20 失败换台修复）：
+        // pendingUrl 是用户最后选的台，currentUrl 是正在失败的旧台；
+        // 旧写法优先 currentUrl，mpv 首帧超时回退 Media3 时会把用户
+        // 已换走的旧台又播回来、遥控像没反应。没排队才用 currentUrl。
+        val url = pendingUrl ?: currentUrl
         pendingUrl = null
         // 切引擎：旧引擎的首帧看门狗作废，新引擎的 doPlay 会重起一个（只对 mpv）。
         cancelFirstFrameWatchdog()
