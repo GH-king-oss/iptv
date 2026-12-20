@@ -17,7 +17,7 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
-import androidx.media3.datasource.cache.StandaloneDatabaseProvider
+import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -463,7 +463,7 @@ class Media3Engine(context: Context) : PlayerEngine {
         if (!text.contains("#EXTM3U")) error("not hls")
         // 字节范围分片的缓存键与播放器请求不一致，预取命中不了，跳过。
         if (text.contains("#EXT-X-BYTERANGE")) return 6 to true
-        val targetSecs = Regex("#EXT-X-TARGETDURATION:(\d+)")
+        val targetSecs = Regex("#EXT-X-TARGETDURATION:(\\d+)")
             .find(text)?.groupValues?.get(1)?.toIntOrNull() ?: 6
         val ended = text.contains("#EXT-X-ENDLIST")
         val segments = parseSegments(text, playlistUrl)
@@ -518,7 +518,7 @@ class Media3Engine(context: Context) : PlayerEngine {
         for (raw in text.lineSequence()) {
             val line = raw.trim()
             if (line.startsWith("#EXT-X-STREAM-INF")) {
-                pendingBandwidth = Regex("BANDWIDTH=(\d+)")
+                pendingBandwidth = Regex("BANDWIDTH=(\\d+)")
                     .find(line)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
             } else if (line.isNotEmpty() && !line.startsWith("#") && pendingBandwidth != null) {
                 val bw = pendingBandwidth ?: 0L

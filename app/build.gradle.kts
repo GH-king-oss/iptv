@@ -86,6 +86,8 @@ dependencies {
     implementation("androidx.media3:media3-common:1.11.1")
     implementation("androidx.media3:media3-ui:1.11.1")
     implementation("androidx.media3:media3-datasource-okhttp:1.11.1")
+    // 分片共用缓存 SimpleCache 的 StandaloneDatabaseProvider（2026-12-20 预取）
+    implementation("androidx.media3:media3-database:1.11.1")
     // 直播源基本是 .m3u8（HLS）：DefaultMediaSourceFactory 靠反射找 HlsMediaSource$Factory，
     // 缺了这个模块一播就 ClassNotFoundException；DASH 同理，一并加上。
     implementation("androidx.media3:media3-exoplayer-hls:1.11.1")
