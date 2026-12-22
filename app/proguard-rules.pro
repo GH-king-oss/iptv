@@ -8,10 +8,12 @@
 -keep class com.google.protobuf.** { *; }
 # Coil 图片加载
 -keep class coil.** { *; }
-# 本 App 枚举按名字存盘/读回（Engine/AspectMode/SourceKind 的
-# .name 落盘、valueOf 读回）：常量名必须跨版本稳定，整类保留，
-# 只 keepclassmembers 不能保证常量不被改名（改名后旧存盘读错引擎）。
--keep enum com.iptv.tv.** { *; }
+# 本 App 枚举按名字存盘/读回（Engine/AspectMode 等 valueOf）
+-keepclassmembers enum com.iptv.tv.** {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+    <fields>;
+}
 # 预约通知 Receiver（Manifest 引用，R8 本会保留，双保险）
 -keep class com.iptv.tv.data.ReservationReceiver { *; }
 -keep class com.iptv.tv.ui.MainActivity { *; }

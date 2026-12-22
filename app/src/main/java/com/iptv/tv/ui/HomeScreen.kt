@@ -22,8 +22,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -33,7 +31,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.delay
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -45,6 +42,8 @@ import com.iptv.tv.theme.cardEnter
 import com.iptv.tv.theme.dSlashFocus
 import com.iptv.tv.theme.menuEnter
 import com.iptv.tv.theme.sheerPanel
+import com.iptv.tv.util.fmtClock
+import com.iptv.tv.util.fmtDateLabel
 
 /**
  * 主菜单（dashboard）：左侧分类 + 频道列表，视频在后面继续播。
@@ -61,18 +60,18 @@ fun HomeScreen(vm: IptvViewModel) {
     val selectedGroup by vm.selectedGroup.collectAsState()
     val current by vm.current.collectAsState()
     val favorites by vm.favorites.collectAsState()
-    // 1.2-test 时钟隔离：本屏不再 collect nowMillis（时钟在 MenuClock
-    // 叶子、当前节目走按分钟预计算），每秒一跳不重组菜单整树。
-    val nowProgrammes by vm.nowProgrammes.collectAsState()
-    val groupChannels by vm.groupChannels.collectAsState()
+    val nowMillis by vm.nowMillis.collectAsState()
+    val epgMap by vm.epg.collectAsState()
+    val allChannels by vm.channels.collectAsState()
     val showChannelNumbers by vm.showChannelNumbers.collectAsState()
     val showLogo by vm.showLogo.collectAsState()
     val maskStrength by vm.maskStrength.collectAsState()
     val focusHighlightAlpha by vm.focusHighlightAlpha.collectAsState()
     val unfocusedHighlightScale by vm.unfocusedHighlightScale.collectAsState()
 
-    // 分组预计算查 map（频道表/收藏变化时 ViewModel 已算好）。
-    val channels = groupChannels[selectedGroup].orEmpty()
+    val channels = remember(selectedGroup, allChannels, favorites) {
+        vm.channelsInGroup(selectedGroup)
+    }
     // 状态下标导航（2026-12-08）：焦点列 + 各自下标全在 ViewModel 里，按键由 Activity
     // 按下标直接办，不再靠 Compose 焦点。打开菜单就滚到指到的台。
     val menuColumn by vm.menuColumn.collectAsState()
@@ -88,34 +87,10 @@ fun HomeScreen(vm: IptvViewModel) {
         val idx = channels.indexOfFirst { it.id == current?.id }.coerceAtLeast(0).coerceIn(0, channels.size - 1)
         channelListState.scrollToItem(idx)
     }
-    // 指到的行平滑跟随（1.2-test）：animateScrollToItem 动画滚动，
-    // 遥控连按时新目标取消旧动画直接跟上，不再一格一跳的硬滚；
-    // 打开菜单的初始定位仍用上面的 scrollToItem 瞬时落位。
-    // 顺带只预取可见+相邻台标（限并发 4、去重），滚到哪备到哪。
-    var firstChannelFollow by remember { mutableStateOf(true) }
+    // 指到的行滚进视野（上下选台/选分组时跟随）。
     LaunchedEffect(menuChannelIndex) {
         if (channels.isEmpty()) return@LaunchedEffect
-        // 滚动中暂停台标预取：停稳 500ms 才备（连按时本 effect 被取消重启）
-        val target = menuChannelIndex.coerceIn(0, channels.size - 1)
-        if (firstChannelFollow) {
-            // 菜单刚打开：瞬时落位到当前台，不从列表头动画滚过去。
-            firstChannelFollow = false
-            channelListState.scrollToItem(target)
-        } else {
-            // 动画途中频道表被源更新换短时目标下标可能越界：
-            // 吞掉这次滚动异常（取消异常照常抛），绝不闪退。
-            try {
-                channelListState.scrollToItem(target)
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // 列表已变，下一次按键跟随会重新定位。
-            }
-        }
-    }
-    LaunchedEffect(menuChannelIndex) {
-        delay(500)
-        if (channels.isNotEmpty()) vm.prefetchLogosAround(channels, menuChannelIndex)
+        channelListState.scrollToItem(menuChannelIndex.coerceIn(0, channels.size - 1))
     }
     // 分组列：只在选中的分组看不见时才滚，而且只滚到刚好露出来。
     // 之前 scrollToItem 是把选中的行直接顶到最上面，选央视频道就把上面的
@@ -131,20 +106,12 @@ fun HomeScreen(vm: IptvViewModel) {
         }
         val first = visible.first().index
         val last = visible.last().index
-        // 平滑跟随（1.2-test）：目标位置与原来完全一致，只把硬滚换动画滚。
-        // 同频道列：动画途中分组表变短时下标越界只吞滚动、不闪退。
-        try {
-            if (safeIndex < first) {
-                // 选中的分组在上面看不见了，滚到它刚好露出来（顶到最上面）。
-                categoryListState.scrollToItem(safeIndex)
-            } else if (safeIndex > last) {
-                // 选中的分组在下面看不见了，只滚到它刚好露出来（放到最下面），上面的分组还留着。
-                categoryListState.scrollToItem((safeIndex - visible.size + 1).coerceAtLeast(0))
-            }
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            // 列表已变，下一次按键跟随会重新定位。
+        if (safeIndex < first) {
+            // 选中的分组在上面看不见了，滚到它刚好露出来（顶到最上面）。
+            categoryListState.scrollToItem(safeIndex)
+        } else if (safeIndex > last) {
+            // 选中的分组在下面看不见了，只滚到它刚好露出来（放到最下面），上面的分组还留着。
+            categoryListState.scrollToItem((safeIndex - visible.size + 1).coerceAtLeast(0))
         }
         // 在视野里就不动，上面的分组留着。
     }
@@ -156,15 +123,17 @@ fun HomeScreen(vm: IptvViewModel) {
 
     Box(Modifier.fillMaxSize()) {
         MenuScrim(alpha = maskStrength / 100f)
-        // 时钟叶子：只在菜单打开时显示，每秒只重组这一行。
-        MenuClock(
-            vm = vm,
-            modifier = Modifier
+        // 时钟：只在菜单打开时显示
+        Row(
+            Modifier
                 .align(Alignment.TopEnd)
                 .padding(40.dp),
-            dateFontSize = 28.sp,
-            clockFontSize = 40.sp,
-        )
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(text = fmtDateLabel(nowMillis), color = IptvColors.Muted, fontSize = 28.sp)
+            Spacer(Modifier.width(12.dp))
+            Text(text = fmtClock(nowMillis), color = Color.White, fontSize = 40.sp)
+        }
 
         AnimatedVisibility(visible = true, enter = menuEnter) {
             Row(
@@ -188,7 +157,8 @@ fun HomeScreen(vm: IptvViewModel) {
                                 selected = group == selectedGroup,
                                 // 状态下标高亮：焦点在分类列、且下标指到这一行才画 D 斜杠框。
                                 highlighted = menuColumn == IptvViewModel.MenuColumn.CATEGORY && index == menuCategoryIndex,
-                                count = groupChannels[group]?.size ?: 0,
+                                count = if (group == "我的收藏") favorites.size
+                                else vm.channelsInGroup(group).size,
                                 showChannelNumbers = showChannelNumbers,
                                 focusAlpha = focusHighlightAlpha,
                                 unfocusedScale = unfocusedHighlightScale,
@@ -225,8 +195,12 @@ fun HomeScreen(vm: IptvViewModel) {
                                     showLogo = showLogo,
                                     focusAlpha = focusHighlightAlpha,
                                     unfocusedScale = unfocusedHighlightScale,
-                                    nowTitle = nowProgrammes[channel.id]?.title,
-                                    progress = nowProgrammes[channel.id]?.progress ?: 0f,
+                                    nowTitle = epgMap[channel.id]
+                                        ?.firstOrNull { nowMillis in it.startMillis until it.endMillis }
+                                        ?.title,
+                                    progress = epgMap[channel.id]
+                                        ?.firstOrNull { nowMillis in it.startMillis until it.endMillis }
+                                        ?.progressAt(nowMillis) ?: 0f,
                                     onSelect = {
                                         vm.switchChannel(channel)
                                         vm.closeMenu()

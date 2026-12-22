@@ -42,7 +42,7 @@ import com.iptv.tv.util.fmtHhMm
 import com.iptv.tv.util.startOfToday
 
 @Composable
-private fun PageHeader(title: String, sub: String, vm: IptvViewModel) {
+private fun PageHeader(title: String, sub: String, nowMillis: Long) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -55,8 +55,9 @@ private fun PageHeader(title: String, sub: String, vm: IptvViewModel) {
             Text(text = sub, color = IptvColors.Muted, fontSize = 20.sp)
         }
         Spacer(Modifier.weight(1f))
-        // 时钟叶子（1.2-test）：页眉每秒只重组时钟行。
-        MenuClock(vm = vm)
+        Text(text = fmtDateLabel(nowMillis), color = IptvColors.Muted, fontSize = 20.sp)
+        Spacer(Modifier.width(12.dp))
+        Text(text = fmtClock(nowMillis), color = Color.White, fontSize = 26.sp)
     }
 }
 
@@ -223,7 +224,7 @@ fun EpgTimelineScreen(vm: IptvViewModel) {
     Box(Modifier.fillMaxSize()) {
         MenuScrim()
         Column(Modifier.fillMaxSize()) {
-            PageHeader("节目指南", "· EPG 时间轴", vm)
+            PageHeader("节目指南", "· EPG 时间轴", nowMillis)
             DateSwitcher(vm)
             Spacer(Modifier.height(16.dp))
             if (programmes.isEmpty()) {

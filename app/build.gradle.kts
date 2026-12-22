@@ -17,24 +17,16 @@ android {
         applicationId = "com.iptv.tv"
         minSdk = 23 // Media3 1.9+ 要求 minSdk 23；Android TV 盒子/电视均满足
         targetSdk = 34
-        versionCode = 4
-        versionName = "1.3-test"
+        versionCode = 5
+        versionName = "1.4-test"
 
         // 只留 32 位与 64 位 ARM（用户 2026-12-15：去掉 x86），电视/手机均为 ARM。
-        ndk { abiFilters += listOf("armeabi-v7a") } // 1.3-test 用户要求只生成32位包
+        ndk { abiFilters += listOf("armeabi-v7a") } // 1.4-test 用户要求只生成32位包
     }
 
     buildTypes {
         release {
-            // 1.2-test 丝滑优化包：release 优化（R8 全优化 + 资源压缩 +
-            // 非 debuggable，Compose/ART 走优化路径），但包名后缀与签名
-            // 必须和现装 debug 包完全一致（.debug + debug keystore），
-            // 否则包名/签名变化无法覆盖安装、收藏与设置全丢。
-            applicationIdSuffix = ".debug"
-            signingConfig = signingConfigs.getByName("debug")
-            isMinifyEnabled = true
-            isShrinkResources = true
-            isDebuggable = false
+            isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -47,9 +39,6 @@ android {
             // keep 规则见 proguard-rules.pro（mpv/Media3/反射入口）。
             isMinifyEnabled = true
             isShrinkResources = true
-            // 1.2-test：非 debuggable 走 ART/Compose 优化路径（等效 release 优化），
-            // 构建命令仍 assembleDebug，无需改 workflow。
-            isDebuggable = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -86,11 +75,6 @@ dependencies {
     implementation("androidx.documentfile:documentfile:1.0.1")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
-    // Baseline Profile 安装器（1.2-test）：配合 src/main/baseline-prof.txt，
-    // 首次启动/更新后把热点类预编译，菜单/信息栏首开少走解释执行。
-    // 1.3.1 的 minSdk=21，不抬本 App 的 minSdk 23（安卓 6 电视照装；
-    // profile 在 API 24+ 设备生效，安卓 6（API 23）全量 AOT 自动跳过、无副作用）。
-    implementation("androidx.profileinstaller:profileinstaller:1.3.1")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.foundation:foundation")
@@ -146,7 +130,7 @@ fun mpvSha256(f: File): String {
     return md.digest().joinToString("") { "%02x".format(it) }
 }
 val mpvKernelLibs = mutableMapOf<String, Map<String, File>>()
-for (abi in listOf("armeabi-v7a")) {
+for (abi in listOf("arm64-v8a", "armeabi-v7a")) {
     val dir = File(mpvKernelDist, abi)
     if (dir.isDirectory) {
         mpvKernelLibs[abi] = dir.listFiles()!!.filter { it.isFile && it.name.endsWith(".so") }

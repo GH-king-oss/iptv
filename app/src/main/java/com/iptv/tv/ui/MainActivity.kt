@@ -29,7 +29,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -49,8 +48,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.iptv.tv.data.AspectMode
-import com.iptv.tv.data.Channel
-import com.iptv.tv.data.Programme
 import com.iptv.tv.data.Engine
 import com.iptv.tv.player.Media3Engine
 import com.iptv.tv.player.MpvEngine
@@ -157,11 +154,10 @@ class MainActivity : ComponentActivity() {
             val due by vm.dueReservation.collectAsState()
             val infoVisible by vm.infoBarVisible.collectAsState()
             val current by vm.current.collectAsState()
+            val info by controller.info.collectAsState()
             val playerState by controller.state.collectAsState()
             val lastError by controller.lastError.collectAsState()
-            // 1.2-test 时钟/info 隔离：根节点不再 collect nowMillis 与
-            // controller.info（每秒一跳），只在 InfoBarLeaf 叶子内收集，
-            // 全树（视频层/菜单/面板）不被每秒唤醒重组。
+            val nowMillis by vm.nowMillis.collectAsState()
             val epgMap by vm.epg.collectAsState()
             val currentLine by vm.currentLine.collectAsState()
             val showChannelNumbers by vm.showChannelNumbers.collectAsState()
@@ -322,26 +318,41 @@ class MainActivity : ComponentActivity() {
                         // 信息条秒进秒出：不带淡入淡出，电视遥控操作要干脆
                         // （2026-12-07：淡入 300ms + 淡出 500ms 在电视上看着拖、像卡，改成无动画）。
                         if (infoVisible) {
-                            InfoBarLeaf(
+                            InfoBar(
                                 channel = current,
-                                epg = epgMap[current?.id].orEmpty(),
+                                logo = current?.let { vm.logoFor(it) },
+                                info = info,
                                 lastError = lastError,
                                 engine = engine,
                                 currentLine = currentLine,
+                                nowMillis = nowMillis,
+                                epg = epgMap[current?.id].orEmpty(),
                                 showChannelNumbers = showChannelNumbers,
                                 showLogo = showLogo,
                                 controlsVisible = controlsVisible,
                                 focusedButtonIndex = focusedButton,
                                 aspect = aspect,
+                                showPictureButton = engine == Engine.MPV,
+                                showAudioButton = engine == Engine.MPV,
+                                onProgrammeList = { current?.let { vm.openProgramme(it) } },
+                                onCycleLine = { vm.cycleLine() },
+                                onTogglePlay = { controller.togglePause() },
+                                onCycleAspect = { cycleAspect() },
+                                onToggleEngine = {
+                                    vm.setEngine(
+                                        if (vm.engine.value == Engine.MEDIA3) Engine.MPV else Engine.MEDIA3
+                                    )
+                                },
                                 onOpenAudio = { vm.resetAudioSelection(); audioPanelOpen = true; picturePanelOpen = false },
                                 onOpenPicture = { vm.resetPictureSelection(); picturePanelOpen = true; audioPanelOpen = false },
+                                onOpenSettings = { vm.goTo(Screen.SETTINGS) },
                             )
                         }
                         // 画质增强面板：右侧滑入，mpv 专属；返回键或点外面关闭。
                         AnimatedVisibility(
                             visible = picturePanelOpen,
-                            enter = slideInHorizontally(animationSpec = tween(250)) { it } + fadeIn(animationSpec = tween(250)),
-                            exit = slideOutHorizontally(animationSpec = tween(250)) { it } + fadeOut(animationSpec = tween(250)),
+                            enter = slideInHorizontally(animationSpec = tween(300)) { it } + fadeIn(animationSpec = tween(300)),
+                            exit = slideOutHorizontally(animationSpec = tween(300)) { it } + fadeOut(animationSpec = tween(300)),
                         ) {
                             PicturePanel(
                                 vm = vm,
@@ -363,8 +374,8 @@ class MainActivity : ComponentActivity() {
                         // 返回键或点外面关闭。
                         AnimatedVisibility(
                             visible = audioPanelOpen,
-                            enter = slideInHorizontally(animationSpec = tween(250)) { it } + fadeIn(animationSpec = tween(250)),
-                            exit = slideOutHorizontally(animationSpec = tween(250)) { it } + fadeOut(animationSpec = tween(250)),
+                            enter = slideInHorizontally(animationSpec = tween(300)) { it } + fadeIn(animationSpec = tween(300)),
+                            exit = slideOutHorizontally(animationSpec = tween(300)) { it } + fadeOut(animationSpec = tween(300)),
                         ) {
                             AudioPanel(
                                 vm = vm,
@@ -432,60 +443,6 @@ class MainActivity : ComponentActivity() {
             }
             }
         }
-    }
-
-    /**
-     * 信息栏叶子（1.2-test 时钟隔离）：nowMillis（每秒）与 controller.info
-     * （流信息轮询）只在这里收集，每秒重组范围只有信息栏本身；
-     * 根 Compose/视频层/菜单面板不再被每秒唤醒。显示内容与按钮
-     * 回调和原来完全一致，遥控映射不动。
-     */
-    @Composable
-    private fun InfoBarLeaf(
-        channel: Channel?,
-        epg: List<Programme>,
-        lastError: String?,
-        engine: Engine,
-        currentLine: Int,
-        showChannelNumbers: Boolean,
-        showLogo: Boolean,
-        controlsVisible: Boolean,
-        focusedButtonIndex: Int,
-        aspect: AspectMode,
-        onOpenAudio: () -> Unit,
-        onOpenPicture: () -> Unit,
-    ) {
-        val nowMillis by vm.nowMillis.collectAsState()
-        val info by controller.info.collectAsState()
-        InfoBar(
-            channel = channel,
-            logo = channel?.let { vm.logoFor(it) },
-            info = info,
-            lastError = lastError,
-            engine = engine,
-            currentLine = currentLine,
-            nowMillis = nowMillis,
-            epg = epg,
-            showChannelNumbers = showChannelNumbers,
-            showLogo = showLogo,
-            controlsVisible = controlsVisible,
-            focusedButtonIndex = focusedButtonIndex,
-            aspect = aspect,
-            showPictureButton = engine == Engine.MPV,
-            showAudioButton = engine == Engine.MPV,
-            onProgrammeList = { channel?.let { vm.openProgramme(it) } },
-            onCycleLine = { vm.cycleLine() },
-            onTogglePlay = { controller.togglePause() },
-            onCycleAspect = { cycleAspect() },
-            onToggleEngine = {
-                vm.setEngine(
-                    if (vm.engine.value == Engine.MEDIA3) Engine.MPV else Engine.MEDIA3
-                )
-            },
-            onOpenAudio = onOpenAudio,
-            onOpenPicture = onOpenPicture,
-            onOpenSettings = { vm.goTo(Screen.SETTINGS) },
-        )
     }
 
     private var pendingJumpChannelId: String? = null

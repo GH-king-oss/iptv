@@ -65,10 +65,8 @@ class Media3Engine(context: Context) : PlayerEngine {
     // 说明：ExoPlayer 本身按顺序下分片，不会自己开 4 条并行下同一路流；
     // 并行来自预取那 2 条提前把后面分片下进共用缓存，播放读缓存命中。
     private val okHttpClient = OkHttpClient.Builder()
-        // 死台快速失败（2026-12-22）：连接 6 秒/读间隔 10 秒封顶，
-        // 不再让死源拖 15/30 秒；正常 CDN 分片间隔远小于 10 秒。
-        .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
         .connectionPool(ConnectionPool(6, 5, TimeUnit.MINUTES))
         .dispatcher(Dispatcher().apply {
             maxRequests = 6
@@ -79,7 +77,7 @@ class Media3Engine(context: Context) : PlayerEngine {
     // 预取专用客户端：与播放共用连接池/调度（总连接数仍封顶 6），
     // 只多一个整调用超时，死分片不长期占预取连接。
     private val prefetchHttpClient = okHttpClient.newBuilder()
-        .callTimeout(12, TimeUnit.SECONDS)
+        .callTimeout(20, TimeUnit.SECONDS)
         .build()
     // 分片共用磁盘缓存（2026-12-20）：预取下的分片和播放读的是同一份
     // SimpleCache，预取才真正帮上忙（不共用缓存的预取只是白占带宽）。
@@ -161,9 +159,6 @@ class Media3Engine(context: Context) : PlayerEngine {
     @Volatile private var playbackReady = false
     @Volatile private var playbackBuffering = false
     private var prefetchJob: Job? = null
-    /** 死台看门狗：load 后 7 秒没 READY 就报错（走既有 ERROR 路径），
-     *  不让 ExoPlayer 在死源上无限 BUFFERING。 */
-    private var stallJob: Job? = null
     /** 预取并发封顶 2 条连接（总池 6 条，播放留 4 条）。 */
     private val prefetchSemaphore = Semaphore(2)
     /** 在跑的 CacheWriter：换台/停播时逐个 cancel，阻塞下载立刻停，
@@ -184,7 +179,6 @@ class Media3Engine(context: Context) : PlayerEngine {
         override fun onPlaybackStateChanged(playbackState: Int) {
             playbackBuffering = playbackState == Player.STATE_BUFFERING
             if (playbackState == Player.STATE_READY) {
-                stallJob?.cancel()
                 // 首帧已出：这时才开预取，不跟起播抢带宽。
                 playbackReady = true
                 currentUrl?.let { startPrefetch(it) }
@@ -196,7 +190,6 @@ class Media3Engine(context: Context) : PlayerEngine {
         }
 
         override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-            stallJob?.cancel()
             // 播放失败：停预取，把连接和带宽全让给用户手动换台；
             // 不自动重试、不自动换线路（用户定），错误照常上报。
             playbackReady = false
@@ -264,22 +257,12 @@ class Media3Engine(context: Context) : PlayerEngine {
         // 防旧版本/异常路径留下的 0.92 粘住。上一台的分辨率也清掉，
         // 免得死台靠残留尺寸被误判出画面。
         lastVideoSize = null
-        // 冻最后一帧：TextureView + keepContentOnPlayerReset 已在
-        // createView 定死，换台保留上一台最后一帧、首帧就绪切换。
-        stallJob?.cancel()
-        stallJob = scope.launch {
-            delay(7_000)
-            if (currentUrl == url && !playbackReady) {
-                onError?.invoke("Media3 换台超时：7 秒不出画面（死台）")
-            }
-        }
         runCatching {
             player.setPlaybackParameters(PlaybackParameters(1.0f, 1.0f))
             player.setMediaItem(buildMediaItem(url))
             player.prepare()
             player.play()
         }.onFailure { e ->
-            stallJob?.cancel()
             onError?.invoke("播放器调用失败：${e::class.java.simpleName}: ${e.message}")
             return
         }
@@ -310,10 +293,6 @@ class Media3Engine(context: Context) : PlayerEngine {
     }
 
     override fun pause() {
-        // 暂停期间死台看门狗必须停：否则 7 秒到点报错、自动切引擎
-        // 把用户暂停的台又播起来。继续播放走控制器 doPlay 重载，
-        // load 会重起看门狗。
-        stallJob?.cancel()
         runCatching { player.pause() }
     }
 
@@ -321,7 +300,6 @@ class Media3Engine(context: Context) : PlayerEngine {
      *  双引擎合计不能超内存）；实例保留，下次 load 重新 prepare 即可。
      *  画面层 keepContentOnPlayerReset 保留最后一帧，不黑屏闪烁。 */
     override fun suspendForSwitch() {
-        stallJob?.cancel()
         stopPrefetch()
         playbackReady = false
         currentUrl = null
@@ -414,7 +392,6 @@ class Media3Engine(context: Context) : PlayerEngine {
     }
 
     override fun release() {
-        stallJob?.cancel()
         stopPrefetch()
         runCatching { player.removeListener(listener) }
         runCatching { player.release() }

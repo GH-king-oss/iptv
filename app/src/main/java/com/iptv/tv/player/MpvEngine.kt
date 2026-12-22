@@ -59,13 +59,6 @@ import java.util.concurrent.atomic.AtomicReference
 class MpvEngine(private val appContext: Context) : PlayerEngine {
     override val name: String = "mpv"
 
-    // 日志全关（2026-12-22 秒播）：mpv msg-level=all=fatal 且不写
-    // log-file，Kotlin 侧日志走下面三个门控函数、默认全关，
-    // 只剩系统崩溃日志。排查时把 DEBUG_LOG 改 true 重新打包。
-    private fun logd(tag: String, msg: String) { if (DEBUG_LOG) Log.d(tag, msg) }
-    private fun logi(tag: String, msg: String) { if (DEBUG_LOG) Log.i(tag, msg) }
-    private fun logw(tag: String, msg: String) { if (DEBUG_LOG) Log.w(tag, msg) }
-
     private var view: MpvView? = null
     private var onError: ((String) -> Unit)? = null
     @Volatile private var aspect: AspectMode = AspectMode.ORIGINAL
@@ -92,18 +85,6 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     private var lastAppliedPictureSignature: PictureChainSignature? = null
     /** release 防重入：已释放（或已排队等 detach 销毁）后重复调用直接返回。 */
     @Volatile private var released: Boolean = false
-    /** 本代加载是否已出首帧（分辨率已知）：死台判定/探测重试以它为准。 */
-    @Volatile private var firstFrameSeen: Boolean = false
-    /** 本代加载是否已做过“大探测 + mediacodec-copy”重试（只重试一次）。
-     *  认领用 CAS：stall 看门狗（主线程）与 eof 看门狗（mpv-io）可能
-     *  同时触发重试，普通 Boolean 检查-置位竞态会双 loadfile。 */
-    private val probeRetried = java.util.concurrent.atomic.AtomicBoolean(false)
-    @Volatile private var loadStartedAtMs: Long = 0L
-    /** 上次实际写入的 hwdec，避免同值重复写触发 vo 重配。 */
-    @Volatile private var lastHwdec: String? = null
-    // 冻帧安全版（用户定版）：不抓图不拷贝、无海报/冻帧层。
-    // 同实例 loadfile replace 不清屏，mpv vo 保留上一台最后一帧，
-    // 新台首帧到了直接换；超时/死台判定负责切台/Media3 放行。
 
     /** 完整链生效签名：设置 + 对比原片 + 实例代次 + 强制 2x 往返。
      *  不含分辨率本身、不含 vo：滤镜纯手动，4K 与 720 同设置同链；
@@ -251,51 +232,57 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             mpv.setOptionString("vo", if (fallback) "gpu" else "gpu-next")
             mpv.setOptionString("gpu-api", "opengl")
             mpv.setOptionString("gpu-context", "android")
-            // 日志全关只留崩溃（2026-12-22）：不写 log-file，
-            // msg-level=all=fatal，播放期零日志 IO。
-            mpv.setOptionString("msg-level", "all=fatal")
-            // 硬解直连 mediacodec（原 mediacodec-copy）：解码帧直达
-            // surface 零拷贝，首帧更快、弱 GPU 少一轮拷贝。画质手动链
-            // 开启时 enqueueLoad 会切回 mediacodec-copy（着色器需要
-            // GPU 纹理帧），默认全关走直连；直连出不了帧时自动重试
-            // 一次 copy（见 startStallWatch），再失败才切 Media3。
-            mpv.setOptionString("hwdec", "mediacodec")
-            lastHwdec = "mediacodec"
+            // 日志全关（用户 2026-12-22：不需要日志，平时用不着）：
+            // 不写 mpv.log、不开 vo 详细级，只留崩溃记录。
+            // 硬解换成 mediacodec-copy：直接 mediacodec 在切台重配解码器时
+            // 容易在部分机型上崩（native 层，Kotlin 抓不住），copy 模式多一次拷
+            // 贝但稳得多，切台不闪退；解不了的自动回落软解。
+            mpv.setOptionString("hwdec", "mediacodec-copy")
+            // 0.41 新的无 JNI AAudio 后端优先，个别设备不支持时自动往后试。
             mpv.setOptionString("ao", "aaudio,audiotrack,opensles")
             mpv.setOptionString("cache", "yes")
+            // 直播默认 display-vdrop（不插帧、不改速）；运动补偿是另外的手动开关。
             mpv.setOptionString("video-sync", "display-vdrop")
-            // 缩放降档弱 GPU（2026-12-22）：低配（<2GB）默认链全关时
-            // scale/cscale/dscale 全 bilinear + 关 temporal-dither；
-            // 手动开画质链时 applyPictureSettingsNow 仍写 spline36，链不动。
-            val weak = isLowEndDevice()
-            mpv.setOptionString("scale", if (weak) "bilinear" else "spline36")
-            mpv.setOptionString("dscale", if (weak) "bilinear" else "mitchell")
-            mpv.setOptionString("cscale", if (weak) "bilinear" else "spline36")
-            mpv.setOptionString("scale-antiring", if (weak) "0" else "0.7")
+            // 缩放器：弱设备/手机用 spline36（省电不糊），dscale 固定 mitchell，
+            // cscale 固定 spline36；antiring 0.6 压振铃。
+            mpv.setOptionString("scale", "spline36")
+            mpv.setOptionString("dscale", "mitchell")
+            mpv.setOptionString("cscale", "spline36")
+            mpv.setOptionString("scale-antiring", "0.7")
             mpv.setOptionString("dither-depth", "auto")
-            mpv.setOptionString("temporal-dither", if (weak) "no" else "yes")
+            mpv.setOptionString("temporal-dither", "yes")
             mpv.setOptionString("video-latency-hacks", "yes")
             mpv.setOptionString("blend-subtitles", "video")
-            mpv.setOptionString("audio-pitch-correction", "yes")
-            // 多线程拉满（2026-12-22）：解复用独立线程、软解/音频解码
-            // 线程数自动（=核数）；硬解时解码器自身多线程。
-            mpv.setOptionString("demuxer-thread", "yes")
-            mpv.setOptionString("vd-lavc-threads", "0")
-            mpv.setOptionString("ad-lavc-threads", "0")
+            mpv.setOptionString("audio-pitch-correction", "yes") // 变速时声音不变调
+            // 缓冲：cache-secs=20、demuxer-readahead-secs=20（与另一引擎对齐）、
+            // demuxer-max-bytes=64MiB、network-timeout=10 秒；
+            // demuxer-max-back-bytes 保持默认——用户要暂停/时移，绝不置 0。
             mpv.setOptionString("demuxer-max-bytes", "67108864")
             mpv.setOptionString("cache-secs", "20")
             mpv.setOptionString("demuxer-readahead-secs", "20")
             mpv.setOptionString("network-timeout", "10")
+            // 连接复用（2026-12-20 用户批准多连接优化的 mpv 安全子集）：
+            // ffmpeg HLS 解复用是单路顺序拉分片，没有并行多连接下分片的
+            // 选项（硬做本地代理转发风险大、易播坏，不做）；能做的是
+            // http_persistent 让分片之间复用同一条 TCP/TLS 连接（省每
+            // 分片一轮握手）、http_multiple 允许 HTTP 层多连接、
+            // stream-buffer-size 放大到 1MiB 拉满单连接吞吐。
+            // cache-pause-initial=no：首帧不等缓存攒满，先出画面。
+            // 缓存仍 20 秒/64MiB，失败照常报错、不自动重试/不换线路。
             mpv.setOptionString("stream-buffer-size", "1048576")
             mpv.setOptionString("cache-pause-initial", "no")
             mpv.setOptionString("keep-open", "no")
-            // 无后缀 HLS：只关 extension_picky（勿加 allowed_segment_extensions）。
+            // 无后缀 HLS（如凤凰卫视 fhzw）：分片地址也没有后缀，ffmpeg 的 HLS 解复用
+            // 默认挑格式，无后缀分片直接拒掉。只关 extension_picky 即可（ffprobe
+            // 实测单用它就能播）；别加 allowed_segment_extensions，那是 ffmpeg 7.0
+            // 才有的新选项，mpv 0.1.12 带的老 ffmpeg 不认，整个设置会失效。
             mpv.setOptionString("demuxer-lavf-o", "extension_picky=0,http_persistent=1,http_multiple=1")
-            // 小探测起播（2026-12-22）：probesize 128KB、analyzeduration
-            // 0.3 秒。探测失败（有数据但 2.8 秒不出帧 / 提前 eof）
-            // 自动回退大探测 5MiB/5 秒重载一次（startStallWatch）。
-            mpv.setOptionString("demuxer-lavf-probesize", "131072")
-            mpv.setOptionString("demuxer-lavf-analyzeduration", "0.3")
+            // 直播探测上限：probesize 1MiB、analyzeduration 1 秒，首帧更快；
+            // 用 mpv 原生选项（analyzeduration 单位秒），不塞进 demuxer-lavf-o，
+            // 免得无后缀 HLS 的 loadfile 单文件参数覆盖掉。风险：极少数怪源
+            // 探测不全可能报错/无声，手动换线路（用户 2026-12-15 批准只改这项）。
+            mpv.setOptionString("demuxer-lavf-probesize", "1048576")
+            mpv.setOptionString("demuxer-lavf-analyzeduration", "1")
         }
 
         // BaseMPVView 的另外两个抽象方法：初始化后选项、属性观察。
@@ -348,35 +335,6 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         }
     }
 
-    /** 画质增强是否开启（任一手动项）：开则 hwdec 必须 copy
-     *  （着色器/deband/插帧/均衡器都要 GPU 纹理帧），全关（默认）
-     *  走 mediacodec 直连零拷贝。手动链本身不动。 */
-    private fun enhancementOn(s: PictureSettings): Boolean =
-        s.aiUpscale || s.anime4k != "OFF" || s.sigmoid ||
-            (s.sharpness.trim() != "0" && (s.sharpness.toFloatOrNull() ?: 0f) > 0f) ||
-            s.deband != "OFF" || s.memc || s.colorPreset != "ORIGINAL"
-
-    /** 默认链全关时的基础缩放：弱 GPU bilinear 降档，高配 spline36。 */
-    private fun baseScale(): String = if (isLowEndDevice()) "bilinear" else "spline36"
-
-    /** loadfile 前定 hwdec + 探测档位（mpv-io）：正常小探测 128KB/0.3s
-     *  + 直连（链开则 copy）；重试档大探测 5MiB/5s + copy 求稳。 */
-    private fun applyLoadProfile(v: MpvView, retry: Boolean) {
-        val hwdec = if (retry || enhancementOn(picSettings)) {
-            "mediacodec-copy"
-        } else "mediacodec"
-        if (hwdec != lastHwdec) {
-            runCatching { v.mpv.setPropertyString("hwdec", hwdec) }
-            lastHwdec = hwdec
-        }
-        runCatching {
-            v.mpv.setPropertyString(
-                "demuxer-lavf-probesize", if (retry) "5242880" else "131072")
-            v.mpv.setPropertyString(
-                "demuxer-lavf-analyzeduration", if (retry) "5" else "0.3")
-        }
-    }
-
     /** load 原子任务（mpv-io，URGENT 插队到排队的画质应用之前）：
      *  loadfile + pause/speed + 轻量画质 + 音效一次做完，顺序不被
      *  其它任务打断。代次不符（已被更新的换台取代）直接跳过。
@@ -385,9 +343,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         postIo(IoPriority.URGENT) {
             if (generation != loadGeneration) return@postIo
             val v = view ?: return@postIo
-            loadStartedAtMs = System.currentTimeMillis()
             runCatching {
-                applyLoadProfile(v, retry = false)
                 loadfile(v, url)
                 v.mpv.setPropertyString("pause", "no")
                 v.mpv.setPropertyString("speed", "1")
@@ -423,6 +379,8 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
 
     override fun createView(context: Context): View {
         if (view == null) {
+            // 每次建 view 清空旧 mpv 日志，日志里就是这次启动的记录。
+            runCatching { context.filesDir.resolve("mpv/mpv.log").delete() }
             // gpu-next 建不起来（老电视盒驱动）就自动退回 vo=gpu + 预烘焙 CAS，
             // 不用用户动手；重试前把失败的 view 丢掉。
             val created = runCatching {
@@ -463,9 +421,6 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
     override fun load(url: String) {
         currentUrl = url
         eofReportedFor = null
-        firstFrameSeen = false
-        probeRetried.set(false)
-        // 换台不清屏：同实例 loadfile replace，vo 保留最后一帧（安全版冻帧）。
         // 新流（同 URL 重载也算）：加载代次自增，音频探测令牌失效，
         // 本条流重新探音频图；画质签名不清——换台保留已挂链，
         // enqueueLoad 按签名判定保留还是轻量先行。
@@ -602,7 +557,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             }.getOrDefault(false)
             if (!copied) {
                 complete = false
-                logw("MpvEngine", "shader copy failed: $asset")
+                Log.w("MpvEngine", "shader copy failed: $asset")
             }
         }
         if (complete) {
@@ -642,7 +597,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             runCatching { applyPictureSettingsNow() }
                 .onFailure {
                     lastAppliedPictureSignature = null
-                    logw("MpvEngine", "manual picture apply failed: $it")
+                    Log.w("MpvEngine", "manual picture apply failed: $it")
                 }
         }
     }
@@ -709,7 +664,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         if (passed != true || tier1ParallelPassedLocal != null) return
         tier1ParallelPassedLocal = true
         tier1ParallelProbeJob?.cancel()
-        logd("MpvEngine", "tier1 parallel probe cached=true (hint: skip probe)")
+        Log.d("MpvEngine", "tier1 parallel probe cached=true (hint: skip probe)")
     }
 
     /** 调用方要求重新探测音频图（接口默认空实现，mpv 重写）：清掉 Tier2/
@@ -730,7 +685,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             audioSettings.surroundLevel == "OFF"
         val needsProbe = hallEffective &&
             (audioTier == AudioTier.TIER2 || audioTier == AudioTier.TIER1)
-        logd("MpvEngine", "requestAudioReprobe: latches cleared, needsProbe=$needsProbe")
+        Log.d("MpvEngine", "requestAudioReprobe: latches cleared, needsProbe=$needsProbe")
         if (needsProbe && view?.mpv != null) applyAudioSettingsNow()
     }
 
@@ -825,7 +780,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             lastAudioTierUsed = result.tierUsed
             // 音频只改 af/audio-delay 属性：不 loadfile、不重建 vo、不重贴 surface、不碰视频层。
             // 这行日志供 logcat 验证——切音频/改音效时视频层没有重建。
-            logd(
+            Log.d(
                 "MpvEngine",
                 "applyAudio: tier=${result.tierUsed} kind=$audioStreamKind " +
                     "gain=${result.finalGainDb}dB delay=${result.audioDelaySec} notes=${result.notes} " +
@@ -909,7 +864,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             }
             delay(1_000)
         }
-        logd(
+        Log.d(
             "MpvEngine",
             "audio probe NO_VERDICT: playback not started, af='${dispatchedAf.take(60)}…'",
         )
@@ -936,12 +891,12 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             when (verdict) {
                 AudioProbeVerdict.PASS -> {
                     tier2ProbePassedLocal = true
-                    logd("MpvEngine", "tier2 probe PASS: af readback contains afir")
+                    Log.d("MpvEngine", "tier2 probe PASS: af readback contains afir")
                     scope.launch { if (!released) onAudioTier2Probe?.invoke(true) }
                 }
                 AudioProbeVerdict.FAIL -> {
                     tier2ProbePassedLocal = false
-                    logd("MpvEngine", "tier2 probe FAIL: no afir after re-reads, fallback Tier1")
+                    Log.d("MpvEngine", "tier2 probe FAIL: no afir after re-reads, fallback Tier1")
                     scope.launch { if (!released) onAudioTier2Probe?.invoke(false) }
                     // 立刻降 Tier1 重下发：wantTier 已被本地失败标记压到
                     // Tier1，层级切换走静音序列防爆音；只改 af/audio-delay。
@@ -977,12 +932,12 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             when (verdict) {
                 AudioProbeVerdict.PASS -> {
                     tier1ParallelPassedLocal = true
-                    logd("MpvEngine", "tier1 parallel probe PASS: asplit/amix readback ok")
+                    Log.d("MpvEngine", "tier1 parallel probe PASS: asplit/amix readback ok")
                     scope.launch { if (!released) onAudioTier1ParallelProbe?.invoke(true) }
                 }
                 AudioProbeVerdict.FAIL -> {
                     tier1ParallelPassedLocal = false
-                    logd(
+                    Log.d(
                         "MpvEngine",
                         "tier1 parallel probe FAIL: no asplit/amix after re-reads, serial fallback",
                     )
@@ -1009,9 +964,9 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             am.getMemoryInfo(info)
             info.totalMem
         }.getOrDefault(0L)
-        val lowEnd = totalMem < 3L * 1024 * 1024 * 1024 // 1.3-test 弱GPU定版：<3GB电视档 bilinear+关temporal-dither
+        val lowEnd = totalMem < 2L * 1024 * 1024 * 1024
         lowEndDeviceCached = lowEnd
-        logd("MpvEngine", "lowEndDevice=$lowEnd (totalMem=${totalMem / (1024 * 1024)}MB)")
+        Log.d("MpvEngine", "lowEndDevice=$lowEnd (totalMem=${totalMem / (1024 * 1024)}MB)")
         return lowEnd
     }
 
@@ -1083,7 +1038,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             }
             val ok = isUsableIr(dest)
             if (ok) {
-                logd(
+                Log.d(
                     "MpvEngine",
                     "embedded IR extracted: ${EmbeddedIr.FILE_NAME} (${EmbeddedIr.BYTE_COUNT} bytes)",
                 )
@@ -1107,7 +1062,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
                 if (trimmed.isNotEmpty()) dir.resolve(trimmed).delete()
             }
             marker.delete()
-            logd("MpvEngine", "legacy synthetic IR cleaned up (superseded by embedded real IR)")
+            Log.d("MpvEngine", "legacy synthetic IR cleaned up (superseded by embedded real IR)")
         }
     }
 
@@ -1276,7 +1231,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         val keepChain = sig != null && !sig.compareOriginal && !compareOriginal
         if (keepChain) {
             zapKeptChainGeneration = generation
-            logi(
+            Log.i(
                 "MpvEngine",
                 "picture zap: kept chain across channel change " +
                     "(settings " +
@@ -1284,7 +1239,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
                     "), zero picture writes, no black cover",
             )
         } else {
-            logi(
+            Log.i(
                 "MpvEngine",
                 "picture zap: plain light apply (reason=" +
                     when {
@@ -1360,7 +1315,6 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
                             }
                             val (w, h) = readVideoSize()
                             if (w > 0 && h > 0) {
-                                firstFrameSeen = true
                                 val applied = runCatching {
                                     applyPictureSettingsNow()
                                 }.isSuccess
@@ -1393,7 +1347,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         runCatching { mpv.setPropertyString("glsl-shader-opts", "") }
         runCatching { mpv.setPropertyString("deband", "no") }
         runCatching { mpv.setPropertyString("sigmoid-upscaling", "no") }
-        runCatching { mpv.setPropertyString("scale", baseScale()) }
+        runCatching { mpv.setPropertyString("scale", "spline36") }
     }
 
     /** Anime4K v4.0.1 各模式的着色器链（文件名，按挂载顺序）。
@@ -1524,7 +1478,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         )
         if (signature == lastAppliedPictureSignature) {
             if (zapKeptChainGeneration == loadGeneration) {
-                logi(
+                Log.i(
                     "MpvEngine",
                     "picture apply: kept chain across zap, same class " +
                         "${w}x${h} forced2x=$forcedRoundtrip, " +
@@ -1593,15 +1547,6 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             if (sigmoidOn) add(shaderPath(sigmoidShaderName(s.sigmoidLevel)))
             if (casShader != null) add(shaderPath(casShader))
         }
-        // hwdec 跟随手动链：链开切 copy，全关回直连；对比原片时不动
-        //（按住对比不该触发 vo 重配）。只在变化时写。链内容不动。
-        if (!compareOriginal) {
-            val wantHwdec = if (enhancementOn(s)) "mediacodec-copy" else "mediacodec"
-            if (wantHwdec != lastHwdec) {
-                runCatching { mpv.setPropertyString("hwdec", wantHwdec) }
-                lastHwdec = wantHwdec
-            }
-        }
         val chainWrite = runCatching {
             // 先写 opts 再挂着色器，首编译就用对参数；不用 CAS.glsl 时清空，
             // 免得残留参数影响以后挂上的着色器。vf 不再挂锐化，显式清掉
@@ -1622,8 +1567,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
                     mpv.command("change-list", "glsl-shaders", "append", extra)
                 }
             }
-            mpv.setPropertyString(
-                "scale", if (shaderList.isEmpty()) baseScale() else "spline36")
+            mpv.setPropertyString("scale", "spline36")
         }
         val chainLabel = buildList {
             if (anime4kOn) add("Anime4K ${s.anime4k}·M")
@@ -1684,14 +1628,14 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             lastAppliedPictureSignature = signature
         } else {
             lastAppliedPictureSignature = null
-            logw(
+            Log.w(
                 "MpvEngine",
                 "picture chain not mounted: write=${chainWrite.exceptionOrNull()} " +
                     "expected=$expectedNames readback=$readbackShaders",
             )
         }
         if (zapKeptChainGeneration == loadGeneration) {
-            logi(
+            Log.i(
                 "MpvEngine",
                 "picture apply: re-applied once after zap (class/settings changed) " +
                     "${w}x${h} forced2x=$forcedRoundtrip",
@@ -1700,7 +1644,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         }
         // 应用证据日志：设置/分辨率 + mpv 实际读回，真机
         // “开了没效果”时看这一行就知道链到底挂没挂上。
-        logi(
+        Log.i(
             "MpvEngine",
             "picture apply: upscale=${s.aiUpscale} deband=${s.deband} " +
                 "sigmoid=${s.sigmoid}·${s.sigmoidLevel} sharpness=${s.sharpness} anime4k=${s.anime4k} chain=$chainLabel voFallback=$voFallback " +
@@ -1841,62 +1785,19 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         )
     }
 
-    /** 小探测/直连失败回退（只一次）：大探测 5MiB/5 秒 +
-     *  mediacodec-copy 重载同一地址。vo 保留最后一帧，重试不黑屏；
-     *  代次不符（已换台）直接放弃。 */
-    private fun retryWithBigProbe(url: String, generation: Long) {
-        if (released || !probeRetried.compareAndSet(false, true)) return
-        postIo(IoPriority.URGENT) {
-            if (generation != loadGeneration || currentUrl != url) return@postIo
-            val v = view ?: return@postIo
-            runCatching {
-                applyLoadProfile(v, retry = true)
-                loadfile(v, url)
-                v.mpv.setPropertyString("pause", "no")
-                v.mpv.setPropertyString("speed", "1")
-                applyLightForLoad(generation)
-                applyAudioSettingsOnIo()
-            }
-        }
-    }
-
-    /** 换台看门狗（2026-12-22 秒播版，替代旧 10 秒死等）：
-     *  - 2.5 秒一点数据都没有（demuxer-cache-duration 恒 0）= 死台，
-     *    立刻报错快速切 Media3；
-     *  - 有数据但 2.8 秒不出帧 = 小探测/直连嫌疑，大探测+copy
-     *    重试一次，再给 3.5 秒；
-     *  - 总期限 6.5 秒（重试后顺延）还不出帧就报错切 Media3。
-     *  数据属性读不到时不做死台快判，只走总期限，宁慢勿误杀。 */
+    /** 换台看门狗：10 秒还不出画面就当播失败，报给 Controller 走自动试下一条线路。
+     * mpv 只在异常/eof 时报错，连上但一直不给画面的死台不会触发任何错误，App 会
+     * 一直停在加载中、换台也没反应——靠这个看门狗把“死等”变成“报错+自动换线”。
+     * 手动换台会取消旧的看门狗（load() 里 cancel + 按 currentUrl 比对），用户操作优先。 */
     private fun startStallWatch(url: String, generation: Long) {
         stallJob?.cancel()
         val checkInFlight = AtomicBoolean(false)
         val pictureSeen = AtomicBoolean(false)
-        val dataSeen = AtomicBoolean(false)
-        val cachePropSeen = AtomicBoolean(false)
-        val pausedSeen = AtomicBoolean(false)
         stallJob = scope.launch {
-            val startedAt = System.currentTimeMillis()
-            var retryAtMs = 0L
-            while (true) {
-                delay(500)
+            repeat(10) {
+                delay(1_000)
                 if (currentUrl != url || loadGeneration != generation) return@launch
-                if (pictureSeen.get() || firstFrameSeen || pausedSeen.get()) return@launch
-                val elapsed = System.currentTimeMillis() - startedAt
-                if (elapsed >= 2_500 && cachePropSeen.get() && !dataSeen.get()) {
-                    postErrorToMain(generation, "mpv 换台超时：死台无数据，快速切 Media3")
-                    return@launch
-                }
-                if (elapsed >= 2_800 && dataSeen.get() && !probeRetried.get()) {
-                    retryAtMs = System.currentTimeMillis()
-                    retryWithBigProbe(url, generation)
-                }
-                val deadline = if (retryAtMs > 0) {
-                    (retryAtMs - startedAt) + 3_500
-                } else 6_500L
-                if (elapsed >= deadline) {
-                    postErrorToMain(generation, "mpv 换台超时：不出画面，切 Media3")
-                    return@launch
-                }
+                if (pictureSeen.get()) return@launch
                 if (checkInFlight.compareAndSet(false, true)) {
                     postIo(IoPriority.NORMAL) {
                         try {
@@ -1907,32 +1808,34 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
                             val paused = runCatching {
                                 mpv.getPropertyString("pause")
                             }.getOrNull()
-                            if (paused != null && paused != "no") {
-                                pausedSeen.set(true)
-                                return@postIo
-                            }
-                            val (w, h) = readVideoSize()
-                            val pos = runCatching {
-                                mpv.getPropertyString("time-pos")?.toDoubleOrNull()
-                            }.getOrNull()
-                            if ((w > 0 && h > 0) || pos != null) {
+                            if (paused != "no") {
                                 pictureSeen.set(true)
                                 return@postIo
                             }
-                            val cacheSecs = runCatching {
-                                mpv.getPropertyString("demuxer-cache-duration")
-                                    ?.toDoubleOrNull()
+                            val pos = runCatching {
+                                mpv.getPropertyString("time-pos")?.toDoubleOrNull()
                             }.getOrNull()
-                            if (cacheSecs != null) {
-                                cachePropSeen.set(true)
-                                if (cacheSecs > 0.2) dataSeen.set(true)
+                            if (pos != null) {
+                                pictureSeen.set(true)
+                                return@postIo
                             }
+                            val eof = runCatching {
+                                mpv.getPropertyString("eof-reached")
+                            }.getOrNull()
+                            if (eof == "yes") pictureSeen.set(true)
                         } finally {
                             checkInFlight.set(false)
                         }
                     }
                     if (released) checkInFlight.set(false)
                 }
+            }
+            // 给最后一次检查留一轮回读时间再下结论。
+            delay(1_000)
+            if (currentUrl == url && loadGeneration == generation &&
+                !pictureSeen.get()
+            ) {
+                postErrorToMain(generation, "mpv 换台超时：10 秒不出画面")
             }
         }
     }
@@ -1957,16 +1860,8 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
                                 view?.mpv?.getPropertyString("eof-reached")
                             }.getOrNull()
                             if (eof == "yes" && eofReportedFor != url) {
-                                // 首帧前就 eof：小探测没认出流的典型症状，
-                                // 先大探测+copy 重试一次，不直接报错。
-                                if (!firstFrameSeen && !probeRetried.get() &&
-                                    System.currentTimeMillis() - loadStartedAtMs < 6_500
-                                ) {
-                                    retryWithBigProbe(url, generation)
-                                } else {
-                                    eofReportedFor = url
-                                    postErrorToMain(generation, "mpv 播完了或断流了")
-                                }
+                                eofReportedFor = url
+                                postErrorToMain(generation, "mpv 播完了或断流了")
                             }
                         } finally {
                             checkInFlight.set(false)
@@ -2069,12 +1964,10 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
 
     companion object {
         private const val SHADER_VERSION = "18"
-        /** 日志总开关：默认全关只留崩溃（mpv msg-level=all=fatal 同步）。 */
-        private const val DEBUG_LOG = false
         /** 旧版运行时合成 IR 的标记文件（仅供 cleanupLegacySyntheticIr 清理残留）。 */
         private const val IR_SYNTHETIC_MARKER = ".synthetic-ir"
         /** 首帧门控：等首帧+分辨率最长 8 秒（和控制器首帧看门狗同步）。 */
-        private const val FIRST_FRAME_WAIT_MS = 7_000L
+        private const val FIRST_FRAME_WAIT_MS = 8_000L
         /** 首帧门控轮询间隔：首帧一出就挂链，不等稳定窗口。 */
         private const val FIRST_FRAME_POLL_MS = 150L
         /** 引擎实例代次计数（主线程创建实例，普通自增即可）。 */
