@@ -144,6 +144,18 @@ class PlayerController(
      *  流信息轮询从 1 秒降到 5 秒，不再每秒唤醒根 Compose 重组。 */
     private var infoUiVisible: Boolean = false
     private var reconnectTries = 0
+    /** 连按换台合并（2026-12-22）：play() 先防抖 90ms，窗口内连按
+     *  只保留最后一台真正 load，中间台不 loadfile 不拉流；
+     *  单次换台只多等 90ms（信息栏/冻帧立刻响应，感知不到）。
+     *  切引擎/回退/暂停恢复走 doPlay 直达，不经防抖。 */
+    private var zapJob: Job? = null
+    private var zapTargetUrl: String? = null
+    /** 连按合并开始前的播放状态：窗口内连按回正在播的台时恢复它，
+     *  否则 doPlay 同台守卫直接返回、状态卡在 LOADING。 */
+    private var stateBeforeZap: PlayerState? = null
+    /** 实际喂给引擎的地址（命中预取时是本地代理地址）；
+     *  currentUrl 始终是原始地址，回退/重试/看门狗都认原始地址。 */
+    private var currentPlayUrl: String? = null
 
     /** 默认 mpv 启动失败回调：首帧看门狗超时或 mpv 创建抛错时调，MainActivity 接到
      *  ViewModel 的 onMpvStartupFailed（弹提示 + 切回 Media3）。 */
@@ -162,8 +174,12 @@ class PlayerController(
      *  只对 mpv 起作用，Media3 不走这条（Media3 的失败走原有 ERROR 路径）。 */
     private var firstFrameWatchdogJob: Job? = null
     companion object {
-        /** 首帧超时：mpv 加载后 8 秒还没出画面就回退 Media3。 */
-        const val FIRST_FRAME_TIMEOUT_MS = 8_000L
+        /** 首帧超时：mpv 加载后 7 秒还没出画面就回退 Media3
+         *  （死台由 mpv 引擎 2.5 秒无数据快速报错先行，这里只是兜底，
+         *  要给小探测失败后大探测重试留出 3+3.5 秒）。 */
+        const val FIRST_FRAME_TIMEOUT_MS = 7_000L
+        /** 连按换台防抖窗口：窗口内只加载最后一台。 */
+        const val ZAP_DEBOUNCE_MS = 90L
     }
 
     /**
@@ -273,14 +289,19 @@ class PlayerController(
     /** 切引擎：正在切换初始化时新的切引擎请求直接拒绝（返回 false），等这次切完再说，
      * 否则在 mpv 还没搭好时又切一次，native 层容易闪退。接受返回 true。 */
     fun switchEngine(kind: EngineKind): Boolean {
+        // 先判拒绝再动 zap：被拒的切引擎（同引擎重复调用/正在切）
+        // 不能把已排队的换台取消掉，否则状态卡 LOADING 没人 load。
         if (engineSwitching) return false
         if (kind == currentKind && engine != null) return false
+        zapJob?.cancel()
+        stateBeforeZap = null
         // 切引擎期间用户换过的台优先（2026-12-20 失败换台修复）：
         // pendingUrl 是用户最后选的台，currentUrl 是正在失败的旧台；
         // 旧写法优先 currentUrl，mpv 首帧超时回退 Media3 时会把用户
         // 已换走的旧台又播回来、遥控像没反应。没排队才用 currentUrl。
-        val url = pendingUrl ?: currentUrl
+        val url = pendingUrl ?: zapTargetUrl ?: currentUrl
         pendingUrl = null
+        zapTargetUrl = null
         // 切引擎：旧引擎的首帧看门狗作废，新引擎的 doPlay 会重起一个（只对 mpv）。
         cancelFirstFrameWatchdog()
         // 只有真正要播（url != null）且目标是 mpv 才上 guard + 起 15 秒超时。
@@ -329,7 +350,7 @@ class PlayerController(
         engineSwitching = false
         val pending = pendingUrl
         pendingUrl = null
-        if (pending != null && pending != currentUrl) play(pending)
+        if (pending != null && pending != currentUrl) doPlay(pending)
     }
 
     /** 丢掉 mpv 实例（连同它的 view），下次播自动建个新的。
@@ -356,10 +377,45 @@ class PlayerController(
             pendingUrl = url
             return
         }
-        doPlay(url)
+        // 同台正在播/加载：不重复（按下即连的按下+松手双调用）。
+        if (url == currentUrl && zapJob?.isActive != true &&
+            _state.value != PlayerState.IDLE && _state.value != PlayerState.ERROR
+        ) return
+        // 连按窗口内又按回正在播/加载的台：取消合并、恢复原状态，
+        // 引擎根本没换过台；不恢复的话 doPlay 同台守卫返回后
+        // 状态卡在 LOADING（只靠信息轮询 1 秒后才可能纠正）。
+        if (url == currentUrl && zapJob?.isActive == true &&
+            stateBeforeZap != null && stateBeforeZap != PlayerState.IDLE &&
+            stateBeforeZap != PlayerState.ERROR
+        ) {
+            zapJob?.cancel()
+            zapJob = null
+            zapTargetUrl = null
+            _state.value = stateBeforeZap!!
+            stateBeforeZap = null
+            return
+        }
+        // 连按合并：取消上一台未执行的 load，只加载最后一台；
+        // 同时掐断其它预取，单连接/带宽让给这次换台。
+        if (zapJob?.isActive != true) stateBeforeZap = _state.value
+        zapJob?.cancel()
+        zapTargetUrl = url
+        ZapPrefetch.cancelPrefetchExcept(url)
+        _state.value = PlayerState.LOADING
+        zapJob = scope.launch {
+            delay(ZAP_DEBOUNCE_MS)
+            // 焦点/冷启动预取正在下这一台：最多等 350ms 命中代理直喂，
+            // 等不到就原始地址直连，绝不为预取无限等。
+            if (ZapPrefetch.isInFlight(url)) ZapPrefetch.awaitReady(url, 350L)
+            zapTargetUrl = null
+            stateBeforeZap = null
+            doPlay(url)
+        }
     }
 
     private fun doPlay(url: String) {
+        zapTargetUrl = null
+        stateBeforeZap = null
         // 同一个地址正在播/正在加载：别重复加载（按下即连时按下和松手会各调一次）。
         if (url == currentUrl && _state.value != PlayerState.IDLE && _state.value != PlayerState.ERROR) {
             return
@@ -382,7 +438,16 @@ class PlayerController(
         _lastError.value = null
         currentUrl = url
         _state.value = PlayerState.LOADING
-        safeEngine { load(url) }
+        // 预取命中走本地代理直喂（清单+首片头部已在内存）；
+        // 未命中原始地址直连。currentUrl 保持原始地址，
+        // 失败回退 Media3 时 invalidate 后用原始地址重播。
+        val playUrl = ZapPrefetch.proxyUrlFor(url) ?: url
+        currentPlayUrl = playUrl
+        // 这一台的预取若还在下（等 350ms 没等到/切引擎直达）：
+        // 播放已经开始，掐断它，单连接全让给播放本身，
+        // 不跟正在播的同一台抢带宽最长 8 秒。
+        ZapPrefetch.cancelInFlight(url)
+        safeEngine { load(playUrl) }
         safeEngine { play() }
         startInfoTicker()
         // 首帧看门狗只对 mpv：8 秒还没出画面（没进 PLAYING）就当启动失败，回退 Media3。
@@ -402,6 +467,10 @@ class PlayerController(
                 // 首帧超时 = 这次切引擎已经失败，先放开 guard 再回调回退，
                 // 不然 setEngine 切 Media3 会被 switchEngine 拦住。
                 clearSwitchGuardForStartupFailure()
+                // 代理路径首帧超时：作废预取缓存，回退 Media3 用原始地址。
+                if (currentPlayUrl != null && currentPlayUrl != url) {
+                    ZapPrefetch.invalidate(url)
+                }
                 onMpvStartupTimeout?.invoke()
             }
         }
@@ -413,6 +482,9 @@ class PlayerController(
     }
 
     fun pause() {
+        zapJob?.cancel()
+        zapTargetUrl = null
+        stateBeforeZap = null
         safeEngine { pause() }
         paused = true
         _state.value = PlayerState.IDLE
@@ -423,7 +495,7 @@ class PlayerController(
     fun togglePause() {
         if (paused) {
             paused = false
-            currentUrl?.let { play(it) }
+            currentUrl?.let { doPlay(it) }
         } else {
             pause()
         }
@@ -494,6 +566,9 @@ class PlayerController(
     fun onPlaying() {
         _state.value = PlayerState.PLAYING
         reconnectTries = 0
+        // 出画面后才预取相邻台（单连接、延迟 1.2 秒），
+        // 首帧前不跟起播抢带宽；上下键换台时命中直喂。
+        if (currentKind == EngineKind.MPV) ZapPrefetch.prefetchNeighbors()
         // 出画面了：首帧看门狗完成使命，取消。
         cancelFirstFrameWatchdog()
         // 出画面了：切引擎完成，清掉 guard；切的过程中换过台就播最后选的那个。
@@ -506,6 +581,12 @@ class PlayerController(
 
     private fun onEngineError(msg: String) {
         _lastError.value = msg
+        // 代理路径报错：作废该台预取缓存，随后回退 Media3 用原始地址，
+        // 不让坏代理/过期清单把兜底也拖死。
+        val orig = currentUrl
+        if (orig != null && currentPlayUrl != null && currentPlayUrl != orig) {
+            ZapPrefetch.invalidate(orig)
+        }
         // 出错了：首帧看门狗不用再等，取消（ERROR 会走 MainActivity 的回退路径）。
         cancelFirstFrameWatchdog()
         // 看门狗报“换台超时”= mpv 解复用器卡死，新台的 loadfile 会被挡住：记下来，
@@ -555,6 +636,8 @@ class PlayerController(
     }
 
     fun release() {
+        zapJob?.cancel()
+        ZapPrefetch.cancelPrefetchExcept(null)
         reconnectJob?.cancel()
         infoJob?.cancel()
         switchTimeoutJob?.cancel()

@@ -540,8 +540,7 @@ fun SettingsScreen(vm: IptvViewModel) {
     val panelFocused by vm.settingsPanelFocus.collectAsState()
     val selected = categories.getOrElse(categoryIndex) { categories[0] }
     val context = LocalContext.current
-    val nowMillis by vm.nowMillis.collectAsState()
-
+    // 时钟隔离（1.2-test）：页眉时钟走 MenuClock 叶子，本屏不 collect nowMillis。
     Box(Modifier.fillMaxSize()) {
         MenuScrim()
         Column(Modifier.fillMaxSize()) {
@@ -553,9 +552,7 @@ fun SettingsScreen(vm: IptvViewModel) {
             ) {
                 Text(text = "设置", color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.weight(1f))
-                Text(text = fmtDateLabel(nowMillis), color = IptvColors.Muted, fontSize = 20.sp)
-                Spacer(Modifier.width(12.dp))
-                Text(text = fmtClock(nowMillis), color = Color.White, fontSize = 26.sp)
+                MenuClock(vm = vm)
             }
             Row(
                 Modifier
@@ -1135,7 +1132,6 @@ fun SourcesScreen(vm: IptvViewModel) {
     // 添加地址弹窗开关放 ViewModel（settingsDialogOpen），Activity 才能在
     // dispatch 里拦住透传到底下行的方向键/OK。
     val showAdd by vm.settingsDialogOpen.collectAsState()
-    val nowMillis by vm.nowMillis.collectAsState()
     // 直播源本地文件选择器：点开系统文件，一步一步挑 TXT/M3U，选好拷到 App 自己目录当源。
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1236,7 +1232,7 @@ fun SourcesScreen(vm: IptvViewModel) {
                 Spacer(Modifier.width(12.dp))
                 Text(text = "· 直播源 / EPG 切换", color = IptvColors.Muted, fontSize = 20.sp)
                 Spacer(Modifier.weight(1f))
-                Text(text = fmtClock(nowMillis), color = Color.White, fontSize = 26.sp)
+                MenuClock(vm = vm, showDate = false)
             }
             Row(
                 Modifier.padding(horizontal = 48.dp),
@@ -1434,7 +1430,6 @@ fun EpgSettingsScreen(vm: IptvViewModel) {
     val lastUpdate by vm.epgLastUpdate.collectAsState()
     var refreshMsg by remember { mutableStateOf<String?>(null) }
     var isRefreshing by remember { mutableStateOf(false) }
-    val nowMillis by vm.nowMillis.collectAsState()
 
     // 状态下标导航（2026-12-08）：源列表 + 开关 + 按钮按下标排成一行，上下选、OK 执行。
     val rowIndex by vm.settingsRowIndex.collectAsState()
@@ -1514,7 +1509,7 @@ fun EpgSettingsScreen(vm: IptvViewModel) {
                 Spacer(Modifier.width(12.dp))
                 Text(text = "· 节目单来源", color = IptvColors.Muted, fontSize = 20.sp)
                 Spacer(Modifier.weight(1f))
-                Text(text = fmtClock(nowMillis), color = Color.White, fontSize = 26.sp)
+                MenuClock(vm = vm, showDate = false)
             }
             LazyColumn(
                 Modifier

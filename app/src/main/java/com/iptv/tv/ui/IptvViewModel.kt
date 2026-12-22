@@ -3,7 +3,6 @@ package com.iptv.tv.ui
 import android.app.ActivityManager
 import android.app.Application
 import android.content.Context
-import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -25,10 +24,14 @@ import com.iptv.tv.data.Programme
 import com.iptv.tv.data.Reservation
 import com.iptv.tv.data.ReservationReceiver
 import com.iptv.tv.data.SourceEntry
+import com.iptv.tv.player.ZapPrefetch
 import com.iptv.tv.util.dayOffset
 import com.iptv.tv.util.fmtDateApi
 import com.iptv.tv.util.startOfToday
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -40,8 +43,11 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -198,6 +204,20 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _epg = MutableStateFlow<Map<String, List<Programme>>>(emptyMap())
     val epg: StateFlow<Map<String, List<Programme>>> = _epg.asStateFlow()
+
+    /** 菜单行预计算（1.2-test）：channelId -> 当前节目（标题+进度）。
+     *  原来菜单每行每秒现查 EPG 列表（firstOrNull 两遍）；现在 EPG 变化
+     *  或跨分钟时在 ViewModel 算一遍，菜单行只查 map。进度按分钟更新，
+     *  和时钟显示精度一致，行内进度条不再每秒重组整列。 */
+    data class NowProgramme(val title: String, val progress: Float)
+    private val _nowProgrammes = MutableStateFlow<Map<String, NowProgramme>>(emptyMap())
+    val nowProgrammes: StateFlow<Map<String, NowProgramme>> = _nowProgrammes.asStateFlow()
+
+    /** 分组预计算（1.2-test）：分组名 -> 该组频道列表（含“我的收藏”）。
+     *  频道表/收藏变化时算一遍；菜单分类列计数、频道列、遥控下标导航
+     *  全部查 map，不再每行/每按键 filter 全频道表。 */
+    private val _groupChannels = MutableStateFlow<Map<String, List<Channel>>>(emptyMap())
+    val groupChannels: StateFlow<Map<String, List<Channel>>> = _groupChannels.asStateFlow()
 
     /** 节目单正在更新（下载/解析中）：节目单页空数据时显示“更新中…”，别误导成“没有节目单”。 */
     private val _epgLoading = MutableStateFlow(true)
@@ -530,9 +550,9 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         }.getOrNull()
         if (cached != null) {
             assetLogoMap = cached
-            // 缩略图只在更新后首次（映射重建）预取：Coil 磁盘缓存
-            // 跨启动保留，每次打开再全量入队几百张解码会和起播
-            // 抢 CPU，黑屏等首帧（2026-12-15 #342 启动黑屏 6-7 秒）。
+            // 1.2-test：只预取当前台可见+相邻（限并发 4、账本去重），
+            // 不再全量入队和起播抢 CPU（#342 启动黑屏教训）。
+            prefetchLogosAroundCurrent()
             return
         }
         val m = mutableMapOf<String, String>()
@@ -555,28 +575,71 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 }
             }
-            prefetchAssetLogoThumbs(m.values)
+            // 1.2-test：不再全量预取内置台标，只预取当前台可见+相邻。
+            prefetchLogosAroundCurrent()
         }
     }
 
-    /** 内置台标缩略图预取进 Coil 磁盘缓存（300x180）：菜单/信息栏
-     *  显示时直接读缓存，不再现解码 assets 原图。不限数量
-     *  （2026-12-15 用户要求台标去限流），后台异步入队。 */
-    private fun prefetchAssetLogoThumbs(urls: Collection<String>) {
-        // 首帧后才预取（本地解码抢 CPU 会拖首帧）；不限数量。
+    // 台标预取限并发（1.2-test）：最多 4 张同时解码/下载，只预取菜单
+    // 可见行 ±相邻一屏（见 prefetchLogosAround），不再全量几百张一起
+    // 入队和起播/遥控抢 CPU 带宽。已预取过的 URL 记账不重复入队；
+    // 真正显示的那张仍由 ChannelLogo 的 AsyncImage 按需加载，不受影响。
+    private val logoPrefetchSemaphore = Semaphore(4)
+    private val logoPrefetchSeen = mutableSetOf<String>()
+
+    private fun enqueueLogoPrefetch(urls: Collection<String>) {
+        val fresh = synchronized(logoPrefetchSeen) {
+            // 账本封顶：滚遍几千台后清空重记（最多重复预取一轮），
+            // 不让 URL 集合在低配电视上无上限涨。
+            if (logoPrefetchSeen.size > 3_000) logoPrefetchSeen.clear()
+            urls.distinct().filter { logoPrefetchSeen.add(it) }
+        }
+        if (fresh.isEmpty()) return
+        // 首帧后才预取（本地解码/下载抢资源会拖首帧），门控不变。
         runAfterFirstFrame {
-        val app = getApplication<Application>()
-        val loader = Coil.imageLoader(app)
-        viewModelScope.launch(Dispatchers.IO) {
-            urls.distinct().forEach { url ->
-                runCatching {
-                    loader.enqueue(
-                        ImageRequest.Builder(app).data(url).size(300, 180).build()
-                    )
+            val app = getApplication<Application>()
+            val loader = Coil.imageLoader(app)
+            viewModelScope.launch(Dispatchers.IO) {
+                coroutineScope {
+                    fresh.map { url ->
+                        async {
+                            logoPrefetchSemaphore.withPermit {
+                                runCatching {
+                                    loader.execute(
+                                        ImageRequest.Builder(app).data(url).size(300, 180).build()
+                                    )
+                                }
+                            }
+                        }
+                    }.awaitAll()
                 }
             }
         }
+    }
+
+    /** 只预取可见+相邻：以 centerIndex 为中心 ±8 行（约一屏可见行 +
+     *  上下各一屏相邻），菜单滚动/换台时调用，账本去重所以连按不叠队。
+     *  URL 选择放进首帧门内：启动时台标来源/开关设置可能还没读完，
+     *  门开时再选不会误判（和原来全量预取的门控时机一致）。 */
+    fun prefetchLogosAround(channels: List<Channel>, centerIndex: Int, radius: Int = 8) {
+        if (channels.isEmpty()) return
+        val center = centerIndex.coerceIn(0, channels.size - 1)
+        val window = channels.subList(
+            (center - radius).coerceAtLeast(0),
+            (center + radius + 1).coerceAtMost(channels.size),
+        )
+        runAfterFirstFrame {
+            if (!_showLogo.value) return@runAfterFirstFrame
+            enqueueLogoPrefetch(window.mapNotNull { logoFor(it) })
         }
+    }
+
+    /** 当前台所在分组里预取可见+相邻（换台/台标表建好时调）。 */
+    private fun prefetchLogosAroundCurrent() {
+        val cur = _current.value ?: return
+        val group = channelsInGroup(cur.group)
+        val idx = group.indexOfFirst { it.id == cur.id }
+        if (idx >= 0) prefetchLogosAround(group, idx)
     }
 
     /** 台标：按来源开关走。folder（默认）只用 APK 里 assets/logos 的图；source 只用直播源自带 tvg-logo。关掉显示开关就返回空。 */
@@ -598,31 +661,6 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.Main) {
                 showStatus("台标缓存已清除，下次打开重新加载")
             }
-        }
-    }
-    /** 后台预取源台标：把各台 tvg-logo 先下载进 Coil 缓存，打开菜单秒显示。
-     *  不限数量（2026-12-15 用户要求去掉限制试试）；解码尺寸仍锁
-     *  300x180（与 ChannelLogo 显示框一致，原图再大显示也只有 110x66dp，
-     *  全尺寸解码纯浪费内存）。 */
-    private fun prefetchSourceLogos(channels: List<Channel>) {
-        // 首帧后才下载台标（原来频道表一到就全量下载，跟起播抢带宽）；
-        // 门开后不限数量全量预取，去限流决定不变。开关在门开时再查，
-        // 启动时设置还没读完也不会误判跳过。
-        runAfterFirstFrame {
-        if (_logoSource.value != "source") return@runAfterFirstFrame
-        if (!_showLogo.value) return@runAfterFirstFrame
-        val app = getApplication<Application>()
-        val loader = Coil.imageLoader(app)
-        viewModelScope.launch(Dispatchers.IO) {
-            val urls = channels.mapNotNull { it.logo }.distinct()
-            urls.forEach { url ->
-                runCatching {
-                    loader.enqueue(
-                        ImageRequest.Builder(app).data(url).size(300, 180).build()
-                    )
-                }
-            }
-        }
         }
     }
 
@@ -775,7 +813,8 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
                 if (crashRestartPending) store.resetPictureToInitial()
                 else store.resetPictureToInitialOnce()
             } catch (e: Exception) {
-                Log.w("IptvViewModel", "picture reset failed: ${e.message}")
+                // 1.2-test 日志全关（UI 侧）：重置失败静默走 finally 放行，
+                // 画质收集器照常启动；崩溃日志由系统留，不在这里打 Log。
             } finally {
                 if (!pictureResetDone.isCompleted) pictureResetDone.complete(Unit)
             }
@@ -966,6 +1005,33 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
+        // 当前节目预计算（1.2-test）：EPG 变化或跨分钟时算一遍
+        // channelId -> 当前节目/进度，菜单行只查 map。分钟信号借
+        // _nowMillis 的分钟位去重——菜单/信息栏可见时它才 1 秒一跳，
+        // 全屏干净播放时不跳、这里也不空转；打开菜单那一拍时钟
+        // 立刻写当前时间，预计算随即刷新，不会显示上一分钟的节目。
+        viewModelScope.launch {
+            combine(
+                _epg,
+                _nowMillis.map { it / 60_000L }.distinctUntilChanged(),
+            ) { epg, minute -> epg to minute }
+                .collect { (epg, _) ->
+                    // 用触发那一刻的真实时间查（分钟内开始的节目不迟到
+                    // 一分钟才显示）；触发本身只在跨分钟/EPG 变化时发生。
+                    // 全频道扫描放 Default 线程：EPG 大时不在主线程
+                    // 每分钟卡一拍遥控；collect 内串行执行不乱序。
+                    val now = System.currentTimeMillis()
+                    _nowProgrammes.value = withContext(Dispatchers.Default) {
+                        epg.mapNotNull { (channelId, programmes) ->
+                            programmes.firstOrNull {
+                                now in it.startMillis until it.endMillis
+                            }?.let {
+                                channelId to NowProgramme(it.title, it.progressAt(now))
+                            }
+                        }.toMap()
+                    }
+                }
+        }
         // 预约到点检查（App 在前台时弹框确认）
         viewModelScope.launch {
             while (true) {
@@ -1030,8 +1096,8 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 _channels.value = list
                 rebuildGroups()
-                // 源台标是网上的图，后台预取一遍存进缓存，打开菜单时直接读缓存秒显示。
-                prefetchSourceLogos(list)
+                // 源台标只预取起始台可见+相邻（1.2-test 限并发），
+                // 起始台在下面算出后由 switchChannel 触发相邻预取。
                 // 上次频道从 DataStore 读：读失败也不影响列表展示，只是不自动续播。
                 val lastId = runCatching { store.lastChannelId.first() }.getOrNull()
                 val last = list.firstOrNull { it.id == lastId }
@@ -1041,6 +1107,9 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
                     // DNS+TCP 连一下上次频道主机，mpv 真正拉流时少等
                     // 一轮握手；连不上无所谓，绝不挡播放。
                     preconnectSource(first.urls.firstOrNull())
+                    // 首播缓存进内存（2026-12-22）：与引擎创建并行预取
+                    // 第一台清单+首片头部，play 时命中本地代理直喂。
+                    ZapPrefetch.prefetchNow(first.urls.firstOrNull())
                     switchChannel(first, 0, showInfo = false)
                 }
             } catch (e: Exception) {
@@ -1087,18 +1156,27 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun rebuildGroups() {
         // “全部”已去掉；“我的收藏”一直固定排第一（没收藏时里面是空的），后面是各分组。
-        val base = _channels.value.map { it.group }.distinct().filter { it != "全部" }
+        val all = _channels.value
+        val base = all.map { it.group }.distinct().filter { it != "全部" }
         val groups = mutableListOf<String>()
         groups += "我的收藏"
         groups += base
         _groups.value = groups
+        // 分组预计算（1.2-test）：一次 groupBy 建好每组列表 + 收藏组，
+        // 之后菜单计数/频道列/遥控导航只查 map，不再反复 filter 全表。
+        // 源里真有分组叫“我的收藏”时与旧行为一致：该名指收藏组。
+        val byGroup = all.groupBy { it.group }.toMutableMap()
+        byGroup["我的收藏"] = all.filter { it.id in _favorites.value }
+        _groupChannels.value = byGroup
         if (_selectedGroup.value !in groups) _selectedGroup.value = groups.firstOrNull() ?: "我的收藏"
     }
 
-    fun channelsInGroup(group: String): List<Channel> = when (group) {
-        "我的收藏" -> _channels.value.filter { it.id in _favorites.value }
-        else -> _channels.value.filter { it.group == group }
-    }
+    fun channelsInGroup(group: String): List<Channel> =
+        _groupChannels.value[group] ?: when (group) {
+            // 预计算还没建好（启动极早期）时回退现算，行为不变。
+            "我的收藏" -> _channels.value.filter { it.id in _favorites.value }
+            else -> _channels.value.filter { it.group == group }
+        }
 
     fun selectGroup(group: String) {
         _selectedGroup.value = group
@@ -1124,10 +1202,25 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
         if (prev != null && prev.id != channel.id) previousChannel = prev
         _current.value = channel
         _currentLine.value = line.coerceIn(0, (channel.urls.size - 1).coerceAtLeast(0))
+        // 相邻频道预取登记（2026-12-22 秒播）：上一台/下一台地址
+        // 交给 ZapPrefetch，出画面后单连接依次预取；只登记不下载，
+        // 不挡换台。遥控/菜单逻辑不动。
+        run {
+            val list = _channels.value
+            val idx = list.indexOf(channel)
+            if (idx >= 0 && list.size > 1) {
+                ZapPrefetch.setNeighbors(listOf(
+                    list[(idx + 1) % list.size].urls.firstOrNull(),
+                    list[(idx - 1 + list.size) % list.size].urls.firstOrNull(),
+                ).filterNotNull())
+            }
+        }
         viewModelScope.launch { store.setLastChannel(channel.id) }
         onPlayRequest?.invoke(channel, _currentLine.value)
         if (showInfo) showInfoBar()
         loadEpgFor(channel, _epgDate.value)
+        // 台标只预取当前台可见+相邻（限并发 4、去重），下次开菜单秒显示。
+        prefetchLogosAroundCurrent()
     }
 
     fun switchToPrevious() {
@@ -1329,6 +1422,10 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
             val channels = channelsInGroup(_selectedGroup.value)
             if (channels.isEmpty()) return
             _menuChannelIndex.value = (_menuChannelIndex.value + delta).coerceIn(0, channels.size - 1)
+            // 焦点停留预取（250ms 防抖在 ZapPrefetch 内）：停稳的
+            // 焦点台清单+首片头部进内存，按 OK 命中直喂。
+            ZapPrefetch.hintFocus(
+                channels.getOrNull(_menuChannelIndex.value)?.urls?.firstOrNull())
         } else {
             val groups = _groups.value
             if (groups.isEmpty()) return

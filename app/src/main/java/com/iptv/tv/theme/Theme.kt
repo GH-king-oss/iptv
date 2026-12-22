@@ -75,9 +75,10 @@ fun Modifier.dSlashFocus(enabled: Boolean, alpha: Float = 0.08f): Modifier = thi
     )
 }
 
-/** 菜单入场：从屏幕外整个滑入 + 淡入（350ms，看得见又不拖沓）。 */
-val menuEnter = fadeIn(animationSpec = tween(600)) +
-    slideInHorizontally(animationSpec = tween(600)) { -it }
+/** 菜单入场：从屏幕外滑入 + 淡入（1.2-test 600→250ms：跟手不拖沓，
+ *  遥控连按时动画不再叠着排队，看着不像卡）。 */
+val menuEnter = fadeIn(animationSpec = tween(250)) +
+    slideInHorizontally(animationSpec = tween(250)) { -it }
 
 /** 卡片/页面入场：缩放 + 淡入（250ms）。 */
 val cardEnter = fadeIn(animationSpec = tween(250)) +
