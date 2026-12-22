@@ -1009,7 +1009,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             am.getMemoryInfo(info)
             info.totalMem
         }.getOrDefault(0L)
-        val lowEnd = totalMem < 2L * 1024 * 1024 * 1024
+        val lowEnd = totalMem < 3L * 1024 * 1024 * 1024 // 1.3-test 弱GPU定版：<3GB电视档 bilinear+关temporal-dither
         lowEndDeviceCached = lowEnd
         logd("MpvEngine", "lowEndDevice=$lowEnd (totalMem=${totalMem / (1024 * 1024)}MB)")
         return lowEnd

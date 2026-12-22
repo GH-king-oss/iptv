@@ -586,8 +586,14 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
     // 真正显示的那张仍由 ChannelLogo 的 AsyncImage 按需加载，不受影响。
     private val logoPrefetchSemaphore = Semaphore(4)
     private val logoPrefetchSeen = mutableSetOf<String>()
+    private val pendingLogoUrls = mutableSetOf<String>()
 
     private fun enqueueLogoPrefetch(urls: Collection<String>) {
+        // 1.3-test：菜单打开时台标预取让路（滚动/合成优先），关菜单再跑
+        if (_menuOpen.value) {
+            synchronized(pendingLogoUrls) { pendingLogoUrls += urls }
+            return
+        }
         val fresh = synchronized(logoPrefetchSeen) {
             // 账本封顶：滚遍几千台后清空重记（最多重复预取一轮），
             // 不让 URL 集合在低配电视上无上限涨。
@@ -606,7 +612,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
                             logoPrefetchSemaphore.withPermit {
                                 runCatching {
                                     loader.execute(
-                                        ImageRequest.Builder(app).data(url).size(300, 180).build()
+                                        ImageRequest.Builder(app).data(url).size(300, 180).crossfade(false).memoryCacheKey(url + "|300x180").build()
                                     )
                                 }
                             }
@@ -1374,18 +1380,24 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
             _selectedGroup.value = target
         }
         _menuOpen.value = true
+        ZapPrefetch.setMenuOpen(true)
         _screen.value = Screen.MENU
         resetMenuSelection()
     }
 
     fun closeMenu() {
         _menuOpen.value = false
+        ZapPrefetch.setMenuOpen(false)
         _screen.value = Screen.PLAYER
+        val pending = synchronized(pendingLogoUrls) {
+            pendingLogoUrls.toList().also { pendingLogoUrls.clear() }
+        }
+        if (pending.isNotEmpty()) enqueueLogoPrefetch(pending)
     }
 
     fun goTo(screen: Screen) {
         _screen.value = screen
-        if (screen != Screen.MENU) _menuOpen.value = false
+        if (screen != Screen.MENU) { _menuOpen.value = false; ZapPrefetch.setMenuOpen(false) }
         // 进设置/源管理/EPG 设置时，行下标和右面板焦点归零，界面自己重新注册行。
         if (screen == Screen.SETTINGS || screen == Screen.SOURCES || screen == Screen.EPG_SETTINGS) {
             _settingsPanelFocus.value = false
@@ -1720,6 +1732,7 @@ class IptvViewModel(app: Application) : AndroidViewModel(app) {
             else -> {
                 goTo(Screen.MENU)
                 _menuOpen.value = true
+                ZapPrefetch.setMenuOpen(true)
                 true
             }
         }

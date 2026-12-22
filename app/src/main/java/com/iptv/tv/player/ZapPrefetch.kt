@@ -62,7 +62,8 @@ object ZapPrefetch {
     private const val HLS_TTL_MS = 50_000L
     private const val DIRECT_TTL_MS = 30_000L
     private const val FOCUS_DWELL_MS = 250L
-    private const val NEIGHBOR_DELAY_MS = 1_200L
+    private const val NEIGHBOR_DELAY_MS = 4_000L
+    private const val WINDOW_SEGMENTS = 7
     private const val PLAYLIST_CAP_BYTES = 512 * 1024
     private const val MAX_SEGMENTS = 6_000
     private const val USER_AGENT =
@@ -89,6 +90,8 @@ object ZapPrefetch {
         val head: ByteArray,
         val headTotalBytes: Long,
         val contentType: String?,
+        val masterUrl: String? = null,
+        val variants: List<Pair<Long, String>> = emptyList(),
     )
     private class Session(
         val id: String,
@@ -96,7 +99,14 @@ object ZapPrefetch {
         val snapshot: Playlist?,
         val minSeq: Long,
         val createdAtMs: Long,
+        @Volatile var variantUrl: String? = null,
+        val masterUrl: String? = null,
+        val variants: List<Pair<Long, String>> = emptyList(),
     ) {
+        @Volatile var cachedBody: String? = null
+        @Volatile var cachedAtMs: Long = 0L
+        val refreshing = java.util.concurrent.atomic.AtomicBoolean(false)
+        val upgraded = java.util.concurrent.atomic.AtomicBoolean(false)
         val servedCount = AtomicInteger(0)
         private val segIds = HashMap<String, Int>()
         private val segUrls = HashMap<Int, String>()
@@ -119,10 +129,10 @@ object ZapPrefetch {
     private val baseClient = OkHttpClient.Builder()
         .connectTimeout(4, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
-        .connectionPool(ConnectionPool(4, 5, TimeUnit.MINUTES))
+        .connectionPool(ConnectionPool(6, 5, TimeUnit.MINUTES))
         .dispatcher(Dispatcher().apply {
-            maxRequests = 4
-            maxRequestsPerHost = 4
+            maxRequests = 6
+            maxRequestsPerHost = 6
         })
         .retryOnConnectionFailure(true)
         .build()
@@ -143,6 +153,13 @@ object ZapPrefetch {
     @Volatile private var focusJob: Job? = null
     @Volatile private var neighborJob: Job? = null
     @Volatile private var nowJob: Job? = null
+    @Volatile private var menuOpen: Boolean = false
+
+    /** 菜单打开时后台预取让路：相邻预取暂停，关菜单后由出画面/换台再触发。 */
+    fun setMenuOpen(open: Boolean) {
+        menuOpen = open
+        if (open) neighborJob?.cancel()
+    }
 
     // ---------- 对外提示入口（ViewModel 调） ----------
 
@@ -180,12 +197,13 @@ object ZapPrefetch {
     /** 出画面后由控制器调：1.2 秒后依次（单连接）预取相邻台，
      *  上下键换台时命中。换台会 cancelPrefetchExcept 掐断未完成项。 */
     fun prefetchNeighbors() {
+        if (menuOpen) return
         neighborJob?.cancel()
         val targets = neighborUrls
         if (targets.isEmpty()) return
         neighborJob = scope.launch {
             delay(NEIGHBOR_DELAY_MS)
-            for (url in targets) prefetch(url)
+            for (url in targets) { if (menuOpen) break; prefetch(url) }
         }
     }
 
@@ -230,9 +248,11 @@ object ZapPrefetch {
         val minSeq = if (playlist == null || playlist.ended) {
             playlist?.mediaSequence ?: 0L
         } else {
-            playlist.mediaSequence + maxOf(0, playlist.segments.size - 3)
+            playlist.mediaSequence + maxOf(0, playlist.segments.size - WINDOW_SEGMENTS)
         }
-        val session = Session(id, url, playlist, minSeq, System.currentTimeMillis())
+        val session = Session(id, url, playlist, minSeq, System.currentTimeMillis(),
+            variantUrl = playlist?.variantUrl, masterUrl = entry.masterUrl,
+            variants = entry.variants)
         sessions[id] = session
         // 会话封顶 4 个，旧会话（已换走的台）淘汰。
         if (sessions.size > 4) {
@@ -320,8 +340,12 @@ object ZapPrefetch {
                 head.bytes, head.totalBytes, head.contentType)
         }
         var playlist = parsePlaylist(first.playlistText, url) ?: return null
+        var masterUrl: String? = null
+        var variants: List<Pair<Long, String>> = emptyList()
         if (first.isMaster) {
-            val variant = parseVariant(first.playlistText, url) ?: return null
+            variants = parseVariants(first.playlistText, url)
+            val variant = pickStartVariant(variants) ?: return null
+            masterUrl = url
             val variantText = fetchText(variant) ?: return null
             playlist = parsePlaylist(variantText, variant) ?: return null
         }
@@ -331,13 +355,14 @@ object ZapPrefetch {
         if (playlist.segments.size > MAX_SEGMENTS) return null
         // 首片 = 裁剪后清单的第一片（直播最后 3 片之首，点播第一片）。
         val headSeg = if (playlist.ended) playlist.segments.first()
-            else playlist.segments[maxOf(0, playlist.segments.size - 3)]
+            else playlist.segments[maxOf(0, playlist.segments.size - WINDOW_SEGMENTS)]
         // 首片带一次性令牌就不下头部（清单缓存本身仍有用，
         // 代理首份清单秒回、首片经代理透传复用连接池）。
         val head = if (isEligible(headSeg.url)) fetchHead(headSeg.url) else null
         return Entry(
             url, System.currentTimeMillis(), playlist, headSeg.url,
             head?.bytes ?: ByteArray(0), head?.totalBytes ?: 0L, head?.contentType,
+            masterUrl, variants,
         )
     }
 
@@ -508,10 +533,10 @@ object ZapPrefetch {
         return Playlist(baseUrl, header, mediaSequence, segments, ended)
     }
 
-    /** 主列表选 BANDWIDTH 最高子列表（电视大屏档位；
-     *  锁定该档位是代理路径的取舍，见报告诚实边界）。 */
-    private fun parseVariant(text: String, baseUrl: String): String? {
-        var best: Pair<Long, String>? = null
+    /** 主列表全部档位（按码率升序）。起播选中低档（下三分位），
+     *  不锁最高码率：缓冲垫厚、出画面后不卡；刷新时再 ABR 升档。 */
+    private fun parseVariants(text: String, baseUrl: String): List<Pair<Long, String>> {
+        val out = mutableListOf<Pair<Long, String>>()
         var pendingBandwidth: Long? = null
         for (raw in text.lineSequence()) {
             val line = raw.trim()
@@ -519,12 +544,16 @@ object ZapPrefetch {
                 pendingBandwidth = Regex("BANDWIDTH=(\\d+)")
                     .find(line)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
             } else if (line.isNotEmpty() && !line.startsWith("#") && pendingBandwidth != null) {
-                val bw = pendingBandwidth ?: 0L
-                if (best == null || bw > best!!.first) best = bw to resolveUrl(baseUrl, line)
+                out += (pendingBandwidth ?: 0L) to resolveUrl(baseUrl, line)
                 pendingBandwidth = null
             }
         }
-        return best?.second
+        return out.sortedBy { it.first }
+    }
+
+    private fun pickStartVariant(variants: List<Pair<Long, String>>): String? {
+        if (variants.isEmpty()) return null
+        return variants[(variants.size - 1) / 3].second
     }
 
     private fun renderPlaylist(
@@ -664,41 +693,70 @@ object ZapPrefetch {
         val snapshot = session.snapshot ?: run { sendSimple(out, 404, "no playlist"); return }
         val count = session.servedCount.getAndIncrement()
         val body: String = if (count == 0 || snapshot.ended) {
-            // 首份：直播只给最后 3 片（首片=预取头部那片，秒出帧）；
-            // 点播给全量（从第一片播，头部同样命中）。
-            val segs = if (snapshot.ended) snapshot.segments else snapshot.segments.takeLast(3)
+            val segs = if (snapshot.ended) snapshot.segments
+                else snapshot.segments.takeLast(WINDOW_SEGMENTS)
             val firstSeq = snapshot.mediaSequence + (snapshot.segments.size - segs.size)
+            // 预拉下一份清单：首份发出后后台刷新缓存，mpv 下一轮直接拿新清单
+            if (!snapshot.ended) refreshSessionAsync(session)
             renderPlaylist(session, serverPort, snapshot, segs, firstSeq)
         } else {
-            // 刷新：回源拉新清单，序号不回退、最多 8 片；
-            // 拉不到就重发快照，mpv 下一轮再试，不报错断播。
-            val freshText = fetchTextProxy(snapshot.variantUrl)
-            val fresh = freshText?.let { parsePlaylist(it, snapshot.variantUrl) }
-            if (fresh == null) {
-                val segs = snapshot.segments.takeLast(3)
+            // 清单刷新异步先回缓存：绝不堵 mpv 等回源（旧版同步回源最长堵5秒）
+            val cached = session.cachedBody
+            refreshSessionAsync(session)
+            if (cached != null) cached else {
+                val segs = snapshot.segments.takeLast(WINDOW_SEGMENTS)
                 val firstSeq = snapshot.mediaSequence + (snapshot.segments.size - segs.size)
                 renderPlaylist(session, serverPort, snapshot, segs, firstSeq)
-            } else {
-                // 更新缓存清单（头部仍按 headUrl 匹配旧片，不冲突）。
-                anyEntry(session.entryUrl)?.let { old ->
-                    putCache(old.copy(playlist = fresh, fetchedAtMs = System.currentTimeMillis()))
-                }
-                val withSeq = fresh.segments.mapIndexed { i, seg ->
-                    (fresh.mediaSequence + i) to seg
-                }.filter { it.first >= session.minSeq }
-                val window = (if (withSeq.isEmpty()) {
-                    fresh.segments.mapIndexed { i, seg -> (fresh.mediaSequence + i) to seg }
-                        .takeLast(3)
-                } else withSeq.takeLast(8))
-                renderPlaylist(
-                    session, serverPort, fresh,
-                    window.map { it.second }, window.first().first,
-                )
             }
         }
         val bytes = body.toByteArray(Charsets.UTF_8)
         sendHeaders(out, 200, "application/vnd.apple.mpegurl", bytes.size.toLong(), null)
         if (method != "HEAD") out.write(bytes)
+    }
+
+    /** 后台刷新清单缓存 + 预拉下一份；起播2轮后尝试 ABR 升一档
+     *  （序号必须与当前窗口重叠才升，防跳片/花屏）。 */
+    private fun refreshSessionAsync(session: Session) {
+        if (!session.refreshing.compareAndSet(false, true)) return
+        scope.launch {
+            try {
+                val snapshot = session.snapshot ?: return@launch
+                var targetUrl = session.variantUrl ?: snapshot.variantUrl
+                var upgradedNow = false
+                if (session.servedCount.get() >= 2 && !session.upgraded.get() &&
+                    session.variants.size > 1) {
+                    val idx = session.variants.indexOfFirst { it.second == targetUrl }
+                    if (idx in 0 until session.variants.size - 1) {
+                        targetUrl = session.variants[idx + 1].second
+                        upgradedNow = true
+                    }
+                }
+                val text = fetchTextProxy(targetUrl) ?: return@launch
+                val fresh = parsePlaylist(text, targetUrl) ?: return@launch
+                val withSeq = fresh.segments.mapIndexed { i, seg ->
+                    (fresh.mediaSequence + i) to seg
+                }.filter { it.first >= session.minSeq }
+                if (withSeq.isEmpty()) return@launch
+                // 升档校验：新档首序号不能跳过当前已播窗口末尾+2
+                val curLast = snapshot.mediaSequence + snapshot.segments.size - 1
+                if (upgradedNow && withSeq.first().first > curLast + 2) return@launch
+                val window = withSeq.takeLast(8)
+                session.cachedBody = renderPlaylist(
+                    session, serverPort, fresh, window.map { it.second }, window.first().first)
+                session.cachedAtMs = System.currentTimeMillis()
+                if (upgradedNow) {
+                    session.variantUrl = targetUrl
+                    session.upgraded.set(true)
+                }
+                anyEntry(session.entryUrl)?.let { old ->
+                    putCache(old.copy(playlist = fresh, fetchedAtMs = System.currentTimeMillis()))
+                }
+            } catch (e: Exception) {
+                // 刷新失败静默：mpv 下一轮再试，不报错断播
+            } finally {
+                session.refreshing.set(false)
+            }
+        }
     }
 
     private fun serveSegment(out: OutputStream, path: String, method: String, offset: Long) {
@@ -758,6 +816,28 @@ object ZapPrefetch {
                 headPart.size.toLong(),
                 if (offset > 0) "bytes $offset-${offset + headPart.size - 1}/$headTotal" else null)
             if (method != "HEAD") out.write(headPart)
+            return
+        }
+        // 头部真并行（1.3-test）：头部在手时先发响应头+头部（chunked），
+        // 不等源站 TTFB；续拉在头部喂食期间并行建连，头部吃完续字节已到。
+        if (headPart.isNotEmpty() && method != "HEAD") {
+            sendChunkedHeaders(out, if (offset > 0) 206 else 200, contentType)
+            writeChunk(out, headPart, 0, headPart.size)
+            out.flush()
+            val reqB = request(url).newBuilder()
+            if (remainderStart > 0) reqB.header("Range", "bytes=$remainderStart-")
+            val c = baseClient.newCall(reqB.build())
+            val r = runCatching { c.execute() }.getOrNull()
+            if (r != null && (r.code == 200 || r.code == 206)) {
+                r.use { resp ->
+                    val b = resp.body
+                    if (b != null) copySkippingChunked(
+                        b.byteStream(), out, if (resp.code == 200) remainderStart else 0L)
+                }
+            } else {
+                r?.close()
+            }
+            runCatching { out.write("0\r\n\r\n".toByteArray(Charsets.ISO_8859_1)); out.flush() }
             return
         }
         val reqBuilder = request(url).newBuilder()
@@ -838,6 +918,38 @@ object ZapPrefetch {
             val start = remainingSkip.toInt()
             remainingSkip = 0
             out.write(buf, start, n - start)
+            out.flush()
+        }
+    }
+
+    private fun sendChunkedHeaders(out: OutputStream, code: Int, contentType: String) {
+        val sb = StringBuilder()
+        sb.append("HTTP/1.1 ").append(code)
+            .append(if (code == 206) " Partial Content" else " OK").append("\r\n")
+        sb.append("Content-Type: ").append(contentType).append("\r\n")
+        sb.append("Transfer-Encoding: chunked\r\n")
+        sb.append("Accept-Ranges: bytes\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")
+        out.write(sb.toString().toByteArray(Charsets.ISO_8859_1))
+        out.flush()
+    }
+
+    private fun writeChunk(out: OutputStream, buf: ByteArray, off: Int, len: Int) {
+        if (len <= 0) return
+        out.write((len.toString(16) + "\r\n").toByteArray(Charsets.ISO_8859_1))
+        out.write(buf, off, len)
+        out.write("\r\n".toByteArray(Charsets.ISO_8859_1))
+    }
+
+    private fun copySkippingChunked(input: InputStream, out: OutputStream, skip: Long) {
+        var remainingSkip = skip
+        val buf = ByteArray(65536)
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            if (remainingSkip >= n) { remainingSkip -= n; continue }
+            val start = remainingSkip.toInt()
+            remainingSkip = 0
+            writeChunk(out, buf, start, n - start)
             out.flush()
         }
     }

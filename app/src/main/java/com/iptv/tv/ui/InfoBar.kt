@@ -76,7 +76,7 @@ fun ChannelLogo(logo: String?, name: String) {
             // 解码尺寸锁 300x180（与显示框一致）：内置台标本就是 300x180
             // 原图、风险低；网络台标原图再大也只解小图，2GB 电视防 OOM。
             model = ImageRequest.Builder(LocalContext.current)
-                .data(logo).size(300, 180).build(),
+                .data(logo).size(300, 180).crossfade(false).memoryCacheKey(logo + "|300x180").build(),
             contentDescription = name,
             contentScale = ContentScale.Fit,
             modifier = Modifier.size(110.dp, 66.dp),

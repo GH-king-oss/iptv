@@ -33,6 +33,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -94,7 +95,7 @@ fun HomeScreen(vm: IptvViewModel) {
     var firstChannelFollow by remember { mutableStateOf(true) }
     LaunchedEffect(menuChannelIndex) {
         if (channels.isEmpty()) return@LaunchedEffect
-        vm.prefetchLogosAround(channels, menuChannelIndex)
+        // 滚动中暂停台标预取：停稳 500ms 才备（连按时本 effect 被取消重启）
         val target = menuChannelIndex.coerceIn(0, channels.size - 1)
         if (firstChannelFollow) {
             // 菜单刚打开：瞬时落位到当前台，不从列表头动画滚过去。
@@ -104,13 +105,17 @@ fun HomeScreen(vm: IptvViewModel) {
             // 动画途中频道表被源更新换短时目标下标可能越界：
             // 吞掉这次滚动异常（取消异常照常抛），绝不闪退。
             try {
-                channelListState.animateScrollToItem(target)
+                channelListState.scrollToItem(target)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
                 // 列表已变，下一次按键跟随会重新定位。
             }
         }
+    }
+    LaunchedEffect(menuChannelIndex) {
+        delay(500)
+        if (channels.isNotEmpty()) vm.prefetchLogosAround(channels, menuChannelIndex)
     }
     // 分组列：只在选中的分组看不见时才滚，而且只滚到刚好露出来。
     // 之前 scrollToItem 是把选中的行直接顶到最上面，选央视频道就把上面的
@@ -131,10 +136,10 @@ fun HomeScreen(vm: IptvViewModel) {
         try {
             if (safeIndex < first) {
                 // 选中的分组在上面看不见了，滚到它刚好露出来（顶到最上面）。
-                categoryListState.animateScrollToItem(safeIndex)
+                categoryListState.scrollToItem(safeIndex)
             } else if (safeIndex > last) {
                 // 选中的分组在下面看不见了，只滚到它刚好露出来（放到最下面），上面的分组还留着。
-                categoryListState.animateScrollToItem((safeIndex - visible.size + 1).coerceAtLeast(0))
+                categoryListState.scrollToItem((safeIndex - visible.size + 1).coerceAtLeast(0))
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e

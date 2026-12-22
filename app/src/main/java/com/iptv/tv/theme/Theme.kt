@@ -77,8 +77,7 @@ fun Modifier.dSlashFocus(enabled: Boolean, alpha: Float = 0.08f): Modifier = thi
 
 /** 菜单入场：从屏幕外滑入 + 淡入（1.2-test 600→250ms：跟手不拖沓，
  *  遥控连按时动画不再叠着排队，看着不像卡）。 */
-val menuEnter = fadeIn(animationSpec = tween(250)) +
-    slideInHorizontally(animationSpec = tween(250)) { -it }
+val menuEnter = fadeIn(animationSpec = tween(180)) // 1.3-test 纯淡入，不整屏滑动合成
 
 /** 卡片/页面入场：缩放 + 淡入（250ms）。 */
 val cardEnter = fadeIn(animationSpec = tween(250)) +

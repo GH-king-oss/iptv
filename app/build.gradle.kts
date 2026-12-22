@@ -17,11 +17,11 @@ android {
         applicationId = "com.iptv.tv"
         minSdk = 23 // Media3 1.9+ 要求 minSdk 23；Android TV 盒子/电视均满足
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.2-test"
+        versionCode = 4
+        versionName = "1.3-test"
 
         // 只留 32 位与 64 位 ARM（用户 2026-12-15：去掉 x86），电视/手机均为 ARM。
-        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
+        ndk { abiFilters += listOf("armeabi-v7a") } // 1.3-test 用户要求只生成32位包
     }
 
     buildTypes {
@@ -146,7 +146,7 @@ fun mpvSha256(f: File): String {
     return md.digest().joinToString("") { "%02x".format(it) }
 }
 val mpvKernelLibs = mutableMapOf<String, Map<String, File>>()
-for (abi in listOf("arm64-v8a", "armeabi-v7a")) {
+for (abi in listOf("armeabi-v7a")) {
     val dir = File(mpvKernelDist, abi)
     if (dir.isDirectory) {
         mpvKernelLibs[abi] = dir.listFiles()!!.filter { it.isFile && it.name.endsWith(".so") }
@@ -156,8 +156,8 @@ for (abi in listOf("arm64-v8a", "armeabi-v7a")) {
         }
     }
 }
-if (mpvInCi && (mpvKernelLibs["arm64-v8a"]?.containsKey("libmpv.so") != true ||
-        mpvKernelLibs["arm64-v8a"]?.containsKey("libplayer.so") != true)) {
+if (mpvInCi && (mpvKernelLibs["armeabi-v7a"]?.containsKey("libmpv.so") != true ||
+        mpvKernelLibs["armeabi-v7a"]?.containsKey("libplayer.so") != true)) {
     throw GradleException("mpv kernel: .mpv-kernel/dist missing libmpv/libplayer, refuse old-kernel package")
 }
 if (mpvKernelLibs.isNotEmpty()) {
@@ -186,9 +186,9 @@ if (mpvKernelLibs.isNotEmpty()) {
                 }
             }
             println("mpv kernel: merged new kernel libs ($name): $replaced")
-            if (mpvInCi && (!replaced.contains("arm64-v8a/libmpv.so") ||
-                    !replaced.contains("arm64-v8a/libplayer.so"))) {
-                throw GradleException("mpv kernel: arm64 libmpv/libplayer not replaced in $name")
+            if (mpvInCi && (!replaced.contains("armeabi-v7a/libmpv.so") ||
+                    !replaced.contains("armeabi-v7a/libplayer.so"))) {
+                throw GradleException("mpv kernel: armeabi-v7a libmpv/libplayer not replaced in $name")
             }
         }
     }
