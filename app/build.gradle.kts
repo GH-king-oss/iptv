@@ -1,3 +1,6 @@
+import java.io.File
+import java.security.MessageDigest
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -118,17 +121,17 @@ dependencies {
 // ---------------------------------------------------------------------------
 val mpvKernelDist = rootProject.file(".mpv-kernel/dist")
 val mpvInCi = System.getenv("GITHUB_ACTIONS") == "true"
-fun mpvSha256(f: java.io.File): String {
-    val md = java.security.MessageDigest.getInstance("SHA-256")
+fun mpvSha256(f: File): String {
+    val md = MessageDigest.getInstance("SHA-256")
     f.inputStream().use { input ->
         val buf = ByteArray(8192)
         while (true) { val n = input.read(buf); if (n <= 0) break; md.update(buf, 0, n) }
     }
     return md.digest().joinToString("") { "%02x".format(it) }
 }
-val mpvKernelLibs = mutableMapOf<String, Map<String, java.io.File>>()
+val mpvKernelLibs = mutableMapOf<String, Map<String, File>>()
 for (abi in listOf("arm64-v8a", "armeabi-v7a")) {
-    val dir = java.io.File(mpvKernelDist, abi)
+    val dir = File(mpvKernelDist, abi)
     if (dir.isDirectory) {
         mpvKernelLibs[abi] = dir.listFiles()!!.filter { it.isFile && it.name.endsWith(".so") }
             .associateBy { it.name }
@@ -146,7 +149,7 @@ if (mpvKernelLibs.isNotEmpty()) {
         doLast {
             val replaced = mutableListOf<String>()
             for ((abi, libs) in mpvKernelLibs) {
-                val abiDirs = mutableSetOf<java.io.File>()
+                val abiDirs = mutableSetOf<File>()
                 outputs.files.forEach { root ->
                     if (root.isDirectory) {
                         if (root.name == abi) abiDirs.add(root)
@@ -156,7 +159,7 @@ if (mpvKernelLibs.isNotEmpty()) {
                 for ((name, src) in libs) {
                     var done = false
                     for (dir in abiDirs) {
-                        val dest = java.io.File(dir, name)
+                        val dest = File(dir, name)
                         src.inputStream().use { input -> dest.outputStream().use { input.copyTo(it) } }
                         if (mpvSha256(dest) != mpvSha256(src)) {
                             throw GradleException("mpv kernel: merged $abi/$name sha mismatch")
