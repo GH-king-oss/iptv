@@ -116,7 +116,7 @@ jobs:
       - name: Collect artifact
         run: |
           set -e
-          mkdir -p .mpv-kernel/.mpv-kernel/dist/arm64-v8a .mpv-kernel/.mpv-kernel/dist/armeabi-v7a
+          mkdir -p .mpv-kernel/dist/arm64-v8a .mpv-kernel/dist/armeabi-v7a
           # libmpv.so 和 ffmpeg 库都在 prefix/<arch>/lib/（上游 mpv-android.sh 也是从这里取）
           cp -v mpv-android/buildscripts/prefix/arm64/lib/*.so .mpv-kernel/dist/arm64-v8a/
           cp -v mpv-android/buildscripts/prefix/armv7l/lib/*.so .mpv-kernel/dist/armeabi-v7a/
