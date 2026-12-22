@@ -14,8 +14,8 @@ android {
         applicationId = "com.iptv.tv"
         minSdk = 23 // Media3 1.9+ 要求 minSdk 23；Android TV 盒子/电视均满足
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1-test"
 
         // 只留 32 位与 64 位 ARM（用户 2026-12-15：去掉 x86），电视/手机均为 ARM。
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
@@ -105,4 +105,72 @@ dependencies {
 
     // EPG / 直播源下载（带超时，避免常驻当年 curl 挂起 4 分钟的教训）
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+}
+
+// ---------------------------------------------------------------------------
+// AiTV 测试版：自编译 mpv 内核替换（fyt 已验证同批产物路线）
+// API23/安卓6、arm64+armv7、关 Vulkan、新 ffmpeg+同批桥
+// nativeCreate/nativeInit/nativeDestroy 与 AAR 0.1.12 Java 层一致。
+// CI workflow 先编译内核收集到 .mpv-kernel/dist/{abi}/*.so，
+// 本段在 merge*NativeLibs 后覆盖 merged jniLibs 并 SHA256 校验，
+// CI 缺内核直接构建失败，绝不静默出旧内核包。删本段即回退 #348 旧内核。
+// Media3/遥控/界面/包名/default-playlist.txt/EPG/画质音效均未动。
+// ---------------------------------------------------------------------------
+val mpvKernelDist = rootProject.file(".mpv-kernel/dist")
+val mpvInCi = System.getenv("GITHUB_ACTIONS") == "true"
+fun mpvSha256(f: java.io.File): String {
+    val md = java.security.MessageDigest.getInstance("SHA-256")
+    f.inputStream().use { input ->
+        val buf = ByteArray(8192)
+        while (true) { val n = input.read(buf); if (n <= 0) break; md.update(buf, 0, n) }
+    }
+    return md.digest().joinToString("") { "%02x".format(it) }
+}
+val mpvKernelLibs = mutableMapOf<String, Map<String, java.io.File>>()
+for (abi in listOf("arm64-v8a", "armeabi-v7a")) {
+    val dir = java.io.File(mpvKernelDist, abi)
+    if (dir.isDirectory) {
+        mpvKernelLibs[abi] = dir.listFiles()!!.filter { it.isFile && it.name.endsWith(".so") }
+            .associateBy { it.name }
+        mpvKernelLibs[abi]!!.forEach { (name, f) ->
+            println("mpv kernel: $abi/$name ${f.length()} bytes sha256=${mpvSha256(f)}")
+        }
+    }
+}
+if (mpvInCi && (mpvKernelLibs["arm64-v8a"]?.containsKey("libmpv.so") != true ||
+        mpvKernelLibs["arm64-v8a"]?.containsKey("libplayer.so") != true)) {
+    throw GradleException("mpv kernel: .mpv-kernel/dist missing libmpv/libplayer, refuse old-kernel package")
+}
+if (mpvKernelLibs.isNotEmpty()) {
+    tasks.matching { it.name.contains("NativeLibs") && it.name.startsWith("merge") }.configureEach {
+        doLast {
+            val replaced = mutableListOf<String>()
+            for ((abi, libs) in mpvKernelLibs) {
+                val abiDirs = mutableSetOf<java.io.File>()
+                outputs.files.forEach { root ->
+                    if (root.isDirectory) {
+                        if (root.name == abi) abiDirs.add(root)
+                        root.walkTopDown().forEach { if (it.isDirectory && it.name == abi) abiDirs.add(it) }
+                    }
+                }
+                for ((name, src) in libs) {
+                    var done = false
+                    for (dir in abiDirs) {
+                        val dest = java.io.File(dir, name)
+                        src.inputStream().use { input -> dest.outputStream().use { input.copyTo(it) } }
+                        if (mpvSha256(dest) != mpvSha256(src)) {
+                            throw GradleException("mpv kernel: merged $abi/$name sha mismatch")
+                        }
+                        done = true
+                    }
+                    if (done) replaced.add("$abi/$name")
+                }
+            }
+            println("mpv kernel: merged new kernel libs ($name): $replaced")
+            if (mpvInCi && (!replaced.contains("arm64-v8a/libmpv.so") ||
+                    !replaced.contains("arm64-v8a/libplayer.so"))) {
+                throw GradleException("mpv kernel: arm64 libmpv/libplayer not replaced in $name")
+            }
+        }
+    }
 }
