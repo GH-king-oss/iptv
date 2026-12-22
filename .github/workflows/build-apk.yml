@@ -1,31 +1,165 @@
 name: Build APK
 
-# 推代码到 GitHub 就自动打包，出一个能直接装到电视上的 debug APK。
-# 用户操作：GitHub 上建一个空仓库，把本工程推上去，等 Actions 跑完，
-# 在 Artifacts 里下载 iptv-tv-debug-apk。
 on:
   push:
   workflow_dispatch:
 
+permissions:
+  contents: read
+  actions: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
+      - name: Clone mpv-android
+        run: |
+          git clone https://github.com/abdallahmehiz/mpv-android.git mpv-android
+          cd mpv-android
+          git checkout ad0cee3dc001960086d089d9c5b2ccc9902b8339
+          git log -1 --oneline
+          test "$(git rev-parse HEAD)" = ad0cee3dc001960086d089d9c5b2ccc9902b8339 || { echo 'ERROR: fork commit pin mismatch'; exit 1; }
+          # fork 的 mbedtls.sh 已改版（无 THREADING=bionic，旧 sed+grep 会让本步直接失败，
+          # 这正是 Run #11 13 秒失败的原因）；改给 make 传 CFLAGS=-O2 -fPIC
+          sed -i 's/^make -j$cores no_test/make -j$cores CFLAGS="-O2 -fPIC" no_test/' buildscripts/scripts/mbedtls.sh
+          grep -n 'fPIC' buildscripts/scripts/mbedtls.sh || { echo 'ERROR: mbedtls.sh patch did not apply (upstream script changed)'; exit 1; }
+          # fork 默认 API24，安卓6 必须 API23：编译 triple 与 APP_PLATFORM 一起降
+          sed -i 's/local apilvl=24/local apilvl=23/' buildscripts/buildall.sh
+          grep -n 'apilvl=23' buildscripts/buildall.sh || { echo 'ERROR: apilvl 24->23 patch did not apply'; exit 1; }
+          sed -i 's/APP_PLATFORM := android-24/APP_PLATFORM := android-23/' lib/src/androidMain/jni/Application.mk
+          grep -n 'android-23' lib/src/androidMain/jni/Application.mk || { echo 'ERROR: APP_PLATFORM patch did not apply'; exit 1; }
+          sed -i 's/minSdk = 24/minSdk = 23/' lib/build.gradle.kts
+          grep -n 'minSdk = 23' lib/build.gradle.kts || { echo 'ERROR: minSdk patch did not apply'; exit 1; }
+          if grep -rn 'android-24\|apilvl=24\|minSdk = 24' buildscripts/buildall.sh lib/src/androidMain/jni/Application.mk lib/build.gradle.kts; then echo 'ERROR: API24 residual found'; exit 1; fi
+          # 桥 ABI：AAR 0.1.12 的 MPV 类本身就是 fork Kotlin 类，
+          # create/init/destroy 是 Kotlin 包装，底层 native 方法是
+          # nativeCreate/nativeInit/nativeDestroy 且有 nativeHandle 字段。
+          # fix2-fix6 把 C++ 改名成 create/init/destroy 是改错方向，
+          # Java 调 nativeCreate 找不到符号 -> UnsatisfiedLinkError，
+          # 被 catch 后空错误切 EXO（Run#185 真机实证）。保持原名原 context。
+          grep -n 'jni_func(void, nativeCreate' lib/src/androidMain/jni/main.cpp || { echo 'ERROR: nativeCreate missing in fork bridge'; exit 1; }
+          grep -n 'jni_func(void, nativeInit' lib/src/androidMain/jni/main.cpp || { echo 'ERROR: nativeInit missing in fork bridge'; exit 1; }
+          grep -n 'jni_func(void, nativeDestroy' lib/src/androidMain/jni/main.cpp || { echo 'ERROR: nativeDestroy missing in fork bridge'; exit 1; }
+          test -f lib/src/androidMain/jni/mpv_context.h || { echo 'ERROR: mpv_context.h missing'; exit 1; }
+          test -f lib/src/androidMain/jni/jni_utils.h || { echo 'ERROR: jni_utils.h missing'; exit 1; }
+          # 安卓6/API23 没有 Vulkan（API24 才引入），fork 默认开 Vulkan：
+          # libplacebo 的 vk-proc-addr=enabled 在 API23 下找不到 libvulkan，
+          # meson 报 "Feature vk-proc-addr cannot be disabled"（Run #16 失败行）。
+          # 关掉 libplacebo 与 mpv 的 Vulkan，走 OpenGL ES（gpu-next 不受影响）。
+          sed -i 's/-Dvk-proc-addr=enabled/-Dvulkan=disabled/' buildscripts/scripts/libplacebo.sh
+          grep -n 'vulkan=disabled' buildscripts/scripts/libplacebo.sh || { echo 'ERROR: libplacebo vulkan patch did not apply'; exit 1; }
+          sed -i 's/-D{lua,libcurl,rubberband,vulkan}=enabled/-D{lua,libcurl,rubberband}=enabled -Dvulkan=disabled/' buildscripts/scripts/mpv.sh
+          grep -n 'vulkan=disabled' buildscripts/scripts/mpv.sh || { echo 'ERROR: mpv vulkan patch did not apply'; exit 1; }
+          if grep -rn 'vk-proc-addr=enabled\|rubberband,vulkan}=enabled' buildscripts/scripts/libplacebo.sh buildscripts/scripts/mpv.sh; then echo 'ERROR: vulkan enabled residual found'; exit 1; fi
+          # 换缓存键，强制重编依赖（旧缓存里的 mbedtls 是非 PIC 的）
+          sed -i 's/\.tgz"/-pic1.tgz"/' buildscripts/include/depinfo.sh
+          grep -n ci_tarball buildscripts/include/depinfo.sh
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
+          java-version: '17'
           distribution: temurin
-          java-version: "17"
 
-      - name: Set up Gradle 8.9
+      - name: Export env vars
+        working-directory: mpv-android
+        run: buildscripts/include/ci.sh export >>$GITHUB_ENV
+
+      - uses: actions/cache@v6
+        with:
+          path: gh-cache/
+          key: "${{ env.CACHE_IDENTIFIER }}"
+
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y autoconf pkgconf libtool ninja-build python3-pip gperf nasm
+          sudo pip3 install --break-system-packages meson
+          meson --version
+
+      - name: Download or build deps
+        working-directory: mpv-android
+        run: |
+          set -o pipefail
+          mkdir -p "$CACHE_FOLDER"
+          buildscripts/include/ci.sh install 2>&1 | tee ../build.log
+        env:
+          CACHE_MODE: "folder"
+          CACHE_FOLDER: "${{ github.workspace }}/gh-cache"
+
+      - name: Build mpv
+        working-directory: mpv-android
+        run: |
+          set -o pipefail
+          buildscripts/include/ci.sh build 2>&1 | tee -a ../build.log
+
+      - name: Show error context
+        if: failure()
+        run: |
+          echo "=== ERROR / FAILED context ==="
+          grep -n -B5 -A10 -i 'error\|failed\|fatal' build.log | tail -120 || true
+          echo "=== log tail ==="
+          tail -80 build.log || true
+          { echo '## build.log tail'; echo '```'; tail -120 build.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY" || true
+          grep -m1 -i 'error:' build.log | sed 's/^/::error::/' || true
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mpv-build-log
+          path: build.log
+          if-no-files-found: ignore
+          retention-days: 90
+
+      - name: Collect artifact
+        run: |
+          set -e
+          mkdir -p .mpv-kernel/.mpv-kernel/dist/arm64-v8a .mpv-kernel/.mpv-kernel/dist/armeabi-v7a
+          # libmpv.so 和 ffmpeg 库都在 prefix/<arch>/lib/（上游 mpv-android.sh 也是从这里取）
+          cp -v mpv-android/buildscripts/prefix/arm64/lib/*.so .mpv-kernel/dist/arm64-v8a/
+          cp -v mpv-android/buildscripts/prefix/armv7l/lib/*.so .mpv-kernel/dist/armeabi-v7a/
+          # JNI 桥必须与新内核同批编译（旧桥带 LIBAVCODEC_62/LIBSWSCALE_9 版本符号，
+          # 新 ffmpeg 9 为 63/10，混用进播放页 dlopen 失败崩溃）
+          cp -v mpv-android/lib/src/androidMain/libs/arm64-v8a/libplayer.so .mpv-kernel/dist/arm64-v8a/
+          cp -v mpv-android/lib/src/androidMain/libs/armeabi-v7a/libplayer.so .mpv-kernel/dist/armeabi-v7a/
+          cp -v mpv-android/lib/src/androidMain/libs/arm64-v8a/libc++_shared.so .mpv-kernel/dist/arm64-v8a/ || true
+          cp -v mpv-android/lib/src/androidMain/libs/armeabi-v7a/libc++_shared.so .mpv-kernel/dist/armeabi-v7a/ || true
+          find mpv-android/buildscripts -name 'libmpv.so' -print
+          test -f .mpv-kernel/dist/arm64-v8a/libmpv.so
+          test -f .mpv-kernel/dist/armeabi-v7a/libmpv.so
+          test -f .mpv-kernel/dist/arm64-v8a/libplayer.so
+          test -f .mpv-kernel/dist/armeabi-v7a/libplayer.so
+          # 硬校验桥与 ffmpeg 版本符号一致，不一致直接失败不出包
+          for abi in arm64-v8a armeabi-v7a; do
+            bv=$(strings .mpv-kernel/dist/$abi/libplayer.so | grep -o 'LIBAVCODEC_[0-9]*' | sort -u)
+            fv=$(strings .mpv-kernel/dist/$abi/libavcodec.so | grep -o 'LIBAVCODEC_[0-9]*' | sort -u)
+            echo "$abi bridge=$bv ffmpeg=$fv"
+            if [ "$bv" != "$fv" ]; then echo "ERROR: bridge/ffmpeg LIBAVCODEC version mismatch $abi bridge=$bv ffmpeg=$fv"; exit 1; fi
+            # 硬校验桥 JNI 符号与 AAR Java 层一致（nativeCreate/nativeInit/nativeDestroy）
+            strings .mpv-kernel/dist/$abi/libplayer.so | grep -q 'Java_is_xyz_mpv_MPV_nativeCreate'
+            strings .mpv-kernel/dist/$abi/libplayer.so | grep -q 'Java_is_xyz_mpv_MPV_nativeInit'
+            strings .mpv-kernel/dist/$abi/libplayer.so | grep -q 'Java_is_xyz_mpv_MPV_nativeDestroy'
+          done
+          ls -lh .mpv-kernel/dist/arm64-v8a/ .mpv-kernel/dist/armeabi-v7a/
+
+
+      - name: Set up Gradle 8.11.1
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.11.1"
 
-      - name: Build debug APK
-        run: gradle assembleDebug --stacktrace
+      - name: Build debug APK (new mpv kernel)
+        run: |
+          set -o pipefail
+          gradle assembleDebug --stacktrace 2>&1 | tee -a build.log
+
+      - name: Show APK error context
+        if: failure()
+        run: |
+          { echo '## build.log tail'; echo '```'; tail -120 build.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY" || true
+          grep -m1 -i 'error:' build.log | sed 's/^/::error::/' || true
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
