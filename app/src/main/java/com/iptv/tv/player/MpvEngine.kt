@@ -229,7 +229,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             // setOptionString 是 MPV 的方法（0.1.12 javap 实测），不在 BaseMPVView 上。
             // vo=gpu-next：glsl-shader-opts（CAS 锐度可调）只有 gpu-next 才认，
             // vo=gpu 下调了也没用。老盒子驱动建不起 gpu-next 时走 fallback=vo=gpu。
-            mpv.setOptionString("vo", if (fallback) "gpu" else "gpu-next")
+            mpv.setOptionString("vo", "gpu") // 1.5-test 用户批准：vo=gpu，其它与265一样
             mpv.setOptionString("gpu-api", "opengl")
             mpv.setOptionString("gpu-context", "android")
             // 日志全关（用户 2026-12-22：不需要日志，平时用不着）：
@@ -245,12 +245,12 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             mpv.setOptionString("video-sync", "display-vdrop")
             // 缩放器：弱设备/手机用 spline36（省电不糊），dscale 固定 mitchell，
             // cscale 固定 spline36；antiring 0.6 压振铃。
-            mpv.setOptionString("scale", "spline36")
+            mpv.setOptionString("scale", "bilinear")
             mpv.setOptionString("dscale", "mitchell")
-            mpv.setOptionString("cscale", "spline36")
-            mpv.setOptionString("scale-antiring", "0.7")
+            mpv.setOptionString("cscale", "bilinear")
+            mpv.setOptionString("scale-antiring", "0")
             mpv.setOptionString("dither-depth", "auto")
-            mpv.setOptionString("temporal-dither", "yes")
+            mpv.setOptionString("temporal-dither", "no")
             mpv.setOptionString("video-latency-hacks", "yes")
             mpv.setOptionString("blend-subtitles", "video")
             mpv.setOptionString("audio-pitch-correction", "yes") // 变速时声音不变调
@@ -269,14 +269,13 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
             // stream-buffer-size 放大到 1MiB 拉满单连接吞吐。
             // cache-pause-initial=no：首帧不等缓存攒满，先出画面。
             // 缓存仍 20 秒/64MiB，失败照常报错、不自动重试/不换线路。
-            mpv.setOptionString("stream-buffer-size", "1048576")
             mpv.setOptionString("cache-pause-initial", "no")
             mpv.setOptionString("keep-open", "no")
             // 无后缀 HLS（如凤凰卫视 fhzw）：分片地址也没有后缀，ffmpeg 的 HLS 解复用
             // 默认挑格式，无后缀分片直接拒掉。只关 extension_picky 即可（ffprobe
             // 实测单用它就能播）；别加 allowed_segment_extensions，那是 ffmpeg 7.0
             // 才有的新选项，mpv 0.1.12 带的老 ffmpeg 不认，整个设置会失效。
-            mpv.setOptionString("demuxer-lavf-o", "extension_picky=0,http_persistent=1,http_multiple=1")
+            mpv.setOptionString("demuxer-lavf-o", "extension_picky=0")
             // 直播探测上限：probesize 1MiB、analyzeduration 1 秒，首帧更快；
             // 用 mpv 原生选项（analyzeduration 单位秒），不塞进 demuxer-lavf-o，
             // 免得无后缀 HLS 的 loadfile 单文件参数覆盖掉。风险：极少数怪源
@@ -331,7 +330,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         } else {
             // 无后缀 HLS：loadfile 时直接带参数，强制 lavf 用 HLS 解复用并关掉
             // 后缀检查。参数跟着这次播放走，不依赖全局 demuxer-lavf-o 有没有生效。
-            v.mpv.command("loadfile", url, "replace", "demuxer-lavf-format=hls,demuxer-lavf-o=extension_picky=0,http_persistent=1,http_multiple=1")
+            v.mpv.command("loadfile", url, "replace", "demuxer-lavf-format=hls,demuxer-lavf-o=extension_picky=0")
         }
     }
 
@@ -1347,7 +1346,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
         runCatching { mpv.setPropertyString("glsl-shader-opts", "") }
         runCatching { mpv.setPropertyString("deband", "no") }
         runCatching { mpv.setPropertyString("sigmoid-upscaling", "no") }
-        runCatching { mpv.setPropertyString("scale", "spline36") }
+        runCatching { mpv.setPropertyString("scale", "bilinear") }
     }
 
     /** Anime4K v4.0.1 各模式的着色器链（文件名，按挂载顺序）。
@@ -1567,7 +1566,7 @@ class MpvEngine(private val appContext: Context) : PlayerEngine {
                     mpv.command("change-list", "glsl-shaders", "append", extra)
                 }
             }
-            mpv.setPropertyString("scale", "spline36")
+            mpv.setPropertyString("scale", "bilinear")
         }
         val chainLabel = buildList {
             if (anime4kOn) add("Anime4K ${s.anime4k}·M")

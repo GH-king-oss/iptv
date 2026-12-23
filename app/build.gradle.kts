@@ -17,11 +17,11 @@ android {
         applicationId = "com.iptv.tv"
         minSdk = 23 // Media3 1.9+ 要求 minSdk 23；Android TV 盒子/电视均满足
         targetSdk = 34
-        versionCode = 5
-        versionName = "1.4-test"
+        versionCode = 6
+        versionName = "1.5-test"
 
         // 只留 32 位与 64 位 ARM（用户 2026-12-15：去掉 x86），电视/手机均为 ARM。
-        ndk { abiFilters += listOf("armeabi-v7a") } // 1.4-test 用户要求只生成32位包
+        ndk { abiFilters += listOf("armeabi-v7a") } // 1.5-test 用户要求只生成32位包
     }
 
     buildTypes {
